@@ -64,6 +64,60 @@ async function idbGetAll<T>(store: string): Promise<T[]> {
 export const dbStore = {
   getAllSongs: () => idbGetAll<Song>('songs'),
   saveSong: (s: Song) => idbPut('songs', s),
+  saveSongsBatch: async (songs: Song[], lyricsMap?: Record<string, string>): Promise<void> => {
+    const db = await openDb();
+    return new Promise((resolve, reject) => {
+      const storeNames = lyricsMap && Object.keys(lyricsMap).length > 0 ? ['songs', 'lyrics'] : ['songs'];
+      const tx = db.transaction(storeNames, 'readwrite');
+      const songStore = tx.objectStore('songs');
+      for (const s of songs) {
+        songStore.put(s);
+      }
+      if (lyricsMap && storeNames.includes('lyrics')) {
+        const lyrStore = tx.objectStore('lyrics');
+        for (const [id, text] of Object.entries(lyricsMap)) {
+          if (text.trim()) lyrStore.put(text, id);
+        }
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  },
+  deleteSongsBatch: async (ids: string[]): Promise<void> => {
+    if (ids.length === 0) return;
+    const db = await openDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(['songs', 'blobs', 'covers', 'lyrics'], 'readwrite');
+      for (const id of ids) {
+        tx.objectStore('songs').delete(id);
+        tx.objectStore('blobs').delete(id);
+        tx.objectStore('covers').delete(id);
+        tx.objectStore('lyrics').delete(id);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  },
+  getAllCoversMap: async (): Promise<Record<string, Blob>> => {
+    const db = await openDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('covers', 'readonly');
+      const req = tx.objectStore('covers').openCursor();
+      const map: Record<string, Blob> = {};
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (cursor) {
+          if (typeof cursor.key === 'string' && cursor.value instanceof Blob) {
+            map[cursor.key] = cursor.value;
+          }
+          cursor.continue();
+        } else {
+          resolve(map);
+        }
+      };
+      req.onerror = () => reject(req.error);
+    });
+  },
   deleteSongRecord: async (id: string) => {
     await Promise.all([
       idbDelete('songs', id),

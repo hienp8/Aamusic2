@@ -170,6 +170,54 @@ function songKey(s: Song): string {
   return s.path || s.id;
 }
 
+function stablePathId(path: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < path.length; i++) {
+    const ch = path.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch + i;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `N:${(h1 >>> 0).toString(36)}_${(h2 >>> 0).toString(36)}`;
+}
+
+function songRichness(s: Song): number {
+  let score = 0;
+  if (s.title) score += 2;
+  if (s.artist) score += 2;
+  if (s.album) score += 1;
+  if (s.durationMs > 0) score += 1;
+  if (s.hasNativeCover) score += 1;
+  return score;
+}
+
+function dedupeSongList(list: Song[]): { uniqueSongs: Song[]; duplicateIds: string[] } {
+  const byKey = new Map<string, Song>();
+  const duplicateIds: string[] = [];
+
+  for (const s of list) {
+    const key = s.path ? `p:${s.path}` : s.nativeUri ? `u:${s.nativeUri}` : `id:${s.id}`;
+    const prev = byKey.get(key);
+    if (!prev) {
+      byKey.set(key, s);
+      continue;
+    }
+    const prevScore = songRichness(prev);
+    const curScore = songRichness(s);
+    const keepCur = curScore > prevScore || (curScore === prevScore && (s.mtime ?? 0) > (prev.mtime ?? 0));
+    if (keepCur) {
+      if (prev.id !== s.id) duplicateIds.push(prev.id);
+      byKey.set(key, s);
+    } else if (s.id !== prev.id) {
+      duplicateIds.push(s.id);
+    }
+  }
+
+  return { uniqueSongs: Array.from(byKey.values()), duplicateIds };
+}
+
 function buildShuffleOrder(count: number, currentIdx: number): number[] {
   const indices = Array.from({ length: count }, (_, i) => i);
   if (count <= 1) return indices;
@@ -204,6 +252,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [dominantTint, setDominantTint] = useState('#1E2430');
   const [libraryMsg, setLibraryMsg] = useState('');
   const nativeServerUrlRef = useRef('');
+  const pickingFolderRef = useRef(false);
 
   const [settings, setSettings] = useState<AppSettings>(() => prefsStore.getSettings());
   const [eqState, setEqState] = useState<EqSettingsData>(() => prefsStore.getEq());
@@ -369,10 +418,14 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const loadAllCovers = useCallback(
     async (songList: Song[]) => {
-      const srv = songList.some((s) => s.nativeUri && s.hasNativeCover) ? await ensureNativeServerUrl() : '';
+      const hasAnyNative = songList.some((s) => s.nativeUri && s.hasNativeCover);
+      const [coversMap, srv] = await Promise.all([
+        dbStore.getAllCoversMap(),
+        hasAnyNative ? ensureNativeServerUrl() : Promise.resolve(''),
+      ]);
       const map: Record<string, string> = {};
       for (const s of songList) {
-        const blob = await dbStore.getCoverBlob(s.id);
+        const blob = coversMap[s.id];
         if (blob) {
           map[s.id] = URL.createObjectURL(blob);
         } else if (srv && s.nativeUri && s.hasNativeCover) {
@@ -490,12 +543,17 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [ensureNativeServerUrl]
   );
 
-  // Initial load & restore state
+  // Initial load & restore state (also cleans up any legacy duplicate records)
   useEffect(() => {
     let active = true;
     (async () => {
       await ensureStarterLibrary();
-      const loaded = await dbStore.getAllSongs();
+      const rawLoaded = await dbStore.getAllSongs();
+      if (!active) return;
+      const { uniqueSongs: loaded, duplicateIds } = dedupeSongList(rawLoaded);
+      if (duplicateIds.length > 0) {
+        await dbStore.deleteSongsBatch(duplicateIds);
+      }
       if (!active) return;
       setAllSongs(loaded);
       await loadAllCovers(loaded);
@@ -505,7 +563,8 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       loaded.forEach((s) => allMap.set(s.id, s));
       streams.forEach((s) => allMap.set(s.id, s));
 
-      const restoredQueue = saved.queueIds.map((id) => allMap.get(id)).filter((x): x is Song => Boolean(x));
+      const dedupeQueueIds = Array.from(new Set(saved.queueIds));
+      const restoredQueue = dedupeQueueIds.map((id) => allMap.get(id)).filter((x): x is Song => Boolean(x));
       if (restoredQueue.length > 0) {
         const idx = Math.max(
           0,
@@ -804,16 +863,36 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, []);
 
   const mergeNativeScannedSongs = useCallback(
-    async (items: NativeScannedSong[], existingSongs: Song[]) => {
-      const existingByKey = new Map<string, Song>();
-      for (const s of existingSongs) {
-        if (s.nativeUri) existingByKey.set(s.nativeUri, s);
-        existingByKey.set(s.path, s);
+    async (items: NativeScannedSong[]) => {
+      const dbSongs = await dbStore.getAllSongs();
+      const { uniqueSongs, duplicateIds } = dedupeSongList(dbSongs);
+
+      const existingByPath = new Map<string, Song>();
+      const existingByUri = new Map<string, Song>();
+      for (const s of uniqueSongs) {
+        if (s.path) existingByPath.set(s.path, s);
+        if (s.nativeUri) existingByUri.set(s.nativeUri, s);
       }
-      let added = 0;
+
+      const dedupedItems = new Map<string, NativeScannedSong>();
       for (const item of items) {
-        const existing = existingByKey.get(item.uri) ?? existingByKey.get(item.path);
-        const id = existing?.id ?? `N:${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        const key = item.path || item.uri;
+        if (!dedupedItems.has(key)) {
+          dedupedItems.set(key, item);
+        }
+      }
+
+      const toSave: Song[] = [];
+      const lyricsToSave: Record<string, string> = {};
+      const seenSavedIds = new Set<string>();
+      let added = 0;
+
+      for (const item of dedupedItems.values()) {
+        const existing = existingByPath.get(item.path) ?? existingByUri.get(item.uri);
+        const id = existing?.id ?? stablePathId(item.path || item.uri);
+        if (seenSavedIds.has(id)) continue;
+        seenSavedIds.add(id);
+
         const guessed = guessFromPath(item.path);
         const song: Song = {
           id,
@@ -824,15 +903,26 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           path: item.path,
           nativeUri: item.uri,
           hasNativeCover: item.hasCover,
-          mtime: item.mtime || Date.now(),
+          mtime: item.mtime || existing?.mtime || Date.now(),
         };
-        await dbStore.saveSong(song);
+        toSave.push(song);
         if (item.lrcText?.trim()) {
-          await dbStore.saveLyricsText(id, item.lrcText);
+          lyricsToSave[id] = item.lrcText;
         }
         if (!existing) added++;
       }
-      const refreshed = await dbStore.getAllSongs();
+
+      if (duplicateIds.length > 0) {
+        await dbStore.deleteSongsBatch(duplicateIds);
+      }
+      await dbStore.saveSongsBatch(toSave, lyricsToSave);
+
+      const rawAfter = await dbStore.getAllSongs();
+      const finalCheck = dedupeSongList(rawAfter);
+      if (finalCheck.duplicateIds.length > 0) {
+        await dbStore.deleteSongsBatch(finalCheck.duplicateIds);
+      }
+      const refreshed = finalCheck.uniqueSongs;
       setAllSongs(refreshed);
       await loadAllCovers(refreshed);
       return { added, refreshed };
@@ -842,12 +932,23 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const pickNativeFolder = useCallback(async (): Promise<boolean> => {
     if (!isNativeAndroid()) return false;
+    if (pickingFolderRef.current) {
+      setLibraryMsg('Đang quét thư mục, vui lòng chờ giây lát...');
+      return true;
+    }
+    pickingFolderRef.current = true;
+    const progressSubPromise = LocalMusic.addListener('scanProgress', (ev) => {
+      if (ev.total > 0) {
+        setLibraryMsg(`Đang đọc thông tin bài hát: ${ev.scanned}/${ev.total}...`);
+      }
+    });
+
     try {
       setLibraryMsg('Đang mở trình chọn thư mục...');
       const res = await LocalMusic.pickFolder();
       if (res.serverUrl) nativeServerUrlRef.current = res.serverUrl;
-      setLibraryMsg(`Đang nhập ${res.songs.length} bài từ ${res.folderName}...`);
-      const { added, refreshed } = await mergeNativeScannedSongs(res.songs, allSongs);
+      setLibraryMsg(`Đang lưu ${res.songs.length} bài từ "${res.folderName}"...`);
+      const { added, refreshed } = await mergeNativeScannedSongs(res.songs);
       if (res.songs.length > 0 && queue.length === 0) {
         playList(refreshed, 0);
       }
@@ -863,9 +964,12 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       } else {
         setLibraryMsg(`Không thể đọc thư mục: ${msg}`);
       }
+    } finally {
+      pickingFolderRef.current = false;
+      void progressSubPromise.then((h) => h.remove());
     }
     return true;
-  }, [allSongs, mergeNativeScannedSongs, playList, queue.length]);
+  }, [mergeNativeScannedSongs, playList, queue.length]);
 
   // Import local files & folders (preserving folder paths and reading ID3/FLAC tags + .lrc sidecar)
   const importFiles = useCallback(
@@ -972,25 +1076,37 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   );
 
   const refreshLibrary = useCallback(async () => {
+    if (pickingFolderRef.current) return;
     setLibraryMsg('Đang làm mới thư viện...');
     if (isNativeAndroid()) {
+      const progressSubPromise = LocalMusic.addListener('scanProgress', (ev) => {
+        if (ev.total > 0) {
+          setLibraryMsg(`Đang làm mới: ${ev.scanned}/${ev.total} bài...`);
+        }
+      });
       try {
         const res = await LocalMusic.rescanFolders();
         if (res.serverUrl) nativeServerUrlRef.current = res.serverUrl;
         if (res.songs.length > 0) {
-          const { refreshed } = await mergeNativeScannedSongs(res.songs, allSongs);
-          setLibraryMsg(`Thư viện đã mới nhất (${refreshed.length} bài)`);
+          const { added, refreshed } = await mergeNativeScannedSongs(res.songs);
+          setLibraryMsg(`Thư viện đã mới nhất (${refreshed.length} bài${added > 0 ? `, +${added} mới` : ''})`);
           return;
         }
       } catch {
         // fallback to IndexedDB refresh
+      } finally {
+        void progressSubPromise.then((h) => h.remove());
       }
     }
-    const refreshed = await dbStore.getAllSongs();
+    const rawLoaded = await dbStore.getAllSongs();
+    const { uniqueSongs: refreshed, duplicateIds } = dedupeSongList(rawLoaded);
+    if (duplicateIds.length > 0) {
+      await dbStore.deleteSongsBatch(duplicateIds);
+    }
     setAllSongs(refreshed);
     await loadAllCovers(refreshed);
     setLibraryMsg(`Thư viện đã mới nhất (${refreshed.length} bài)`);
-  }, [allSongs, loadAllCovers, mergeNativeScannedSongs]);
+  }, [loadAllCovers, mergeNativeScannedSongs]);
 
   // Lists CRUD
   const isFav = useCallback((s: Song) => lists.favorites.includes(songKey(s)), [lists.favorites]);
@@ -1685,8 +1801,12 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               if (res.status) setCapDiag(res.status);
               return;
             }
+            if (capRunning && res.message) {
+              setCapDiag(res.message);
+              return;
+            }
           } catch {
-            // fall through to sample preview
+            // fall through to startNativeCapture
           }
           await startNativeCapture();
         })();

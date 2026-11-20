@@ -9,6 +9,7 @@ import android.database.Cursor;
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.provider.DocumentsContract;
+import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.util.Base64;
 
@@ -542,17 +543,23 @@ public class LocalMusicPlugin extends Plugin {
         String rootPrefix = rootLabel.startsWith("/") ? rootLabel : "/" + rootLabel;
         if (rootPrefix.endsWith("/")) rootPrefix = rootPrefix.substring(0, rootPrefix.length() - 1);
 
+        Map<String, MediaMeta> msByNameSize = new HashMap<>();
+        Map<String, MediaMeta> msByName = new HashMap<>();
+        loadMediaStoreCache(cr, msByNameSize, msByName);
+
         ArrayDeque<String[]> queue = new ArrayDeque<>();
         queue.add(new String[]{rootDocId, rootPrefix});
 
         List<ScannedAudio> audios = new ArrayList<>();
+        Set<String> seenPaths = new HashSet<>();
         Map<String, Uri> lrcs = new HashMap<>();
 
         String[] projection = new String[]{
                 DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                 DocumentsContract.Document.COLUMN_DISPLAY_NAME,
                 DocumentsContract.Document.COLUMN_MIME_TYPE,
-                DocumentsContract.Document.COLUMN_LAST_MODIFIED
+                DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+                DocumentsContract.Document.COLUMN_SIZE
         };
 
         while (!queue.isEmpty()) {
@@ -567,12 +574,14 @@ public class LocalMusicPlugin extends Plugin {
                 int idxName = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME);
                 int idxMime = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE);
                 int idxMod = c.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED);
+                int idxSize = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE);
 
                 while (c.moveToNext()) {
                     String docId = idxId >= 0 ? c.getString(idxId) : null;
                     String name = idxName >= 0 ? c.getString(idxName) : null;
                     String mime = idxMime >= 0 ? c.getString(idxMime) : "";
                     long mtime = idxMod >= 0 ? c.getLong(idxMod) : 0L;
+                    long size = (idxSize >= 0 && !c.isNull(idxSize)) ? c.getLong(idxSize) : -1L;
                     if (docId == null || name == null || name.startsWith(".")) continue;
 
                     String fullPath = dirPath + "/" + name;
@@ -590,7 +599,9 @@ public class LocalMusicPlugin extends Plugin {
                         String base = fullPath.substring(0, fullPath.length() - 4);
                         lrcs.put(base, docUri);
                     } else if (AUDIO_EXTS.contains(ext) || (mime != null && mime.startsWith("audio/"))) {
-                        audios.add(new ScannedAudio(docUri, name, fullPath, mtime));
+                        if (seenPaths.add(fullPath)) {
+                            audios.add(new ScannedAudio(docUri, name, fullPath, mtime, size));
+                        }
                     }
                 }
             } catch (Exception ignored) {
@@ -598,36 +609,62 @@ public class LocalMusicPlugin extends Plugin {
         }
 
         JSArray out = new JSArray();
-        MediaMetadataRetriever mmr = new MediaMetadataRetriever();
+        MediaMetadataRetriever mmr = null;
+        int total = audios.size();
         try {
-            for (ScannedAudio item : audios) {
+            for (int i = 0; i < total; i++) {
+                ScannedAudio item = audios.get(i);
+                String lowerName = item.name.toLowerCase(Locale.ROOT);
+                MediaMeta cached = item.size > 0
+                        ? msByNameSize.get(lowerName + "_" + item.size)
+                        : null;
+                if (cached == null) cached = msByName.get(lowerName);
+
                 String title = "";
                 String artist = "";
                 String album = "";
                 long durationMs = 0L;
-                boolean hasCover = false;
-                try {
-                    mmr.setDataSource(getContext(), item.uri);
-                    String t = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE);
-                    String a = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST);
-                    String b = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM);
-                    String d = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
-                    if (t != null) title = t.trim();
-                    if (a != null) artist = a.trim();
-                    if (b != null) album = b.trim();
-                    if (d != null) {
-                        try {
-                            durationMs = Long.parseLong(d.trim());
-                        } catch (NumberFormatException ignored) {
+                // Covers load lazily via /cover?uri=... on demand to keep folder scan instant
+                boolean hasCover = true;
+
+                if (cached != null) {
+                    title = cached.title;
+                    artist = cached.artist;
+                    album = cached.album;
+                    durationMs = cached.durationMs;
+                } else {
+                    try {
+                        if (mmr == null) mmr = new MediaMetadataRetriever();
+                        mmr.setDataSource(getContext(), item.uri);
+                        String t = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE);
+                        String a = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST);
+                        String b = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM);
+                        String d = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+                        if (t != null) title = t.trim();
+                        if (a != null) artist = a.trim();
+                        if (b != null) album = b.trim();
+                        if (d != null) {
+                            try {
+                                durationMs = Long.parseLong(d.trim());
+                            } catch (NumberFormatException ignored) {
+                            }
+                        }
+                    } catch (Exception ignored) {
+                        if (mmr != null) {
+                            try {
+                                mmr.release();
+                            } catch (Exception ignored2) {
+                            }
+                            mmr = null;
                         }
                     }
-                    hasCover = mmr.getEmbeddedPicture() != null;
-                } catch (Exception ignored) {
-                    try {
-                        mmr.release();
-                    } catch (Exception ignored2) {
-                    }
-                    mmr = new MediaMetadataRetriever();
+                }
+
+                if ((i + 1) % 50 == 0 || i + 1 == total) {
+                    JSObject prog = new JSObject();
+                    prog.put("scanned", i + 1);
+                    prog.put("total", total);
+                    notifyListeners("scanProgress", prog);
                 }
 
                 String base = item.path.contains(".")
@@ -653,12 +690,59 @@ public class LocalMusicPlugin extends Plugin {
                 out.put(obj);
             }
         } finally {
-            try {
-                mmr.release();
-            } catch (Exception ignored) {
+            if (mmr != null) {
+                try {
+                    mmr.release();
+                } catch (Exception ignored) {
+                }
             }
         }
         return out;
+    }
+
+    private static void loadMediaStoreCache(
+            ContentResolver cr,
+            Map<String, MediaMeta> byNameSize,
+            Map<String, MediaMeta> byName
+    ) {
+        String[] proj = new String[]{
+                MediaStore.Audio.Media.DISPLAY_NAME,
+                MediaStore.Audio.Media.SIZE,
+                MediaStore.Audio.Media.TITLE,
+                MediaStore.Audio.Media.ARTIST,
+                MediaStore.Audio.Media.ALBUM,
+                MediaStore.Audio.Media.DURATION
+        };
+        try (Cursor c = cr.query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, proj, null, null, null)) {
+            if (c == null) return;
+            int idxName = c.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME);
+            int idxSize = c.getColumnIndex(MediaStore.Audio.Media.SIZE);
+            int idxTitle = c.getColumnIndex(MediaStore.Audio.Media.TITLE);
+            int idxArtist = c.getColumnIndex(MediaStore.Audio.Media.ARTIST);
+            int idxAlbum = c.getColumnIndex(MediaStore.Audio.Media.ALBUM);
+            int idxDur = c.getColumnIndex(MediaStore.Audio.Media.DURATION);
+
+            while (c.moveToNext()) {
+                String name = idxName >= 0 ? c.getString(idxName) : null;
+                if (name == null || name.isEmpty()) continue;
+                long size = (idxSize >= 0 && !c.isNull(idxSize)) ? c.getLong(idxSize) : -1L;
+                String title = idxTitle >= 0 ? safeTrim(c.getString(idxTitle)) : "";
+                String artist = idxArtist >= 0 ? safeTrim(c.getString(idxArtist)) : "";
+                String album = idxAlbum >= 0 ? safeTrim(c.getString(idxAlbum)) : "";
+                long dur = (idxDur >= 0 && !c.isNull(idxDur)) ? c.getLong(idxDur) : 0L;
+                if ("<unknown>".equalsIgnoreCase(artist)) artist = "";
+                if ("<unknown>".equalsIgnoreCase(album)) album = "";
+                MediaMeta meta = new MediaMeta(title, artist, album, dur);
+                String lower = name.toLowerCase(Locale.ROOT);
+                byName.putIfAbsent(lower, meta);
+                if (size > 0) byNameSize.putIfAbsent(lower + "_" + size, meta);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static String safeTrim(String s) {
+        return s == null ? "" : s.trim();
     }
 
     private static String readSmallText(ContentResolver cr, Uri uri) {
@@ -677,17 +761,33 @@ public class LocalMusicPlugin extends Plugin {
         }
     }
 
+    private static class MediaMeta {
+        final String title;
+        final String artist;
+        final String album;
+        final long durationMs;
+
+        MediaMeta(String title, String artist, String album, long durationMs) {
+            this.title = title;
+            this.artist = artist;
+            this.album = album;
+            this.durationMs = durationMs;
+        }
+    }
+
     private static class ScannedAudio {
         final Uri uri;
         final String name;
         final String path;
         final long mtime;
+        final long size;
 
-        ScannedAudio(Uri uri, String name, String path, long mtime) {
+        ScannedAudio(Uri uri, String name, String path, long mtime, long size) {
             this.uri = uri;
             this.name = name;
             this.path = path;
             this.mtime = mtime;
+            this.size = size;
         }
     }
 }

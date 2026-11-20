@@ -1,4 +1,4 @@
-import { Capacitor, registerPlugin } from '@capacitor/core';
+import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 
 export interface NativeScannedSong {
   uri: string;
@@ -11,6 +11,11 @@ export interface NativeScannedSong {
   mtime: number;
   hasCover: boolean;
   lrcText: string;
+}
+
+export interface ScanProgressEvent {
+  scanned: number;
+  total: number;
 }
 
 export interface LocalMusicPluginInterface {
@@ -28,6 +33,10 @@ export interface LocalMusicPluginInterface {
   }>;
   readTrackBase64(opts: { uri: string }): Promise<{ base64: string }>;
   writeTrackBase64(opts: { uri: string; base64: string }): Promise<void>;
+  addListener(
+    eventName: 'scanProgress',
+    listenerFunc: (event: ScanProgressEvent) => void
+  ): Promise<PluginListenerHandle>;
 }
 
 const LocalMusic = registerPlugin<LocalMusicPluginInterface>('LocalMusic');

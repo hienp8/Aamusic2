@@ -65,6 +65,7 @@ public class ScreenCapturePlugin extends Plugin {
     private volatile boolean capturing = false;
     private volatile String activeMode = "stopped"; // root-vd | root-screencap | projection
     private volatile String activePkg = "";
+    private volatile int vdDisplayId = -1;
     private volatile int vdWidth = 720;
     private volatile int vdHeight = 1280;
     private volatile long vdStartMs = 0L;
@@ -342,12 +343,19 @@ public class ScreenCapturePlugin extends Plugin {
         workerPool.execute(() -> {
             Bitmap bmp = grabFromImageReader();
             String modeUsed = activeMode;
+            if ((bmp == null || isMostlyBlack(bmp)) && vdDisplayId > 0) {
+                if (bmp != null) bmp.recycle();
+                bmp = grabViaRootScreencap(vdDisplayId);
+                if (bmp != null && !isMostlyBlack(bmp)) modeUsed = "root-vd";
+            }
+            if ((bmp == null || isMostlyBlack(bmp)) && (activePkg.isEmpty() || isAppVisibleOnMainDisplay(activePkg))) {
+                if (bmp != null) bmp.recycle();
+                bmp = grabViaRootScreencap(-1);
+                if (bmp != null && !isMostlyBlack(bmp)) modeUsed = "root-screencap";
+            }
             if (bmp == null || isMostlyBlack(bmp)) {
                 if (bmp != null) bmp.recycle();
-                bmp = grabViaRootScreencap();
-                if (bmp != null) modeUsed = "root-screencap";
-            }
-            if (bmp == null) {
+                bmp = null;
                 synchronized (frameLock) {
                     if (latestRawBitmap != null && !latestRawBitmap.isRecycled()) {
                         bmp = latestRawBitmap.copy(Bitmap.Config.ARGB_8888, false);
@@ -357,7 +365,9 @@ public class ScreenCapturePlugin extends Plugin {
             if (bmp == null) {
                 JSObject ret = new JSObject();
                 ret.put("ok", false);
-                ret.put("message", "Chưa có khung hình. Hãy bấm \"Bắt đầu chụp (Root)\" hoặc \"Chụp màn hình (Không Root)\".");
+                ret.put("message", activePkg.isEmpty()
+                        ? "Chưa có khung hình hợp lệ. Hãy bật Root / Chụp màn hình (Không Root)."
+                        : "Màn hình ảo chưa có khung hình của " + activePkg + ". Mở " + activePkg + " hoặc bấm \"Chụp màn hình (Không Root)\".");
                 call.resolve(ret);
                 return;
             }
@@ -398,10 +408,10 @@ public class ScreenCapturePlugin extends Plugin {
             ensureReaderThread();
             imageReader = ImageReader.newInstance(vdWidth, vdHeight, PixelFormat.RGBA_8888, 2);
 
-            int flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY;
-            if (capPrivate) {
-                flags |= DisplayManager.VIRTUAL_DISPLAY_FLAG_SECURE;
-            }
+            // IMPORTANT: Do NOT set VIRTUAL_DISPLAY_FLAG_SECURE or OWN_CONTENT_ONLY here.
+            // SECURE makes ImageReader return solid black frames, and OWN_CONTENT_ONLY prevents
+            // launching third-party navigation apps (Wyn/Maps) onto the virtual display.
+            int flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION;
             virtualDisplay = dm.createVirtualDisplay(
                     "AmusicWynVD",
                     vdWidth,
@@ -417,18 +427,19 @@ public class ScreenCapturePlugin extends Plugin {
             Display display = virtualDisplay.getDisplay();
             int displayId = display != null ? display.getDisplayId() : -1;
             if (displayId <= 0) return false;
+            vdDisplayId = displayId;
 
             if (pkg != null && !pkg.isEmpty()) {
                 String launchComp = resolveMainComponent(pkg);
                 String cmd;
                 if (launchComp != null && !launchComp.isEmpty()) {
-                    cmd = "am start --display " + displayId + " -n " + launchComp + " --activity-new-task";
+                    cmd = "am start --user 0 --display " + displayId + " --windowingMode 1 -f 0x10000000 -n " + launchComp;
                 } else {
                     cmd = "monkey -p " + pkg + " -c android.intent.category.LAUNCHER 1";
                 }
                 RootRes r = runRootCmd(cmd, 5000);
                 if (!r.ok && launchComp != null) {
-                    runRootCmd("am start --user 0 --display " + displayId + " -n " + launchComp, 4000);
+                    runRootCmd("am start --display " + displayId + " -n " + launchComp, 4000);
                 }
             }
             return true;
@@ -460,6 +471,10 @@ public class ScreenCapturePlugin extends Plugin {
                 String statusMsg = "";
                 if ("root-vd".equals(activeMode)) {
                     bmp = grabFromImageReader();
+                    if ((bmp == null || isMostlyBlack(bmp)) && vdDisplayId > 0) {
+                        if (bmp != null) bmp.recycle();
+                        bmp = grabViaRootScreencap(vdDisplayId);
+                    }
                     if (bmp != null && !isMostlyBlack(bmp)) {
                         vdGotValidFrame = true;
                         statusMsg = "Đang chụp " + activePkg + " trên màn hình ảo (Root)";
@@ -468,23 +483,42 @@ public class ScreenCapturePlugin extends Plugin {
                             bmp.recycle();
                             bmp = null;
                         }
-                        // After 2.8s without non-black VD frames, fall back to root screencap
-                        if (!vdGotValidFrame && System.currentTimeMillis() - vdStartMs > 2800) {
+                        if (!vdGotValidFrame && System.currentTimeMillis() - vdStartMs > 3000) {
                             activeMode = "root-screencap";
                         }
                     }
                 }
 
                 if ("root-screencap".equals(activeMode)) {
-                    bmp = grabViaRootScreencap();
-                    statusMsg = bmp != null
-                            ? "Đang chụp màn hình bằng Root (screencap)"
-                            : "Đang chờ khung hình Root...";
+                    // Only capture main display via root when the target app is actually visible on screen,
+                    // so we never overwrite the Wyn HUD box with Amusic's own dark screen.
+                    if (activePkg.isEmpty() || isAppVisibleOnMainDisplay(activePkg)) {
+                        bmp = grabViaRootScreencap(-1);
+                        if (bmp != null && !isMostlyBlack(bmp)) {
+                            statusMsg = "Đang chụp " + activePkg + " trên màn hình (Root)";
+                        } else {
+                            if (bmp != null) {
+                                bmp.recycle();
+                                bmp = null;
+                            }
+                        }
+                    } else {
+                        JSObject info = new JSObject();
+                        info.put("mode", "waiting-app");
+                        info.put("status", "Màn hình ảo bị ROM chặn hiển thị ẩn. Mở " + activePkg + " (hoặc chia đôi màn hình) để tự chụp.");
+                        notifyListeners("captureFrame", info);
+                        return;
+                    }
                 } else if ("projection".equals(activeMode)) {
                     bmp = grabFromImageReader();
-                    statusMsg = bmp != null
-                            ? "Đang chụp màn hình (MediaProjection)"
-                            : "Đang chờ khung hình màn hình...";
+                    if (bmp != null && !isMostlyBlack(bmp)) {
+                        statusMsg = "Đang chụp màn hình (MediaProjection)";
+                    } else {
+                        if (bmp != null) {
+                            bmp.recycle();
+                            bmp = null;
+                        }
+                    }
                 }
 
                 if (bmp != null) {
@@ -495,7 +529,15 @@ public class ScreenCapturePlugin extends Plugin {
                 }
             } catch (Exception ignored) {
             }
-        }, 350, intervalMs, TimeUnit.MILLISECONDS);
+        }, 500, intervalMs, TimeUnit.MILLISECONDS);
+    }
+
+    private boolean isAppVisibleOnMainDisplay(String pkg) {
+        if (pkg == null || pkg.isEmpty()) return false;
+        RootRes res = runRootCmd("dumpsys window visible-apps | grep -F " + pkg, 1500);
+        if (res.ok && res.out.contains(pkg)) return true;
+        RootRes focus = runRootCmd("dumpsys activity activities | grep -E 'ResumedActivity|topResumedActivity' | head -n 4", 1500);
+        return focus.ok && focus.out.contains(pkg);
     }
 
     private Bitmap grabFromImageReader() {
@@ -535,10 +577,11 @@ public class ScreenCapturePlugin extends Plugin {
         }
     }
 
-    private Bitmap grabViaRootScreencap() {
+    private Bitmap grabViaRootScreencap(int displayId) {
         Process proc = null;
         try {
-            proc = new ProcessBuilder("su", "-c", "screencap -p").start();
+            String cmd = displayId > 0 ? ("screencap -d " + displayId + " -p") : "screencap -p";
+            proc = new ProcessBuilder("su", "-c", cmd).start();
             ByteArrayOutputStream bos = new ByteArrayOutputStream();
             try (InputStream is = proc.getInputStream()) {
                 byte[] buf = new byte[32768];
@@ -569,15 +612,15 @@ public class ScreenCapturePlugin extends Plugin {
         int h = bmp.getHeight();
         if (w <= 0 || h <= 0) return true;
         int nonBlack = 0;
-        for (int yi = 1; yi <= 4; yi++) {
-            for (int xi = 1; xi <= 4; xi++) {
-                int px = bmp.getPixel((w * xi) / 5, (h * yi) / 5);
-                if (Color.red(px) > 10 || Color.green(px) > 10 || Color.blue(px) > 10) {
+        for (int yi = 1; yi <= 5; yi++) {
+            for (int xi = 1; xi <= 5; xi++) {
+                int px = bmp.getPixel((w * xi) / 6, (h * yi) / 6);
+                if (Color.red(px) > 16 || Color.green(px) > 16 || Color.blue(px) > 16) {
                     nonBlack++;
                 }
             }
         }
-        return nonBlack == 0;
+        return nonBlack < 2;
     }
 
     private void storeLatestBitmap(Bitmap src) {
@@ -690,6 +733,7 @@ public class ScreenCapturePlugin extends Plugin {
     private void stopInternal(boolean stopService) {
         capturing = false;
         activeMode = "stopped";
+        vdDisplayId = -1;
         if (loopTask != null) {
             loopTask.cancel(false);
             loopTask = null;

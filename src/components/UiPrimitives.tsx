@@ -312,16 +312,23 @@ export const Art: React.FC<{
 }> = ({ song, className = 'w-12 h-12', radius = 'rounded-xl' }) => {
   const { coverUrls, getTitle } = useMusic();
   const src = song ? coverUrls[song.id] : undefined;
+  const [imgErr, setImgErr] = useState(false);
+
+  useEffect(() => {
+    setImgErr(false);
+  }, [src]);
 
   return (
     <div
       className={`${className} ${radius} bg-gradient-to-br from-[#1E2536] to-[#111520] border border-white/[0.08] overflow-hidden flex items-center justify-center shrink-0`}
     >
-      {src ? (
+      {src && !imgErr ? (
         <img
           src={src}
           alt={song ? getTitle(song) : 'Album art'}
+          loading="lazy"
           referrerPolicy="no-referrer"
+          onError={() => setImgErr(true)}
           className="w-full h-full object-cover"
         />
       ) : (
