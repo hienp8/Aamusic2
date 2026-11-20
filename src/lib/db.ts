@@ -1,0 +1,191 @@
+import type { AppSettings, Proposal, RepeatMode, Song, TagEditEntry, TagState } from '../types';
+
+const DB_NAME = 'aa-music-hud-db';
+const DB_VERSION = 1;
+
+function openDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains('songs')) db.createObjectStore('songs', { keyPath: 'id' });
+      if (!db.objectStoreNames.contains('blobs')) db.createObjectStore('blobs');
+      if (!db.objectStoreNames.contains('covers')) db.createObjectStore('covers');
+      if (!db.objectStoreNames.contains('lyrics')) db.createObjectStore('lyrics');
+      if (!db.objectStoreNames.contains('kv')) db.createObjectStore('kv');
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function idbGet<T>(store: string, key: string): Promise<T | undefined> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, 'readonly');
+    const req = tx.objectStore(store).get(key);
+    req.onsuccess = () => resolve(req.result as T | undefined);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function idbPut(store: string, val: unknown, key?: string): Promise<void> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, 'readwrite');
+    const st = tx.objectStore(store);
+    if (key !== undefined) st.put(val, key);
+    else st.put(val);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+async function idbDelete(store: string, key: string): Promise<void> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, 'readwrite');
+    tx.objectStore(store).delete(key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+async function idbGetAll<T>(store: string): Promise<T[]> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, 'readonly');
+    const req = tx.objectStore(store).getAll();
+    req.onsuccess = () => resolve((req.result as T[]) ?? []);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export const dbStore = {
+  getAllSongs: () => idbGetAll<Song>('songs'),
+  saveSong: (s: Song) => idbPut('songs', s),
+  deleteSongRecord: async (id: string) => {
+    await Promise.all([
+      idbDelete('songs', id),
+      idbDelete('blobs', id),
+      idbDelete('covers', id),
+      idbDelete('lyrics', id),
+    ]);
+  },
+  getAudioBlob: (id: string) => idbGet<Blob>('blobs', id),
+  saveAudioBlob: (id: string, blob: Blob) => idbPut('blobs', blob, id),
+  getCoverBlob: (id: string) => idbGet<Blob>('covers', id),
+  saveCoverBlob: (id: string, blob: Blob) => idbPut('covers', blob, id),
+  getLyricsText: (id: string) => idbGet<string>('lyrics', id),
+  saveLyricsText: (id: string, text: string) => idbPut('lyrics', text, id),
+  getKv: <T>(key: string) => idbGet<T>('kv', key),
+  setKv: (key: string, val: unknown) => idbPut('kv', val, key),
+};
+
+// localStorage helpers matching SharedPreferences / lists.json / tags.json / queue.json / scan.json
+const LS_PREFIX = 'aa_';
+
+function lsGet<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(LS_PREFIX + key);
+    if (raw === null) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function lsSet(key: string, val: unknown): void {
+  try {
+    localStorage.setItem(LS_PREFIX + key, JSON.stringify(val));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export interface ListsData {
+  favorites: string[];
+  playlists: Record<string, string[]>;
+  hidden: string[];
+  folders: string[];
+}
+
+export interface EqSettingsData {
+  enabled: boolean;
+  bands: number[]; // 10 bands in 1/100 dB (-1200..1200)
+  bassStrength: number; // 0..1000
+  preamp: number; // -1200..1200
+  virtStrength: number; // 0..1000
+  loudGain: number; // 0..1200
+  limiterOn: boolean;
+}
+
+export interface PlaybackSaveState {
+  queueIds: string[];
+  lastId: string;
+  lastPosMs: number;
+  shuffle: boolean;
+  repeatMode: RepeatMode;
+}
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  lockLyrics: true,
+  notifExtra: 'shuffle',
+  deepseekKey: '',
+  dsAuto: true,
+  webSrc: true,
+  streams: 'VOV Giao thông HN|https://stream.vovmedia.vn/vovgt-hn\nLofi Chill Radio|https://stream.zeno.fm/0r0xa792kwzuv',
+  capEnabled: false,
+  capAlways: false,
+  capPrivate: true,
+  capPkg: '',
+  capLabel: '',
+  capX: 26,
+  capY: 14,
+  capS: 72,
+  capBand: true,
+  capRx: 26,
+  capRy: 23,
+  capRw: 70,
+};
+
+export const prefsStore = {
+  getLists: (): ListsData =>
+    lsGet<ListsData>('lists', { favorites: [], playlists: {}, hidden: [], folders: [] }),
+  saveLists: (d: ListsData) => lsSet('lists', d),
+
+  getEdits: (): Record<string, TagEditEntry> => lsGet('edits', {}),
+  saveEdits: (e: Record<string, TagEditEntry>) => lsSet('edits', e),
+
+  getOffsets: (): Record<string, number> => lsGet('lyric_offsets', {}),
+  saveOffsets: (o: Record<string, number>) => lsSet('lyric_offsets', o),
+
+  getSettings: (): AppSettings => ({ ...DEFAULT_SETTINGS, ...lsGet<Partial<AppSettings>>('settings', {}) }),
+  saveSettings: (s: AppSettings) => lsSet('settings', s),
+
+  getEq: (): EqSettingsData => ({
+    enabled: false,
+    bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    bassStrength: 0,
+    preamp: 0,
+    virtStrength: 0,
+    loudGain: 0,
+    limiterOn: true,
+    ...lsGet<Partial<EqSettingsData>>('eq', {}),
+  }),
+  saveEq: (eq: EqSettingsData) => lsSet('eq', eq),
+
+  getPlayback: (): PlaybackSaveState => ({
+    queueIds: [],
+    lastId: '',
+    lastPosMs: 0,
+    shuffle: false,
+    repeatMode: 'off',
+    ...lsGet<Partial<PlaybackSaveState>>('playback', {}),
+  }),
+  savePlayback: (p: PlaybackSaveState) => lsSet('playback', p),
+
+  getScan: (): { states: TagState[]; proposals: Proposal[] } =>
+    lsGet('scan', { states: [], proposals: [] }),
+  saveScan: (states: TagState[], proposals: Proposal[]) => lsSet('scan', { states, proposals }),
+};

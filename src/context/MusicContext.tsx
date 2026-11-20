@@ -1,0 +1,1542 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import type {
+  AppSettings,
+  EqInfo,
+  LrcLine,
+  Proposal,
+  RepeatMode,
+  ScreenId,
+  Song,
+  TagEditEntry,
+  TagState,
+} from '../types';
+import { EQ_FREQS, EQ_PRESETS, WebAudioEngine } from '../lib/audioEngine';
+import { dbStore, prefsStore, type EqSettingsData, type ListsData } from '../lib/db';
+import { extractDominantTint, probeAudioDuration, readAudioTags, writeId3ToMp3Blob } from '../lib/id3';
+import { Lrc, guessFromPath, missingTagsOf, similar } from '../lib/lrc';
+import { Net } from '../lib/net';
+import { ensureStarterLibrary } from '../lib/starterTracks';
+
+interface MusicContextValue {
+  // Navigation & overlays
+  screen: ScreenId;
+  setScreen: (s: ScreenId) => void;
+  scanVisible: boolean;
+  setScanVisible: (v: boolean) => void;
+  lockLyricsOpen: boolean;
+  setLockLyricsOpen: (v: boolean) => void;
+  editingSong: Song | null;
+  setEditingSong: (s: Song | null) => void;
+  pickForPlaylist: Song | null;
+  setPickForPlaylist: (s: Song | null) => void;
+  confirmDeleteSong: Song | null;
+  setConfirmDeleteSong: (s: Song | null) => void;
+  creatingPlaylist: boolean;
+  setCreatingPlaylist: (v: boolean) => void;
+
+  // Library & songs
+  songs: Song[];
+  allSongs: Song[];
+  streams: Song[];
+  libraryMsg: string;
+  importFiles: (files: FileList | File[]) => Promise<void>;
+  refreshLibrary: () => Promise<void>;
+  getTitle: (s: Song) => string;
+  getArtist: (s: Song) => string;
+  getAlbum: (s: Song) => string;
+  songById: (id: string) => Song | undefined;
+  coverUrls: Record<string, string>;
+  artVersion: number;
+  editsVersion: number;
+  dominantTint: string;
+
+  // Playback & Queue
+  current: Song | null;
+  isPlaying: boolean;
+  positionMs: number;
+  durationMs: number;
+  seeking: boolean;
+  setSeeking: (v: boolean) => void;
+  setPreviewPositionMs: (ms: number) => void;
+  shuffle: boolean;
+  repeatMode: RepeatMode;
+  queue: Song[];
+  queueOrder: number[];
+  currentQueueIndex: number;
+  playList: (list: Song[], startIndex: number) => void;
+  playShuffled: (list: Song[]) => void;
+  togglePlay: () => void;
+  playNextTrack: () => void;
+  playPrevTrack: () => void;
+  seekTo: (ms: number) => void;
+  toggleShuffle: () => void;
+  cycleRepeat: () => void;
+  playNextInQueue: (s: Song) => void;
+  addToQueue: (s: Song) => void;
+  removeFromQueue: (index: number) => void;
+  moveInQueue: (from: number, to: number) => void;
+  jumpToQueue: (index: number) => void;
+  clearQueue: () => void;
+  quitApp: () => void;
+
+  // Lyrics
+  lyricLines: LrcLine[];
+  plainLyrics: string;
+  lyricOffsetMs: number;
+  lyricSaveMsg: string;
+  adjustLyricOffset: (delta: number) => void;
+  resetLyricOffset: () => void;
+  bakeLyricOffset: () => Promise<void>;
+  loadSongLyricsText: (s: Song) => Promise<string>;
+
+  // Lists (favorites, playlists, hidden, folders)
+  lists: ListsData;
+  isFav: (s: Song) => boolean;
+  toggleFav: (s: Song) => void;
+  favSongs: () => Song[];
+  createPlaylist: (name: string, first?: Song | null) => void;
+  addToPlaylist: (name: string, s: Song) => void;
+  removeFromPlaylist: (name: string, s: Song) => void;
+  deletePlaylist: (name: string) => void;
+  songsOfPlaylist: (name: string) => Song[];
+  hideSong: (s: Song) => void;
+  unhideAll: () => void;
+  addFolder: (folderPath: string) => void;
+  removeFolder: (folderPath: string) => void;
+  deleteSongFromDevice: (s: Song) => Promise<string | null>;
+
+  // Tag Editing & Scanning (LibraryCheck)
+  applyTags: (
+    s: Song,
+    title: string | null,
+    artist: string | null,
+    album: string | null,
+    lyrics: string | null,
+    coverBytes: Uint8Array | null
+  ) => Promise<{ err: string | null; updatedBlob?: Blob }>;
+  downloadTaggedFile: (s: Song) => Promise<void>;
+  scanStates: TagState[];
+  proposals: Proposal[];
+  scanning: boolean;
+  suggesting: boolean;
+  applyingScan: boolean;
+  scanProgress: number;
+  scanTotal: number;
+  scanMessage: string;
+  startScan: () => Promise<void>;
+  suggestAll: () => Promise<void>;
+  stopScan: () => void;
+  applyProposal: (p: Proposal) => Promise<void>;
+  applyAllProposals: () => Promise<void>;
+  dismissProposal: (p: Proposal) => void;
+
+  // Equalizer
+  eqInfo: EqInfo;
+  eqState: EqSettingsData;
+  setEqEnabled: (on: boolean) => void;
+  setEqBand: (band: number, level: number) => void;
+  useEqPreset: (idx: number) => void;
+  resetEqBands: () => void;
+  setBassStrength: (v: number) => void;
+  setPreamp: (v: number) => void;
+  setVirtualizer: (v: number) => void;
+  setLoudness: (v: number) => void;
+  setLimiter: (on: boolean) => void;
+
+  // Settings & HUD preview
+  settings: AppSettings;
+  updateSettings: (patch: Partial<AppSettings>) => void;
+  capPreviewUrl: string | null;
+  capArtUrl: string | null;
+  capDiag: string;
+  triggerMockCapture: (customImageUrl?: string) => void;
+  stopCapture: () => void;
+}
+
+const MusicContext = createContext<MusicContextValue | null>(null);
+
+function songKey(s: Song): string {
+  return s.path || s.id;
+}
+
+function buildShuffleOrder(count: number, currentIdx: number): number[] {
+  const indices = Array.from({ length: count }, (_, i) => i);
+  if (count <= 1) return indices;
+  const others = indices.filter((i) => i !== currentIdx);
+  for (let i = others.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [others[i], others[j]] = [others[j], others[i]];
+  }
+  return currentIdx >= 0 && currentIdx < count ? [currentIdx, ...others] : others;
+}
+
+export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const engineRef = useRef<WebAudioEngine | null>(null);
+  if (!engineRef.current) {
+    engineRef.current = new WebAudioEngine();
+  }
+
+  const [screen, setScreen] = useState<ScreenId>(0);
+  const [scanVisible, setScanVisible] = useState(false);
+  const [lockLyricsOpen, setLockLyricsOpen] = useState(false);
+  const [editingSong, setEditingSong] = useState<Song | null>(null);
+  const [pickForPlaylist, setPickForPlaylist] = useState<Song | null>(null);
+  const [confirmDeleteSong, setConfirmDeleteSong] = useState<Song | null>(null);
+  const [creatingPlaylist, setCreatingPlaylist] = useState(false);
+
+  const [allSongs, setAllSongs] = useState<Song[]>([]);
+  const [lists, setLists] = useState<ListsData>(() => prefsStore.getLists());
+  const [edits, setEdits] = useState<Record<string, TagEditEntry>>(() => prefsStore.getEdits());
+  const [editsVersion, setEditsVersion] = useState(0);
+  const [artVersion, setArtVersion] = useState(0);
+  const [coverUrls, setCoverUrls] = useState<Record<string, string>>({});
+  const [dominantTint, setDominantTint] = useState('#1E2430');
+  const [libraryMsg, setLibraryMsg] = useState('');
+
+  const [settings, setSettings] = useState<AppSettings>(() => prefsStore.getSettings());
+  const [eqState, setEqState] = useState<EqSettingsData>(() => prefsStore.getEq());
+  const [offsets, setOffsets] = useState<Record<string, number>>(() => prefsStore.getOffsets());
+
+  // Playback state
+  const [queue, setQueue] = useState<Song[]>([]);
+  const [currentQueueIndex, setCurrentQueueIndex] = useState(-1);
+  const [shuffle, setShuffle] = useState<boolean>(() => prefsStore.getPlayback().shuffle);
+  const [shuffleOrder, setShuffleOrder] = useState<number[]>([]);
+  const [repeatMode, setRepeatMode] = useState<RepeatMode>(() => prefsStore.getPlayback().repeatMode);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [positionMs, setPositionMs] = useState(0);
+  const [durationMs, setDurationMs] = useState(0);
+  const [seeking, setSeeking] = useState(false);
+
+  // Lyrics state
+  const [lyricLines, setLyricLines] = useState<LrcLine[]>([]);
+  const [plainLyrics, setPlainLyrics] = useState('');
+  const [lyricOffsetMs, setLyricOffsetMs] = useState(0);
+  const [lyricSaveMsg, setLyricSaveMsg] = useState('');
+
+  // Tag scan state
+  const initialScan = useMemo(() => prefsStore.getScan(), []);
+  const [scanStates, setScanStates] = useState<TagState[]>(initialScan.states);
+  const [proposals, setProposals] = useState<Proposal[]>(initialScan.proposals);
+  const [scanning, setScanning] = useState(false);
+  const [suggesting, setSuggesting] = useState(false);
+  const [applyingScan, setApplyingScan] = useState(false);
+  const [scanProgress, setScanProgress] = useState(0);
+  const [scanTotal, setScanTotal] = useState(0);
+  const [scanMessage, setScanMessage] = useState(
+    initialScan.states.length > 0 ? `Đã nạp kết quả quét lần trước (${initialScan.states.length} file).` : ''
+  );
+  const cancelScanRef = useRef(false);
+
+  // Wyn HUD capture preview state
+  const [capPreviewUrl, setCapPreviewUrl] = useState<string | null>(null);
+  const [capArtUrl, setCapArtUrl] = useState<string | null>(null);
+  const [capDiag, setCapDiag] = useState('Chụp màn hình: chưa bật (chỉ hoạt động trực tiếp trên Android có root; trình duyệt hỗ trợ xem trước vùng cắt)');
+
+  const streams = useMemo<Song[]>(() => {
+    const out: Song[] = [];
+    settings.streams.split(/\r?\n/).forEach((line, idx) => {
+      const sep = line.indexOf('|');
+      if (sep <= 0) return;
+      const name = line.slice(0, sep).trim();
+      const url = line.slice(sep + 1).trim();
+      if (!url) return;
+      out.push({
+        id: `R:${idx}`,
+        title: name || 'Radio',
+        artist: 'Radio',
+        album: 'Radio',
+        durationMs: 0,
+        streaming: true,
+        path: '',
+        streamUrl: url,
+      });
+    });
+    return out;
+  }, [settings.streams]);
+
+  const isVisible = useCallback(
+    (s: Song) => {
+      if (lists.hidden.includes(songKey(s))) return false;
+      if (lists.folders.length === 0 || !s.path) return true;
+      return lists.folders.some((f) => s.path.startsWith(f.replace(/\/+$/, '') + '/'));
+    },
+    [lists.hidden, lists.folders]
+  );
+
+  const songs = useMemo(() => allSongs.filter(isVisible), [allSongs, isVisible]);
+
+  const current = useMemo(
+    () => (currentQueueIndex >= 0 && currentQueueIndex < queue.length ? queue[currentQueueIndex] : null),
+    [queue, currentQueueIndex]
+  );
+
+  const getTitle = useCallback(
+    (s: Song) => {
+      const e = edits[s.id];
+      return e?.title?.trim() ? e.title : s.title;
+    },
+    [edits, editsVersion]
+  );
+
+  const getArtist = useCallback(
+    (s: Song) => {
+      const e = edits[s.id];
+      const base = e?.artist?.trim() ? e.artist : s.artist;
+      return base.trim() ? base : 'Không rõ nghệ sĩ';
+    },
+    [edits, editsVersion]
+  );
+
+  const getAlbum = useCallback(
+    (s: Song) => {
+      const e = edits[s.id];
+      const base = e?.album?.trim() ? e.album : s.album;
+      return base.trim() ? base : 'Không rõ album';
+    },
+    [edits, editsVersion]
+  );
+
+  const songById = useCallback(
+    (id: string) => allSongs.find((s) => s.id === id) ?? streams.find((s) => s.id === id),
+    [allSongs, streams]
+  );
+
+  // Sync EQ settings to WebAudioEngine
+  useEffect(() => {
+    engineRef.current?.applyEq(eqState);
+    prefsStore.saveEq(eqState);
+  }, [eqState]);
+
+  // Save lists
+  useEffect(() => {
+    prefsStore.saveLists(lists);
+  }, [lists]);
+
+  // Load cover URLs from IndexedDB
+  const reloadCoverUrl = useCallback(async (songId: string) => {
+    const blob = await dbStore.getCoverBlob(songId);
+    setCoverUrls((prev) => {
+      const old = prev[songId];
+      if (old?.startsWith('blob:')) URL.revokeObjectURL(old);
+      if (!blob) {
+        const next = { ...prev };
+        delete next[songId];
+        return next;
+      }
+      return { ...prev, [songId]: URL.createObjectURL(blob) };
+    });
+  }, []);
+
+  const loadAllCovers = useCallback(async (songList: Song[]) => {
+    const map: Record<string, string> = {};
+    for (const s of songList) {
+      const blob = await dbStore.getCoverBlob(s.id);
+      if (blob) map[s.id] = URL.createObjectURL(blob);
+    }
+    setCoverUrls((prev) => {
+      Object.values(prev).forEach((u) => {
+        if (u.startsWith('blob:')) URL.revokeObjectURL(u);
+      });
+      return map;
+    });
+  }, []);
+
+  // Load lyrics for current track
+  const loadSongLyricsText = useCallback(async (s: Song): Promise<string> => {
+    if (s.streaming) return '';
+    return (await dbStore.getLyricsText(s.id)) ?? '';
+  }, []);
+
+  const refreshLyricsForCurrent = useCallback(
+    async (s: Song | null) => {
+      if (!s) {
+        setLyricLines([]);
+        setPlainLyrics('');
+        setLyricOffsetMs(0);
+        setLyricSaveMsg('');
+        return;
+      }
+      setLyricOffsetMs(offsets[songKey(s)] ?? 0);
+      setLyricSaveMsg('');
+      const text = await loadSongLyricsText(s);
+      if (!text.trim()) {
+        setLyricLines([]);
+        setPlainLyrics('');
+        return;
+      }
+      const parsed = Lrc.parse(text);
+      if (parsed.length > 0) {
+        setLyricLines(parsed);
+        setPlainLyrics('');
+      } else {
+        setLyricLines([]);
+        setPlainLyrics(text);
+      }
+    },
+    [loadSongLyricsText, offsets]
+  );
+
+  // Extract dominant color tint when current track or cover changes
+  useEffect(() => {
+    if (!current) {
+      setDominantTint('#1E2430');
+      return;
+    }
+    const cover = coverUrls[current.id];
+    if (!cover) {
+      setDominantTint('#1E2430');
+      return;
+    }
+    let cancelled = false;
+    void extractDominantTint(cover).then((tint) => {
+      if (!cancelled) setDominantTint(tint);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [current?.id, coverUrls, artVersion]);
+
+  useEffect(() => {
+    void refreshLyricsForCurrent(current);
+  }, [current?.id]);
+
+  // Load audio source into WebAudioEngine when queue item changes
+  const startTrackAt = useCallback(
+    async (list: Song[], idx: number, startPosMs = 0, autoPlay = true) => {
+      if (idx < 0 || idx >= list.length) return;
+      const target = list[idx];
+      setCurrentQueueIndex(idx);
+      setPositionMs(startPosMs);
+      setDurationMs(target.durationMs || 0);
+      if (target.streaming && target.streamUrl) {
+        await engineRef.current?.loadSource(target.streamUrl, true, 0, autoPlay);
+      } else {
+        const blob = await dbStore.getAudioBlob(target.id);
+        if (blob) {
+          const url = URL.createObjectURL(blob);
+          await engineRef.current?.loadSource(url, false, startPosMs, autoPlay);
+        }
+      }
+    },
+    []
+  );
+
+  // Initial load & restore state
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      await ensureStarterLibrary();
+      const loaded = await dbStore.getAllSongs();
+      if (!active) return;
+      setAllSongs(loaded);
+      await loadAllCovers(loaded);
+
+      const saved = prefsStore.getPlayback();
+      const allMap = new Map<string, Song>();
+      loaded.forEach((s) => allMap.set(s.id, s));
+      streams.forEach((s) => allMap.set(s.id, s));
+
+      const restoredQueue = saved.queueIds.map((id) => allMap.get(id)).filter((x): x is Song => Boolean(x));
+      if (restoredQueue.length > 0) {
+        const idx = Math.max(
+          0,
+          restoredQueue.findIndex((s) => s.id === saved.lastId)
+        );
+        setQueue(restoredQueue);
+        setShuffleOrder(buildShuffleOrder(restoredQueue.length, idx));
+        await startTrackAt(restoredQueue, idx, saved.lastPosMs, false);
+      } else if (loaded.length > 0) {
+        setQueue(loaded);
+        setShuffleOrder(buildShuffleOrder(loaded.length, 0));
+        await startTrackAt(loaded, 0, 0, false);
+      }
+    })();
+
+    return () => {
+      active = false;
+      engineRef.current?.dispose();
+    };
+  }, []);
+
+  // Playback order & next/prev helpers
+  const queueOrder = useMemo(() => {
+    if (queue.length === 0) return [];
+    if (!shuffle) return queue.map((_, i) => i);
+    const valid = shuffleOrder.filter((i) => i >= 0 && i < queue.length);
+    if (valid.length !== queue.length) {
+      return buildShuffleOrder(queue.length, currentQueueIndex);
+    }
+    return valid;
+  }, [queue, shuffle, shuffleOrder, currentQueueIndex]);
+
+  const playNextTrack = useCallback(() => {
+    if (queue.length === 0) return;
+    if (repeatMode === 'one') {
+      engineRef.current?.seekTo(0);
+      void engineRef.current?.play();
+      return;
+    }
+    const posInOrder = queueOrder.indexOf(currentQueueIndex);
+    const nextOrderPos = posInOrder + 1;
+    if (nextOrderPos < queueOrder.length) {
+      void startTrackAt(queue, queueOrder[nextOrderPos], 0, true);
+    } else if (repeatMode === 'all' && queueOrder.length > 0) {
+      void startTrackAt(queue, queueOrder[0], 0, true);
+    } else {
+      engineRef.current?.pause();
+    }
+  }, [queue, queueOrder, currentQueueIndex, repeatMode, startTrackAt]);
+
+  const playPrevTrack = useCallback(() => {
+    if (queue.length === 0) return;
+    if (positionMs > 3000) {
+      engineRef.current?.seekTo(0);
+      return;
+    }
+    const posInOrder = queueOrder.indexOf(currentQueueIndex);
+    const prevOrderPos = posInOrder - 1;
+    if (prevOrderPos >= 0) {
+      void startTrackAt(queue, queueOrder[prevOrderPos], 0, true);
+    } else if (repeatMode === 'all' && queueOrder.length > 0) {
+      void startTrackAt(queue, queueOrder[queueOrder.length - 1], 0, true);
+    } else {
+      engineRef.current?.seekTo(0);
+    }
+  }, [queue, queueOrder, currentQueueIndex, repeatMode, positionMs, startTrackAt]);
+
+  // Wire WebAudioEngine callbacks
+  useEffect(() => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    eng.onTimeUpdate = (pos, dur) => {
+      if (!seeking) setPositionMs(pos);
+      if (dur > 0) setDurationMs(dur);
+    };
+    eng.onPlayState = (playing) => {
+      setIsPlaying(playing);
+    };
+    eng.onEnded = () => {
+      playNextTrack();
+    };
+  }, [seeking, playNextTrack]);
+
+  // Persist playback state periodically
+  useEffect(() => {
+    if (queue.length === 0) return;
+    prefsStore.savePlayback({
+      queueIds: queue.map((s) => s.id),
+      lastId: current?.id ?? '',
+      lastPosMs: positionMs,
+      shuffle,
+      repeatMode,
+    });
+  }, [queue, current?.id, shuffle, repeatMode, Math.floor(positionMs / 2000)]);
+
+  // Browser MediaSession API (shows synced lyric line in artist slot if lockLyrics enabled!)
+  const activeLyricLine = useMemo(() => {
+    if (!settings.lockLyrics || lyricLines.length === 0) return '';
+    const pos = positionMs + lyricOffsetMs;
+    let found = '';
+    for (const l of lyricLines) {
+      if (l.timeMs <= pos + 150) found = l.text;
+      else break;
+    }
+    return found;
+  }, [settings.lockLyrics, lyricLines, positionMs, lyricOffsetMs]);
+
+  useEffect(() => {
+    if (!('mediaSession' in navigator) || !current) return;
+    const title = getTitle(current);
+    const baseArtist = getArtist(current);
+    const artist = activeLyricLine || baseArtist;
+    const cover = coverUrls[current.id];
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title,
+        artist,
+        album: getAlbum(current),
+        artwork: cover ? [{ src: cover, sizes: '512x512', type: 'image/jpeg' }] : [],
+      });
+      navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
+      navigator.mediaSession.setActionHandler('play', () => void engineRef.current?.play());
+      navigator.mediaSession.setActionHandler('pause', () => engineRef.current?.pause());
+      navigator.mediaSession.setActionHandler('previoustrack', () => playPrevTrack());
+      navigator.mediaSession.setActionHandler('nexttrack', () => playNextTrack());
+      navigator.mediaSession.setActionHandler('seekto', (d) => {
+        if (typeof d.seekTime === 'number') engineRef.current?.seekTo(d.seekTime * 1000);
+      });
+    } catch {
+      // ignore unsupported MediaSession handlers
+    }
+  }, [current, activeLyricLine, coverUrls, isPlaying, getTitle, getArtist, getAlbum, playPrevTrack, playNextTrack]);
+
+  // Actions
+  const playList = useCallback(
+    (list: Song[], startIndex: number) => {
+      if (list.length === 0) return;
+      const idx = Math.max(0, Math.min(startIndex, list.length - 1));
+      setQueue(list);
+      setShuffleOrder(buildShuffleOrder(list.length, idx));
+      void startTrackAt(list, idx, 0, true);
+    },
+    [startTrackAt]
+  );
+
+  const playShuffled = useCallback(
+    (list: Song[]) => {
+      if (list.length === 0) return;
+      const idx = Math.floor(Math.random() * list.length);
+      setShuffle(true);
+      setQueue(list);
+      setShuffleOrder(buildShuffleOrder(list.length, idx));
+      void startTrackAt(list, idx, 0, true);
+    },
+    [startTrackAt]
+  );
+
+  const togglePlay = useCallback(() => {
+    if (engineRef.current?.isPlaying) engineRef.current.pause();
+    else void engineRef.current?.play();
+  }, []);
+
+  const seekTo = useCallback((ms: number) => {
+    setPositionMs(ms);
+    engineRef.current?.seekTo(ms);
+  }, []);
+
+  const toggleShuffle = useCallback(() => {
+    setShuffle((prev) => {
+      const next = !prev;
+      if (next) setShuffleOrder(buildShuffleOrder(queue.length, currentQueueIndex));
+      return next;
+    });
+  }, [queue.length, currentQueueIndex]);
+
+  const cycleRepeat = useCallback(() => {
+    setRepeatMode((prev) => (prev === 'off' ? 'all' : prev === 'all' ? 'one' : 'off'));
+  }, []);
+
+  const playNextInQueue = useCallback(
+    (s: Song) => {
+      if (queue.length === 0) {
+        playList([s], 0);
+        return;
+      }
+      const insertAt = Math.max(0, currentQueueIndex + 1);
+      setQueue((prev) => {
+        const next = [...prev];
+        next.splice(insertAt, 0, s);
+        return next;
+      });
+      setShuffleOrder((prev) => {
+        const shifted = prev.map((idx) => (idx >= insertAt ? idx + 1 : idx));
+        const curPos = shifted.indexOf(currentQueueIndex);
+        if (curPos >= 0) {
+          shifted.splice(curPos + 1, 0, insertAt);
+          return shifted;
+        }
+        return [...shifted, insertAt];
+      });
+    },
+    [queue.length, currentQueueIndex, playList]
+  );
+
+  const addToQueue = useCallback(
+    (s: Song) => {
+      if (queue.length === 0) {
+        playList([s], 0);
+        return;
+      }
+      setQueue((prev) => {
+        const newIdx = prev.length;
+        setShuffleOrder((ord) => [...ord, newIdx]);
+        return [...prev, s];
+      });
+    },
+    [queue.length, playList]
+  );
+
+  const removeFromQueue = useCallback(
+    (idx: number) => {
+      if (idx < 0 || idx >= queue.length) return;
+      const wasCurrent = idx === currentQueueIndex;
+      const nextQueue = queue.filter((_, i) => i !== idx);
+      setQueue(nextQueue);
+      setShuffleOrder((prev) =>
+        prev.filter((i) => i !== idx).map((i) => (i > idx ? i - 1 : i))
+      );
+      if (nextQueue.length === 0) {
+        setCurrentQueueIndex(-1);
+        engineRef.current?.stop();
+      } else if (wasCurrent) {
+        const nextIdx = Math.min(idx, nextQueue.length - 1);
+        void startTrackAt(nextQueue, nextIdx, 0, isPlaying);
+      } else if (idx < currentQueueIndex) {
+        setCurrentQueueIndex((c) => c - 1);
+      }
+    },
+    [queue, currentQueueIndex, isPlaying, startTrackAt]
+  );
+
+  const moveInQueue = useCallback(
+    (from: number, to: number) => {
+      if (from < 0 || from >= queue.length || to < 0 || to >= queue.length || from === to) return;
+      setQueue((prev) => {
+        const next = [...prev];
+        const [item] = next.splice(from, 1);
+        next.splice(to, 0, item);
+        return next;
+      });
+      if (currentQueueIndex === from) setCurrentQueueIndex(to);
+      else if (from < currentQueueIndex && to >= currentQueueIndex) setCurrentQueueIndex((c) => c - 1);
+      else if (from > currentQueueIndex && to <= currentQueueIndex) setCurrentQueueIndex((c) => c + 1);
+    },
+    [queue.length, currentQueueIndex]
+  );
+
+  const jumpToQueue = useCallback(
+    (idx: number) => {
+      void startTrackAt(queue, idx, 0, true);
+    },
+    [queue, startTrackAt]
+  );
+
+  const clearQueue = useCallback(() => {
+    if (current) {
+      setQueue([current]);
+      setCurrentQueueIndex(0);
+      setShuffleOrder([0]);
+    } else {
+      setQueue([]);
+      setCurrentQueueIndex(-1);
+      setShuffleOrder([]);
+    }
+  }, [current]);
+
+  const quitApp = useCallback(() => {
+    engineRef.current?.stop();
+    setIsPlaying(false);
+    setPositionMs(0);
+    setScreen(0);
+  }, []);
+
+  // Import local files & folders (preserving folder paths and reading ID3/FLAC tags + .lrc sidecar)
+  const importFiles = useCallback(
+    async (files: FileList | File[]) => {
+      const list = Array.from(files);
+      if (list.length === 0) return;
+      setLibraryMsg('Đang nhập và đọc tag nhạc...');
+
+      const audioExts = new Set(['mp3', 'flac', 'm4a', 'aac', 'ogg', 'opus', 'wav', 'wma']);
+      const lrcFiles = new Map<string, File>();
+      const audioFiles: File[] = [];
+
+      for (const f of list) {
+        const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
+        const ext = f.name.split('.').pop()?.toLowerCase() ?? '';
+        if (ext === 'lrc') {
+          const base = rel.replace(/\.lrc$/i, '');
+          lrcFiles.set(base, f);
+        } else if (audioExts.has(ext) || f.type.startsWith('audio/')) {
+          audioFiles.push(f);
+        }
+      }
+
+      let added = 0;
+      const newSongs: Song[] = [];
+
+      for (const f of audioFiles) {
+        const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
+        const fullPath = rel.startsWith('/') ? rel : `/${rel}`;
+        const existing = allSongs.find((x) => x.path === fullPath);
+        const id = existing?.id ?? `U:${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+        const tags = await readAudioTags(f, f.name);
+        const duration = await probeAudioDuration(f);
+        const baseNoExt = rel.replace(/\.[^.]+$/, '');
+        const sidecarLrc = lrcFiles.get(baseNoExt);
+        let lyrics = tags.lyrics;
+        if (!lyrics && sidecarLrc) {
+          lyrics = await sidecarLrc.text();
+        }
+
+        const guessed = guessFromPath(fullPath);
+        const song: Song = {
+          id,
+          title: tags.title || guessed.title || f.name.replace(/\.[^.]+$/, ''),
+          artist: tags.artist || guessed.artist,
+          album: tags.album,
+          durationMs: duration || existing?.durationMs || 0,
+          path: fullPath,
+          hasLocalBlob: true,
+          mtime: f.lastModified || Date.now(),
+        };
+
+        await dbStore.saveSong(song);
+        await dbStore.saveAudioBlob(id, f);
+        if (tags.coverBytes) {
+          await dbStore.saveCoverBlob(id, new Blob([tags.coverBytes as BlobPart], { type: tags.coverMime }));
+          await reloadCoverUrl(id);
+        }
+        if (lyrics) {
+          await dbStore.saveLyricsText(id, lyrics);
+        }
+        newSongs.push(song);
+        added++;
+      }
+
+      const refreshed = await dbStore.getAllSongs();
+      setAllSongs(refreshed);
+      if (newSongs.length > 0 && queue.length === 0) {
+        playList(refreshed, 0);
+      }
+      setLibraryMsg(
+        added > 0
+          ? `Đã thêm ${added} bài, tổng ${refreshed.length} bài`
+          : 'Không tìm thấy file nhạc hợp lệ (.mp3, .flac, .m4a, .wav, .ogg)'
+      );
+    },
+    [allSongs, queue.length, playList, reloadCoverUrl]
+  );
+
+  const refreshLibrary = useCallback(async () => {
+    setLibraryMsg('Đang làm mới thư viện...');
+    const refreshed = await dbStore.getAllSongs();
+    setAllSongs(refreshed);
+    await loadAllCovers(refreshed);
+    setLibraryMsg(`Thư viện đã mới nhất (${refreshed.length} bài)`);
+  }, [loadAllCovers]);
+
+  // Lists CRUD
+  const isFav = useCallback((s: Song) => lists.favorites.includes(songKey(s)), [lists.favorites]);
+
+  const toggleFav = useCallback((s: Song) => {
+    const k = songKey(s);
+    setLists((prev) => ({
+      ...prev,
+      favorites: prev.favorites.includes(k)
+        ? prev.favorites.filter((x) => x !== k)
+        : [...prev.favorites, k],
+    }));
+  }, []);
+
+  const favSongs = useCallback(() => {
+    const map = new Map(songs.map((s) => [songKey(s), s]));
+    return lists.favorites.map((k) => map.get(k)).filter((s): s is Song => Boolean(s));
+  }, [songs, lists.favorites]);
+
+  const createPlaylist = useCallback((name: string, first?: Song | null) => {
+    const n = name.trim();
+    if (!n) return;
+    setLists((prev) => {
+      const cur = prev.playlists[n] ?? [];
+      const k = first ? songKey(first) : null;
+      const next = k && !cur.includes(k) ? [...cur, k] : cur;
+      return { ...prev, playlists: { ...prev.playlists, [n]: next } };
+    });
+  }, []);
+
+  const addToPlaylist = useCallback((name: string, s: Song) => {
+    const k = songKey(s);
+    setLists((prev) => {
+      const cur = prev.playlists[name] ?? [];
+      if (cur.includes(k)) return prev;
+      return { ...prev, playlists: { ...prev.playlists, [name]: [...cur, k] } };
+    });
+  }, []);
+
+  const removeFromPlaylist = useCallback((name: string, s: Song) => {
+    const k = songKey(s);
+    setLists((prev) => ({
+      ...prev,
+      playlists: {
+        ...prev.playlists,
+        [name]: (prev.playlists[name] ?? []).filter((x) => x !== k),
+      },
+    }));
+  }, []);
+
+  const deletePlaylist = useCallback((name: string) => {
+    setLists((prev) => {
+      const next = { ...prev.playlists };
+      delete next[name];
+      return { ...prev, playlists: next };
+    });
+  }, []);
+
+  const songsOfPlaylist = useCallback(
+    (name: string) => {
+      const map = new Map(songs.map((s) => [songKey(s), s]));
+      return (lists.playlists[name] ?? []).map((k) => map.get(k)).filter((s): s is Song => Boolean(s));
+    },
+    [songs, lists.playlists]
+  );
+
+  const hideSong = useCallback((s: Song) => {
+    const k = songKey(s);
+    setLists((prev) => (prev.hidden.includes(k) ? prev : { ...prev, hidden: [...prev.hidden, k] }));
+  }, []);
+
+  const unhideAll = useCallback(() => {
+    setLists((prev) => ({ ...prev, hidden: [] }));
+  }, []);
+
+  const addFolder = useCallback((folderPath: string) => {
+    setLists((prev) =>
+      prev.folders.includes(folderPath) ? prev : { ...prev, folders: [...prev.folders, folderPath] }
+    );
+  }, []);
+
+  const removeFolder = useCallback((folderPath: string) => {
+    setLists((prev) => ({ ...prev, folders: prev.folders.filter((f) => f !== folderPath) }));
+  }, []);
+
+  const deleteSongFromDevice = useCallback(
+    async (s: Song): Promise<string | null> => {
+      try {
+        const idx = queue.findIndex((x) => x.id === s.id);
+        if (idx >= 0) removeFromQueue(idx);
+        await dbStore.deleteSongRecord(s.id);
+        setAllSongs((prev) => prev.filter((x) => x.id !== s.id));
+        const k = songKey(s);
+        setLists((prev) => ({
+          ...prev,
+          favorites: prev.favorites.filter((x) => x !== k),
+          hidden: prev.hidden.filter((x) => x !== k),
+          playlists: Object.fromEntries(
+            Object.entries(prev.playlists).map(([pn, arr]) => [pn, arr.filter((x) => x !== k)])
+          ),
+        }));
+        await reloadCoverUrl(s.id);
+        return null;
+      } catch (err) {
+        return err instanceof Error ? err.message : 'Không xoá được bài hát';
+      }
+    },
+    [queue, removeFromQueue, reloadCoverUrl]
+  );
+
+  // Tag Editing & ID3 Writing
+  const applyTags = useCallback(
+    async (
+      s: Song,
+      title: string | null,
+      artist: string | null,
+      album: string | null,
+      lyrics: string | null,
+      coverBytes: Uint8Array | null
+    ): Promise<{ err: string | null; updatedBlob?: Blob }> => {
+      const prevEdit = edits[s.id];
+      const nextTitle = title?.trim() || prevEdit?.title || s.title;
+      const nextArtist = artist?.trim() || prevEdit?.artist || s.artist;
+      const nextAlbum = album?.trim() || prevEdit?.album || s.album;
+
+      const updatedEdits = {
+        ...edits,
+        [s.id]: { title: nextTitle, artist: nextArtist, album: nextAlbum },
+      };
+      setEdits(updatedEdits);
+      prefsStore.saveEdits(updatedEdits);
+      setEditsVersion((v) => v + 1);
+
+      const updatedSong: Song = {
+        ...s,
+        title: nextTitle,
+        artist: nextArtist,
+        album: nextAlbum,
+        mtime: Date.now(),
+      };
+      await dbStore.saveSong(updatedSong);
+      setAllSongs((prev) => prev.map((x) => (x.id === s.id ? updatedSong : x)));
+      setQueue((prev) => prev.map((x) => (x.id === s.id ? updatedSong : x)));
+
+      if (coverBytes && coverBytes.length > 0) {
+        await dbStore.saveCoverBlob(s.id, new Blob([coverBytes as BlobPart], { type: 'image/jpeg' }));
+        await reloadCoverUrl(s.id);
+        setArtVersion((v) => v + 1);
+      }
+
+      if (lyrics !== null && lyrics.trim() !== '') {
+        await dbStore.saveLyricsText(s.id, lyrics);
+        if (current?.id === s.id) {
+          const parsed = Lrc.parse(lyrics);
+          if (parsed.length > 0) {
+            setLyricLines(parsed);
+            setPlainLyrics('');
+          } else {
+            setLyricLines([]);
+            setPlainLyrics(lyrics);
+          }
+        }
+      }
+
+      let updatedBlob: Blob | undefined;
+      if (!s.streaming && s.path.toLowerCase().endsWith('.mp3')) {
+        const origBlob = await dbStore.getAudioBlob(s.id);
+        if (origBlob) {
+          updatedBlob = await writeId3ToMp3Blob(origBlob, {
+            title: nextTitle,
+            artist: nextArtist,
+            album: nextAlbum,
+            lyrics,
+            cover: coverBytes,
+          });
+          await dbStore.saveAudioBlob(s.id, updatedBlob);
+        }
+      }
+
+      // Refresh scan state if present
+      const lyrText = lyrics ?? (await dbStore.getLyricsText(s.id)) ?? '';
+      const hasCov = Boolean(coverBytes || (await dbStore.getCoverBlob(s.id)));
+      setScanStates((prev) => {
+        const exists = prev.some((st) => st.id === s.id || st.path === s.path);
+        const nextEntry: TagState = {
+          id: s.id,
+          path: s.path,
+          title: nextTitle,
+          artist: nextArtist,
+          album: nextAlbum,
+          hasCover: hasCov,
+          lyricKind: Lrc.kind(lyrText),
+          ok: true,
+          mtime: Date.now(),
+        };
+        const next = exists
+          ? prev.map((st) => (st.id === s.id || st.path === s.path ? nextEntry : st))
+          : [...prev, nextEntry];
+        prefsStore.saveScan(next, proposals);
+        return next;
+      });
+
+      return { err: null, updatedBlob };
+    },
+    [edits, current?.id, reloadCoverUrl, proposals]
+  );
+
+  const downloadTaggedFile = useCallback(async (s: Song) => {
+    const blob = await dbStore.getAudioBlob(s.id);
+    if (!blob) return;
+    const filename = s.path.split('/').pop() || `${s.title}.mp3`;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }, []);
+
+  // Lyric offsets
+  const adjustLyricOffset = useCallback(
+    (delta: number) => {
+      if (!current) return;
+      const v = Math.max(-15000, Math.min(15000, lyricOffsetMs + delta));
+      setLyricOffsetMs(v);
+      const k = songKey(current);
+      setOffsets((prev) => {
+        const next = { ...prev };
+        if (v === 0) delete next[k];
+        else next[k] = v;
+        prefsStore.saveOffsets(next);
+        return next;
+      });
+    },
+    [current, lyricOffsetMs]
+  );
+
+  const resetLyricOffset = useCallback(() => {
+    adjustLyricOffset(-lyricOffsetMs);
+  }, [adjustLyricOffset, lyricOffsetMs]);
+
+  const bakeLyricOffset = useCallback(async () => {
+    if (!current || lyricOffsetMs === 0) return;
+    if (current.streaming) {
+      setLyricSaveMsg('Không lưu được cho radio');
+      return;
+    }
+    setLyricSaveMsg('Đang lưu...');
+    const text = (await loadSongLyricsText(current)) || '';
+    if (!text.trim() || Lrc.parse(text).length === 0) {
+      setLyricSaveMsg('Chưa có lời đồng bộ để lưu');
+      return;
+    }
+    const shifted = Lrc.shift(text, -lyricOffsetMs);
+    await applyTags(current, null, null, null, shifted, null);
+    setLyricOffsetMs(0);
+    const k = songKey(current);
+    setOffsets((prev) => {
+      const next = { ...prev };
+      delete next[k];
+      prefsStore.saveOffsets(next);
+      return next;
+    });
+    setLyricSaveMsg('Đã lưu vào file (thời gian các dòng đã được điều chỉnh)');
+  }, [current, lyricOffsetMs, loadSongLyricsText, applyTags]);
+
+  // LibraryCheck: Scan & Suggest
+  const stopScan = useCallback(() => {
+    cancelScanRef.current = true;
+  }, []);
+
+  const startScan = useCallback(async () => {
+    if (scanning || suggesting || applyingScan) return;
+    const list = songs.filter((s) => !s.streaming);
+    setScanning(true);
+    cancelScanRef.current = false;
+    setScanProgress(0);
+    setScanTotal(list.length);
+    setScanMessage(list.length === 0 ? 'Chưa có bài hát nào.' : '');
+
+    const out: TagState[] = [];
+    for (let i = 0; i < list.length; i++) {
+      if (cancelScanRef.current) break;
+      const s = list[i];
+      const cov = await dbStore.getCoverBlob(s.id);
+      const lyr = (await dbStore.getLyricsText(s.id)) ?? '';
+      out.push({
+        id: s.id,
+        path: s.path,
+        title: getTitle(s),
+        artist: edits[s.id]?.artist ?? s.artist,
+        album: edits[s.id]?.album ?? s.album,
+        hasCover: Boolean(cov),
+        lyricKind: Lrc.kind(lyr),
+        ok: true,
+        mtime: s.mtime ?? Date.now(),
+      });
+      if (i % 5 === 0 || i === list.length - 1) setScanProgress(i + 1);
+    }
+
+    setScanStates(out);
+    setScanning(false);
+    const bad = out.filter((st) => st.ok && missingTagsOf(st).length > 0).length;
+    setScanMessage(`Đã quét ${out.length} file, ${bad} file còn thiếu thông tin.`);
+    prefsStore.saveScan(out, proposals);
+  }, [scanning, suggesting, applyingScan, songs, getTitle, edits, proposals]);
+
+  const suggestAll = useCallback(async () => {
+    if (scanning || suggesting || applyingScan) return;
+    const targets = scanStates.filter((st) => st.ok && missingTagsOf(st).length > 0);
+    if (targets.length === 0) {
+      setScanMessage('Không có bài nào thiếu thông tin.');
+      return;
+    }
+    setSuggesting(true);
+    cancelScanRef.current = false;
+    setScanProgress(0);
+    setScanTotal(targets.length);
+    setProposals([]);
+
+    const created: Proposal[] = [];
+    for (let i = 0; i < targets.length; i++) {
+      if (cancelScanRef.current) break;
+      const st = targets[i];
+      const song = songById(st.id);
+      if (song) {
+        const guessed = guessFromPath(st.path);
+        const baseTitle = st.title.trim() || guessed.title;
+        const baseArtist = st.artist.trim() || guessed.artist;
+        const needMeta = !st.title.trim() || !st.artist.trim() || !st.album.trim() || !st.hasCover;
+
+        let hit = null;
+        if (needMeta && baseTitle) {
+          const res = await Net.searchTracks(`${baseTitle} ${baseArtist}`.trim());
+          hit = res.find((t) => similar(t.title, baseTitle)) ?? null;
+        }
+        const newTitle = !st.title.trim() ? (hit?.title || baseTitle || null) : null;
+        const newArtist = !st.artist.trim() ? (hit?.artist || baseArtist || null) : null;
+        const newAlbum = !st.album.trim() ? (hit?.album || null) : null;
+        const artUrl = !st.hasCover ? (hit?.artUrl ?? null) : null;
+
+        let lyr = null;
+        if (st.lyricKind !== 2) {
+          const t = newTitle || baseTitle;
+          const a = newArtist || baseArtist;
+          if (t) {
+            const r = await Net.lyricsAll(t, a, newAlbum || st.album, Math.round(song.durationMs / 1000), settings.webSrc);
+            if (r && (r.synced || st.lyricKind === 0)) lyr = r;
+          }
+        }
+
+        if (newTitle || newArtist || newAlbum || artUrl || lyr) {
+          const p: Proposal = {
+            songId: st.id,
+            label: newTitle || getTitle(song),
+            title: newTitle,
+            artist: newArtist,
+            album: newAlbum,
+            artUrl,
+            lyrics: lyr,
+            path: st.path,
+          };
+          created.push(p);
+          setProposals([...created]);
+        }
+      }
+      setScanProgress(i + 1);
+      await new Promise((r) => setTimeout(r, 250));
+    }
+
+    setSuggesting(false);
+    setScanMessage(`Đã tạo ${created.length} đề xuất. Kiểm tra rồi bấm Áp dụng.`);
+    prefsStore.saveScan(scanStates, created);
+  }, [scanning, suggesting, applyingScan, scanStates, songById, settings.webSrc, getTitle]);
+
+  const applyOneProposal = useCallback(
+    async (p: Proposal): Promise<boolean> => {
+      const song = songById(p.songId);
+      if (!song) return false;
+      const cover = p.artUrl ? await Net.fetchImageBytes(p.artUrl) : null;
+      await applyTags(song, p.title, p.artist, p.album, p.lyrics?.text ?? null, cover);
+      setProposals((prev) => {
+        const next = prev.filter((x) => x.songId !== p.songId);
+        prefsStore.saveScan(scanStates, next);
+        return next;
+      });
+      return true;
+    },
+    [songById, applyTags, scanStates]
+  );
+
+  const applyProposal = useCallback(
+    async (p: Proposal) => {
+      if (applyingScan) return;
+      setApplyingScan(true);
+      const ok = await applyOneProposal(p);
+      setApplyingScan(false);
+      setScanMessage(ok ? 'Đã ghi tag vào file.' : 'Không tìm thấy bài hát.');
+    },
+    [applyingScan, applyOneProposal]
+  );
+
+  const applyAllProposals = useCallback(async () => {
+    if (applyingScan || proposals.length === 0) return;
+    setApplyingScan(true);
+    const list = [...proposals];
+    let ok = 0;
+    for (const p of list) {
+      if (await applyOneProposal(p)) ok++;
+    }
+    setApplyingScan(false);
+    setScanMessage(`Đã ghi ${ok}/${list.length} bài.`);
+  }, [applyingScan, proposals, applyOneProposal]);
+
+  const dismissProposal = useCallback(
+    (p: Proposal) => {
+      setProposals((prev) => {
+        const next = prev.filter((x) => x.songId !== p.songId);
+        prefsStore.saveScan(scanStates, next);
+        return next;
+      });
+    },
+    [scanStates]
+  );
+
+  // Equalizer controls
+  const eqInfo: EqInfo = useMemo(
+    () => ({
+      min: -1200,
+      max: 1200,
+      freqsHz: [...EQ_FREQS],
+      presets: EQ_PRESETS.map((p) => p.name),
+    }),
+    []
+  );
+
+  const setEqEnabled = useCallback((enabled: boolean) => {
+    setEqState((prev) => ({ ...prev, enabled }));
+  }, []);
+
+  const setEqBand = useCallback((band: number, level: number) => {
+    setEqState((prev) => {
+      const next = [...prev.bands];
+      next[band] = Math.max(-1200, Math.min(1200, level));
+      return { ...prev, bands: next };
+    });
+  }, []);
+
+  const useEqPreset = useCallback((idx: number) => {
+    const preset = EQ_PRESETS[idx];
+    if (!preset) return;
+    setEqState((prev) => ({
+      ...prev,
+      enabled: true,
+      bands: preset.gainsDb.map((g) => g * 100),
+    }));
+  }, []);
+
+  const resetEqBands = useCallback(() => {
+    setEqState((prev) => ({ ...prev, bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }));
+  }, []);
+
+  const setBassStrength = useCallback((v: number) => {
+    setEqState((prev) => ({ ...prev, bassStrength: Math.max(0, Math.min(1000, v)) }));
+  }, []);
+
+  const setPreamp = useCallback((v: number) => {
+    setEqState((prev) => ({ ...prev, preamp: Math.max(-1200, Math.min(1200, v)) }));
+  }, []);
+
+  const setVirtualizer = useCallback((v: number) => {
+    setEqState((prev) => ({ ...prev, virtStrength: Math.max(0, Math.min(1000, v)) }));
+  }, []);
+
+  const setLoudness = useCallback((v: number) => {
+    setEqState((prev) => ({ ...prev, loudGain: Math.max(0, Math.min(1200, v)) }));
+  }, []);
+
+  const setLimiter = useCallback((on: boolean) => {
+    setEqState((prev) => ({ ...prev, limiterOn: on }));
+  }, []);
+
+  // Settings & Wyn HUD preview generator
+  const updateSettings = useCallback((patch: Partial<AppSettings>) => {
+    setSettings((prev) => {
+      const next = { ...prev, ...patch };
+      prefsStore.saveSettings(next);
+      return next;
+    });
+  }, []);
+
+  const renderPreviewCrop = useCallback(
+    (sourceCanvas: HTMLCanvasElement) => {
+      setCapPreviewUrl(sourceCanvas.toDataURL('image/png'));
+      const w = sourceCanvas.width;
+      const h = sourceCanvas.height;
+      const out = document.createElement('canvas');
+      out.width = 512;
+      out.height = 512;
+      const ctx = out.getContext('2d')!;
+      if (settings.capBand) {
+        const rw = Math.max(32, Math.floor((w * settings.capRw) / 100));
+        const rx = Math.max(0, Math.min(w - rw, Math.floor((w * settings.capRx) / 100)));
+        const rh = Math.floor(rw / 2);
+        const ry = Math.max(0, Math.min(h - rh, Math.floor((h * settings.capRy) / 100)));
+        const side = rw;
+        const top = ry + rh / 2 - side / 2;
+        const sy0 = Math.max(0, top);
+        const sy1 = Math.min(h, top + side);
+        if (sy1 > sy0) {
+          const k = 512 / side;
+          ctx.drawImage(sourceCanvas, rx, sy0, side, sy1 - sy0, 0, (sy0 - top) * k, 512, (sy1 - sy0) * k);
+        }
+      } else {
+        const cw = Math.max(32, Math.floor((w * settings.capS) / 100));
+        const x0 = Math.max(0, Math.min(w - cw, Math.floor((w * settings.capX) / 100)));
+        const y0 = Math.max(0, Math.min(h - cw, Math.floor((h * settings.capY) / 100)));
+        const ch = Math.min(cw, h - y0);
+        ctx.drawImage(sourceCanvas, x0, y0, cw, ch, 0, 0, 512, 512);
+      }
+      setCapArtUrl(out.toDataURL('image/png'));
+    },
+    [settings.capBand, settings.capRx, settings.capRy, settings.capRw, settings.capX, settings.capY, settings.capS]
+  );
+
+  const triggerMockCapture = useCallback(
+    (customImageUrl?: string) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 540;
+      canvas.height = 960;
+      const ctx = canvas.getContext('2d')!;
+
+      if (customImageUrl) {
+        const img = new Image();
+        img.onload = () => {
+          ctx.drawImage(img, 0, 0, 540, 960);
+          renderPreviewCrop(canvas);
+          setCapDiag('Chụp màn hình: đang xem trước từ ảnh đã chọn');
+        };
+        img.src = customImageUrl;
+        return;
+      }
+
+      // Draw a simulated navigation HUD screen matching Wyn band layout for visual crop preview
+      const g = ctx.createLinearGradient(0, 0, 0, 960);
+      g.addColorStop(0, '#0F172A');
+      g.addColorStop(1, '#1E293B');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, 540, 960);
+
+      // Simulated road & HUD band around 23%-45%
+      ctx.strokeStyle = 'rgba(148,163,184,0.22)';
+      ctx.lineWidth = 3;
+      for (let y = 120; y < 900; y += 90) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(540, y + 60);
+        ctx.stroke();
+      }
+      ctx.fillStyle = '#0B1220';
+      ctx.fillRect(110, 210, 390, 210);
+      ctx.strokeStyle = '#FF7A18';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(110, 210, 390, 210);
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = 'bold 58px sans-serif';
+      ctx.fillText('60 km/h', 145, 300);
+      ctx.fillStyle = '#38BDF8';
+      ctx.font = 'bold 28px sans-serif';
+      ctx.fillText('Giới hạn 60 • 250m Rẽ phải', 145, 365);
+
+      ctx.fillStyle = '#94A3B8';
+      ctx.font = '20px sans-serif';
+      ctx.fillText(settings.capPkg || 'Xem trước khung cắt HUD (Web)', 145, 402);
+
+      renderPreviewCrop(canvas);
+      setCapDiag('Chụp màn hình: đang xem trước khung cắt (trên trình duyệt sử dụng hình mô phỏng)');
+    },
+    [settings.capPkg, renderPreviewCrop]
+  );
+
+  // Re-compute crop preview whenever crop sliders change and a preview exists
+  useEffect(() => {
+    if (!capPreviewUrl) return;
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement('canvas');
+      c.width = img.width;
+      c.height = img.height;
+      c.getContext('2d')?.drawImage(img, 0, 0);
+      renderPreviewCrop(c);
+    };
+    img.src = capPreviewUrl;
+  }, [settings.capBand, settings.capRx, settings.capRy, settings.capRw, settings.capX, settings.capY, settings.capS]);
+
+  const stopCapture = useCallback(() => {
+    setCapPreviewUrl(null);
+    setCapArtUrl(null);
+    setCapDiag('Chụp màn hình: đã dừng');
+  }, []);
+
+  const value: MusicContextValue = {
+    screen,
+    setScreen,
+    scanVisible,
+    setScanVisible,
+    lockLyricsOpen,
+    setLockLyricsOpen,
+    editingSong,
+    setEditingSong,
+    pickForPlaylist,
+    setPickForPlaylist,
+    confirmDeleteSong,
+    setConfirmDeleteSong,
+    creatingPlaylist,
+    setCreatingPlaylist,
+
+    songs,
+    allSongs,
+    streams,
+    libraryMsg,
+    importFiles,
+    refreshLibrary,
+    getTitle,
+    getArtist,
+    getAlbum,
+    songById,
+    coverUrls,
+    artVersion,
+    editsVersion,
+    dominantTint,
+
+    current,
+    isPlaying,
+    positionMs,
+    durationMs,
+    seeking,
+    setSeeking,
+    setPreviewPositionMs: setPositionMs,
+    shuffle,
+    repeatMode,
+    queue,
+    queueOrder,
+    currentQueueIndex,
+    playList,
+    playShuffled,
+    togglePlay,
+    playNextTrack,
+    playPrevTrack,
+    seekTo,
+    toggleShuffle,
+    cycleRepeat,
+    playNextInQueue,
+    addToQueue,
+    removeFromQueue,
+    moveInQueue,
+    jumpToQueue,
+    clearQueue,
+    quitApp,
+
+    lyricLines,
+    plainLyrics,
+    lyricOffsetMs,
+    lyricSaveMsg,
+    adjustLyricOffset,
+    resetLyricOffset,
+    bakeLyricOffset,
+    loadSongLyricsText,
+
+    lists,
+    isFav,
+    toggleFav,
+    favSongs,
+    createPlaylist,
+    addToPlaylist,
+    removeFromPlaylist,
+    deletePlaylist,
+    songsOfPlaylist,
+    hideSong,
+    unhideAll,
+    addFolder,
+    removeFolder,
+    deleteSongFromDevice,
+
+    applyTags,
+    downloadTaggedFile,
+    scanStates,
+    proposals,
+    scanning,
+    suggesting,
+    applyingScan,
+    scanProgress,
+    scanTotal,
+    scanMessage,
+    startScan,
+    suggestAll,
+    stopScan,
+    applyProposal,
+    applyAllProposals,
+    dismissProposal,
+
+    eqInfo,
+    eqState,
+    setEqEnabled,
+    setEqBand,
+    useEqPreset,
+    resetEqBands,
+    setBassStrength,
+    setPreamp,
+    setVirtualizer,
+    setLoudness,
+    setLimiter,
+
+    settings,
+    updateSettings,
+    capPreviewUrl,
+    capArtUrl,
+    capDiag,
+    triggerMockCapture,
+    stopCapture,
+  };
+
+  return <MusicContext.Provider value={value}>{children}</MusicContext.Provider>;
+};
+
+export function useMusic(): MusicContextValue {
+  const ctx = useContext(MusicContext);
+  if (!ctx) throw new Error('useMusic must be used inside MusicProvider');
+  return ctx;
+}

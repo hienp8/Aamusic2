@@ -1,0 +1,99 @@
+export type RepeatMode = 'off' | 'all' | 'one';
+
+export type ScreenId = 0 | 1 | 2 | 3 | 4;
+// 0 = Đang phát, 1 = Thư viện, 2 = Âm thanh, 3 = Cài đặt, 4 = Hàng đợi
+
+export type LibrarySubTab = 0 | 1 | 2 | 3 | 4 | 5 | 6;
+// 0 = Bài hát, 1 = Thư mục, 2 = Yêu thích, 3 = Playlist, 4 = Album, 5 = Nghệ sĩ, 6 = Radio
+
+export interface Song {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  durationMs: number;
+  streaming?: boolean;
+  path: string;
+  streamUrl?: string;
+  hasLocalBlob?: boolean;
+  mtime?: number;
+  isStarter?: boolean;
+}
+
+export interface LrcLine {
+  timeMs: number;
+  text: string;
+  extras: string[];
+}
+
+export interface EqInfo {
+  min: number;
+  max: number;
+  freqsHz: number[];
+  presets: string[];
+}
+
+/** lyricKind: 0 = chưa có lời, 1 = lời thường, 2 = lời đồng bộ */
+export interface TagState {
+  id: string;
+  path: string;
+  title: string;
+  artist: string;
+  album: string;
+  hasCover: boolean;
+  lyricKind: 0 | 1 | 2;
+  ok: boolean;
+  mtime: number;
+}
+
+export interface TrackSearchResult {
+  title: string;
+  artist: string;
+  album: string;
+  artUrl: string | null;
+  thumbUrl: string | null;
+}
+
+export interface LyricResult {
+  text: string;
+  synced: boolean;
+  source: string;
+}
+
+export interface Proposal {
+  songId: string;
+  label: string;
+  title: string | null;
+  artist: string | null;
+  album: string | null;
+  artUrl: string | null;
+  lyrics: LyricResult | null;
+  path: string;
+}
+
+export interface TagEditEntry {
+  title: string;
+  artist: string;
+  album: string;
+}
+
+export interface AppSettings {
+  lockLyrics: boolean;
+  notifExtra: 'shuffle' | 'repeat';
+  deepseekKey: string;
+  dsAuto: boolean;
+  webSrc: boolean;
+  streams: string;
+  capEnabled: boolean;
+  capAlways: boolean;
+  capPrivate: boolean;
+  capPkg: string;
+  capLabel: string;
+  capX: number;
+  capY: number;
+  capS: number;
+  capBand: boolean;
+  capRx: number;
+  capRy: number;
+  capRw: number;
+}

@@ -1,0 +1,5 @@
+{
+  "name": "AA Music",
+  "description": "Trình phát nhạc hiện đại với Equalizer 10 dải, lời bài hát đồng bộ LRC, kiểm tra & sửa tag ID3, và chế độ hiển thị HUD.",
+  "requestFramePermissions": []
+}
