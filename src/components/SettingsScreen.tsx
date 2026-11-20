@@ -1,4 +1,23 @@
 import React, { useRef, useState } from 'react';
+import {
+  Camera,
+  Car,
+  Check,
+  FileAudio,
+  FolderPlus,
+  ImagePlus,
+  Maximize2,
+  MonitorSmartphone,
+  Radio,
+  Repeat,
+  Save,
+  ShieldCheck,
+  Shuffle,
+  SlidersHorizontal,
+  Smartphone,
+  Square,
+  X,
+} from 'lucide-react';
 import { useMusic } from '../context/MusicContext';
 import {
   CSection,
@@ -32,7 +51,7 @@ const CropSlider: React.FC<{
         style={{
           background: `linear-gradient(to right, #FF7A18 ${pct}%, #1E2430 ${pct}%)`,
         }}
-        className="flex-1 aa-slider h-1 rounded-full"
+        className="flex-1 aa-slider h-1.5 rounded-full"
       />
     </div>
   );
@@ -115,39 +134,49 @@ export const SettingsScreen: React.FC = () => {
         }}
       />
 
-      <div className="flex-1 overflow-y-auto px-4 py-2 flex flex-col gap-2.5 pb-10">
-        <CSection title="Android Auto, thông báo, màn hình khoá">
+      <div className="flex-1 overflow-y-auto px-4 py-2 flex flex-col gap-3 pb-36 md:pb-12">
+        <CSection
+          title="Android Auto, thông báo, màn hình khoá"
+          icon={<Car size={18} />}
+          startOpen={true}
+        >
           <CheckRow
             text="Hiện lời đồng bộ thay tên nghệ sĩ (Android Auto, thông báo, màn hình khoá)"
             checked={settings.lockLyrics}
             onChange={(v) => updateSettings({ lockLyrics: v })}
           />
           <p className="text-xs text-[#8B93A1]">
-            Nút phụ trên thông báo (ngoài ❤ ⏮ ⏯ ⏭, Android chỉ cho tối đa 5 nút):
+            Nút phụ trên thông báo (ngoài yêu thích và điều khiển phát, Android chỉ cho tối đa 5 nút):
           </p>
           <div className="flex items-center gap-2">
             <Pill
-              text="🔀 Ngẫu nhiên"
+              text="Ngẫu nhiên"
+              icon={<Shuffle size={14} />}
               selected={settings.notifExtra === 'shuffle'}
               onClick={() => updateSettings({ notifExtra: 'shuffle' })}
             />
             <Pill
-              text="🔁 Lặp lại"
+              text="Lặp lại"
+              icon={<Repeat size={14} />}
               selected={settings.notifExtra === 'repeat'}
               onClick={() => updateSettings({ notifExtra: 'repeat' })}
             />
           </div>
           <div className="pt-1">
             <SoftBtn onClick={() => setLockLyricsOpen(true)}>
-              Mở giao diện Lời toàn màn hình / HUD
+              <Maximize2 size={15} />
+              <span>Mở giao diện Lời toàn màn hình / HUD</span>
             </SoftBtn>
           </div>
           <p className="text-xs text-[#8B93A1] leading-relaxed">
-            Hiện app trên xe: Android Auto &gt; chạm 10 lần vào Phiên bản &gt; menu ⋮ &gt; Cài đặt dành cho nhà phát triển &gt; bật &quot;Nguồn không xác định&quot;.
+            Hiện app trên xe: Android Auto &gt; chạm 10 lần vào Phiên bản &gt; menu tuỳ chọn &gt; Cài đặt dành cho nhà phát triển &gt; bật &quot;Nguồn không xác định&quot;.
           </p>
         </CSection>
 
-        <CSection title="Hình Wyn trên Android Auto (cần root)">
+        <CSection
+          title="Hình Wyn trên Android Auto (cần root)"
+          icon={<MonitorSmartphone size={18} />}
+        >
           <p className="text-xs text-[#8B93A1] leading-relaxed">
             Wyn được mở trên màn hình ảo, AA Music chụp lại giao diện rồi hiện thay ảnh bìa trên xe. Khi ngắt kết nối, app đó sẽ bị đóng. (Trên bản web, chức năng này mô phỏng khung cắt xem trước.)
           </p>
@@ -169,20 +198,27 @@ export const SettingsScreen: React.FC = () => {
           <p className="text-[11px] text-[#8B93A1]">
             Đổi hai mục trên xong, bấm Dừng rồi Thử chụp để áp dụng.
           </p>
-          <p className="text-[13px] text-white">
-            App:{' '}
-            {settings.capPkg
-              ? `${settings.capLabel} (${settings.capPkg})`
-              : '(chưa chọn)'}
-          </p>
-          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
-            <GradBtn onClick={() => setPickingApp(true)}>Chọn app</GradBtn>
+          <div className="flex items-center gap-2 text-[13px] text-white/95 bg-white/[0.04] border border-white/[0.06] rounded-xl px-3 py-2">
+            <Smartphone size={15} className="text-[#FF7A18] shrink-0" />
+            <span className="truncate">
+              App:{' '}
+              {settings.capPkg
+                ? `${settings.capLabel} (${settings.capPkg})`
+                : '(chưa chọn)'}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <GradBtn onClick={() => setPickingApp(true)}>
+              <Smartphone size={15} />
+              <span>Chọn app</span>
+            </GradBtn>
             <SoftBtn
               onClick={() =>
                 setRootMsg('Trình duyệt web không có quyền root Android; dùng nút Thử chụp để xem trước khung cắt.')
               }
             >
-              Kiểm tra root
+              <ShieldCheck size={15} />
+              <span>Kiểm tra root</span>
             </SoftBtn>
             <SoftBtn onClick={setWynPreset}>Mẫu Wyn</SoftBtn>
           </div>
@@ -249,11 +285,20 @@ export const SettingsScreen: React.FC = () => {
           )}
 
           <div className="flex flex-wrap items-center gap-2">
-            <GradBtn onClick={() => triggerMockCapture()}>Thử chụp</GradBtn>
-            <SoftBtn onClick={() => screenshotInputRef.current?.click()}>Chọn ảnh chụp mẫu</SoftBtn>
-            <SoftBtn onClick={stopCapture}>Dừng</SoftBtn>
+            <GradBtn onClick={() => triggerMockCapture()}>
+              <Camera size={15} />
+              <span>Thử chụp</span>
+            </GradBtn>
+            <SoftBtn onClick={() => screenshotInputRef.current?.click()}>
+              <ImagePlus size={15} />
+              <span>Chọn ảnh chụp mẫu</span>
+            </SoftBtn>
+            <SoftBtn onClick={stopCapture}>
+              <Square size={14} />
+              <span>Dừng</span>
+            </SoftBtn>
           </div>
-          <p className="text-xs text-[#FF7A18]">{capDiag}</p>
+          {capDiag && <p className="text-xs text-[#FF7A18]">{capDiag}</p>}
 
           {!capPreviewUrl ? (
             <p className="text-xs text-[#8B93A1]">
@@ -318,12 +363,12 @@ export const SettingsScreen: React.FC = () => {
                     <img
                       src={capArtUrl}
                       alt="Car art"
-                      className="w-full aspect-square rounded-[10px] object-cover"
+                      className="w-full aspect-square rounded-xl object-cover border border-white/10"
                     />
                   </div>
                   <div>
                     <p className="text-[11px] text-[#8B93A1] mb-1">Khi thu nhỏ (cắt giữa)</p>
-                    <div className="w-full aspect-[2/1] rounded-[10px] overflow-hidden">
+                    <div className="w-full aspect-[2/1] rounded-xl overflow-hidden border border-white/10">
                       <img
                         src={capArtUrl}
                         alt="Car art cropped"
@@ -337,7 +382,7 @@ export const SettingsScreen: React.FC = () => {
           )}
         </CSection>
 
-        <CSection title="Radio online">
+        <CSection title="Radio online" icon={<Radio size={18} />}>
           <p className="text-xs text-[#8B93A1]">Mỗi dòng: Tên|URL</p>
           <textarea
             rows={4}
@@ -346,7 +391,7 @@ export const SettingsScreen: React.FC = () => {
               setStreamsText(e.target.value);
               setStreamSavedMsg('');
             }}
-            className="w-full rounded-xl bg-[#0B0D12]/80 border border-white/15 p-3 text-sm text-white focus:border-[#FF7A18] focus:outline-none"
+            className="w-full rounded-xl bg-white/[0.04] border border-white/[0.1] p-3 text-sm text-white font-mono-num focus:border-[#FF7A18] focus:outline-none"
           />
           <div className="flex items-center gap-3">
             <SoftBtn
@@ -355,21 +400,34 @@ export const SettingsScreen: React.FC = () => {
                 setStreamSavedMsg('Đã lưu danh sách radio.');
               }}
             >
-              Lưu radio
+              <Save size={15} />
+              <span>Lưu radio</span>
             </SoftBtn>
             {streamSavedMsg && <span className="text-xs text-[#FF7A18]">{streamSavedMsg}</span>}
           </div>
         </CSection>
 
-        <CSection title="Nâng cao (quyền truy cập, lời bài hát)">
+        <CSection
+          title="Nâng cao (quyền truy cập, lời bài hát)"
+          icon={<SlidersHorizontal size={18} />}
+        >
           <p className="font-semibold text-sm text-white">Nguồn nhạc trên thiết bị</p>
           <div className="flex flex-wrap items-center gap-2">
-            <GradBtn onClick={() => folderInputRef.current?.click()}>Chọn thư mục nhạc</GradBtn>
-            <SoftBtn onClick={() => fileInputRef.current?.click()}>Thêm file nhạc</SoftBtn>
+            <GradBtn onClick={() => folderInputRef.current?.click()}>
+              <FolderPlus size={15} />
+              <span>Chọn thư mục nhạc</span>
+            </GradBtn>
+            <SoftBtn onClick={() => fileInputRef.current?.click()}>
+              <FileAudio size={15} />
+              <span>Thêm file nhạc</span>
+            </SoftBtn>
           </div>
-          <p className="text-[13px] text-[#4CD964]">
-            ✓ Trình duyệt hỗ trợ đọc &amp; ghi tag ID3v2 vào file MP3 (lưu trong IndexedDB hoặc tải về)
-          </p>
+          <div className="flex items-start gap-2 text-[13px] text-[#4CD964]">
+            <Check size={16} className="shrink-0 mt-0.5" />
+            <span>
+              Trình duyệt hỗ trợ đọc &amp; ghi tag ID3v2 vào file MP3 (lưu trong IndexedDB hoặc tải về)
+            </span>
+          </div>
 
           <p className="font-semibold text-sm text-white pt-2">Lời bài hát</p>
           <CheckRow
@@ -385,7 +443,7 @@ export const SettingsScreen: React.FC = () => {
             value={settings.deepseekKey}
             onChange={(e) => updateSettings({ deepseekKey: e.target.value.trim() })}
             placeholder="DeepSeek API key"
-            className="w-full rounded-xl bg-[#0B0D12]/80 border border-white/15 px-3.5 py-2.5 text-sm text-white focus:border-[#FF7A18] focus:outline-none"
+            className="w-full rounded-xl bg-white/[0.04] border border-white/[0.1] px-3.5 py-2.5 text-sm text-white focus:border-[#FF7A18] focus:outline-none"
           />
           <CheckRow
             text="Tự gửi DeepSeek khi dán lời tiếng Trung"
@@ -400,17 +458,30 @@ export const SettingsScreen: React.FC = () => {
         <button
           type="button"
           onClick={quitApp}
-          className="w-full rounded-[20px] bg-[#3A1620] hover:bg-[#491B28] p-4 flex items-center justify-center gap-2.5 cursor-pointer transition-colors"
+          className="w-full rounded-2xl bg-[#FF3D81]/10 hover:bg-[#FF3D81]/20 border border-[#FF3D81]/25 p-4 flex items-center justify-center gap-2.5 cursor-pointer transition-colors"
         >
-          <IconPower color="#FF6B81" size={22} />
-          <span className="font-bold text-[#FF6B81]">Thoát hoàn toàn</span>
+          <IconPower color="#FF6B81" size={20} />
+          <span className="font-semibold text-[#FF6B81]">Thoát hoàn toàn</span>
         </button>
       </div>
 
       {pickingApp && (
-        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-3xl bg-[#151922] border border-white/15 p-5 flex flex-col gap-3">
-            <h3 className="text-lg font-bold text-white">Chọn app</h3>
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-3xl bg-[#121620] border border-white/[0.12] shadow-2xl p-5 flex flex-col gap-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Smartphone size={18} className="text-[#FF7A18]" />
+                <h3 className="text-lg font-bold text-white">Chọn app</h3>
+              </div>
+              <button
+                type="button"
+                aria-label="Đóng"
+                onClick={() => setPickingApp(false)}
+                className="w-8 h-8 rounded-lg hover:bg-white/10 flex items-center justify-center text-[#8B93A1] hover:text-white cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
             {[
               { pkg: 'com.wyn.navigation', label: 'Wyn Navigation' },
               { pkg: 'com.google.android.apps.maps', label: 'Google Maps' },
@@ -424,10 +495,10 @@ export const SettingsScreen: React.FC = () => {
                   if ((app.label + app.pkg).toLowerCase().includes('wyn')) setWynPreset();
                   setPickingApp(false);
                 }}
-                className="w-full text-left p-3 rounded-xl bg-[#1E2430] hover:bg-[#272E3D] cursor-pointer"
+                className="w-full text-left p-3.5 rounded-2xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] cursor-pointer transition-colors"
               >
-                <p className="text-sm font-medium text-white">{app.label}</p>
-                <p className="text-xs text-[#8B93A1]">{app.pkg}</p>
+                <p className="text-sm font-semibold text-white">{app.label}</p>
+                <p className="text-xs text-[#8B93A1] font-mono-num">{app.pkg}</p>
               </button>
             ))}
             <div className="flex justify-end pt-1">

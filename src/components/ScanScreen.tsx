@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { Check, Globe, RefreshCw, ScanSearch, Square, X } from 'lucide-react';
 import { useMusic } from '../context/MusicContext';
 import { missingTagsOf, proposalSummary } from '../lib/lrc';
 import { GradBtn, Pill, SoftBtn } from './UiPrimitives';
@@ -56,44 +57,61 @@ export const ScanScreen: React.FC = () => {
   const frac = scanTotal > 0 ? Math.max(0, Math.min(100, (scanProgress / scanTotal) * 100)) : 0;
 
   return (
-    <div className="fixed inset-0 z-40 bg-[#0B0D12] flex flex-col">
-      <div className="w-full max-w-5xl mx-auto h-full flex flex-col p-4">
-        <div className="flex items-center gap-3 shrink-0">
-          <h2 className="text-[26px] font-bold text-white flex-1">Kiểm tra tag</h2>
-          <SoftBtn onClick={() => setScanVisible(false)}>✕ Đóng</SoftBtn>
+    <div className="fixed inset-0 z-40 bg-[#090B10]/95 backdrop-blur-xl flex flex-col">
+      <div className="w-full max-w-5xl mx-auto h-full flex flex-col p-4 sm:p-5">
+        <div className="flex items-center gap-3 pb-3 border-b border-white/[0.08] shrink-0">
+          <div className="w-10 h-10 rounded-xl bg-[#FF7A18]/15 border border-[#FF7A18]/30 flex items-center justify-center text-[#FF7A18] shrink-0">
+            <ScanSearch size={20} />
+          </div>
+          <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight flex-1">
+            Kiểm tra tag
+          </h2>
+          <SoftBtn onClick={() => setScanVisible(false)}>
+            <X size={15} />
+            <span>Đóng</span>
+          </SoftBtn>
         </div>
 
-        <div className="flex items-center gap-2 mt-3 overflow-x-auto no-scrollbar shrink-0">
+        <div className="flex items-center gap-2 mt-3.5 overflow-x-auto no-scrollbar shrink-0">
           <GradBtn onClick={() => void startScan()}>
-            {scanning ? 'Đang quét...' : 'Quét thư viện'}
+            <RefreshCw size={15} className={scanning ? 'animate-spin' : ''} />
+            <span>{scanning ? 'Đang quét...' : 'Quét thư viện'}</span>
           </GradBtn>
-          <SoftBtn onClick={() => void suggestAll()}>Tìm đề xuất (internet)</SoftBtn>
-          {busy && <SoftBtn onClick={stopScan}>Dừng</SoftBtn>}
+          <SoftBtn onClick={() => void suggestAll()}>
+            <Globe size={15} />
+            <span>Tìm đề xuất (internet)</span>
+          </SoftBtn>
+          {busy && (
+            <SoftBtn onClick={stopScan}>
+              <Square size={14} />
+              <span>Dừng</span>
+            </SoftBtn>
+          )}
         </div>
 
         {busy && scanTotal > 0 && (
-          <div className="mt-2.5 shrink-0">
-            <div className="w-full h-1.5 rounded-full bg-[#1E2430] overflow-hidden">
+          <div className="mt-3 rounded-xl bg-white/[0.04] border border-white/[0.08] p-3 shrink-0">
+            <div className="w-full h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
               <div
-                className="h-full"
+                className="h-full transition-all duration-200"
                 style={{
                   width: `${frac}%`,
                   background: 'linear-gradient(90deg, #FF7A18, #FF3D81)',
                 }}
               />
             </div>
-            <p className="text-xs text-[#8B93A1] mt-1 font-mono-num">
-              {scanProgress}/{scanTotal}
+            <p className="text-xs text-[#8B93A1] mt-1.5 font-mono-num">
+              {scanProgress}/{scanTotal} bài
             </p>
           </div>
         )}
 
         {scanMessage && (
-          <p className="text-[13px] text-[#FF7A18] mt-2 shrink-0">{scanMessage}</p>
+          <p className="text-[13px] text-[#FF7A18] mt-2.5 shrink-0">{scanMessage}</p>
         )}
 
         {scanStates.length > 0 && (
-          <div className="flex items-center gap-2 mt-2.5 overflow-x-auto no-scrollbar shrink-0">
+          <div className="flex items-center gap-2 mt-3 overflow-x-auto no-scrollbar shrink-0">
             <Pill text={`Tất cả ${bad.length}`} selected={filter === 'all'} onClick={() => setFilter('all')} />
             <Pill
               text={`Thiếu tên ${scanStates.filter((s) => s.ok && !s.title.trim()).length}`}
@@ -128,17 +146,20 @@ export const ScanScreen: React.FC = () => {
           </div>
         )}
 
-        <div className="flex-1 overflow-y-auto mt-3 flex flex-col gap-2 pb-10">
+        <div className="flex-1 overflow-y-auto mt-3.5 flex flex-col gap-2.5 pb-10">
           {proposals.length > 0 && (
             <>
               <div className="flex items-center justify-between py-1">
                 <span className="font-bold text-white">{proposals.length} đề xuất</span>
-                <GradBtn onClick={() => void applyAllProposals()}>Áp dụng tất cả</GradBtn>
+                <GradBtn onClick={() => void applyAllProposals()}>
+                  <Check size={15} />
+                  <span>Áp dụng tất cả</span>
+                </GradBtn>
               </div>
               {proposals.map((p) => (
                 <div
                   key={`${p.songId}_${p.path}`}
-                  className="rounded-[18px] bg-[#151922] p-3 flex flex-col gap-1.5"
+                  className="rounded-2xl bg-[#121620]/85 border border-white/[0.08] p-3.5 flex flex-col gap-2"
                 >
                   <button
                     type="button"
@@ -146,17 +167,19 @@ export const ScanScreen: React.FC = () => {
                       const s = songById(p.songId);
                       if (s) setEditingSong(s);
                     }}
-                    className="text-left font-semibold text-white truncate cursor-pointer hover:text-[#FF7A18]"
+                    className="text-left font-semibold text-white truncate cursor-pointer hover:text-[#FF7A18] transition-colors"
                   >
                     {p.label}
                   </button>
                   <p className="text-xs text-[#8B93A1]">{proposalSummary(p)}</p>
-                  <div className="flex items-center gap-2 pt-1">
-                    <GradBtn onClick={() => void applyProposal(p)} className="py-2 px-4 text-xs">
-                      Áp dụng
+                  <div className="flex items-center gap-2 pt-0.5">
+                    <GradBtn onClick={() => void applyProposal(p)} className="py-1.5 px-3.5 text-xs">
+                      <Check size={14} />
+                      <span>Áp dụng</span>
                     </GradBtn>
-                    <SoftBtn onClick={() => dismissProposal(p)} className="py-2 px-4 text-xs">
-                      Bỏ qua
+                    <SoftBtn onClick={() => dismissProposal(p)} className="py-1.5 px-3.5 text-xs">
+                      <X size={14} />
+                      <span>Bỏ qua</span>
                     </SoftBtn>
                   </div>
                 </div>
@@ -177,13 +200,13 @@ export const ScanScreen: React.FC = () => {
                       const s = songById(st.id);
                       if (s) setEditingSong(s);
                     }}
-                    className="w-full text-left rounded-[14px] bg-[#151922] hover:bg-[#1E2430] p-3 cursor-pointer transition-colors"
+                    className="w-full text-left rounded-2xl bg-[#121620]/75 hover:bg-white/[0.06] border border-white/[0.07] p-3.5 cursor-pointer transition-colors"
                   >
-                    <p className="text-sm text-white truncate">{fileName}</p>
-                    <p className="text-xs text-[#FF3D81]">
+                    <p className="text-sm font-medium text-white truncate">{fileName}</p>
+                    <p className="text-xs text-[#FF3D81] mt-0.5">
                       Thiếu: {missingTagsOf(st).join(', ')}
                     </p>
-                    <p className="text-[11px] text-[#8B93A1]">Chạm để sửa hoặc tìm thủ công</p>
+                    <p className="text-[11px] text-[#8B93A1] mt-0.5">Chạm để sửa hoặc tìm thủ công</p>
                   </button>
                 );
               })}

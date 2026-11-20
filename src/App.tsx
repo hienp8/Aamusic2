@@ -1,4 +1,5 @@
 import React from 'react';
+import { Disc3, Library, ListMusic, ScanSearch, Settings, Sliders } from 'lucide-react';
 import { MusicProvider, useMusic } from './context/MusicContext';
 import {
   DeleteConfirmDialog,
@@ -13,22 +14,123 @@ import { QueueScreen } from './components/QueueScreen';
 import { ScanScreen } from './components/ScanScreen';
 import { SettingsScreen } from './components/SettingsScreen';
 import { TagEditorModal } from './components/TagEditorModal';
+import { AppBrandIcon, PlayingBars } from './components/UiPrimitives';
+import type { ScreenId } from './types';
+
+const NAV_ITEMS: Array<{
+  index: ScreenId;
+  label: string;
+  mobileLabel: string;
+  icon: React.FC<{ size?: number; className?: string }>;
+}> = [
+  { index: 0, label: 'Đang phát', mobileLabel: 'Phát', icon: Disc3 },
+  { index: 1, label: 'Thư viện', mobileLabel: 'Thư viện', icon: Library },
+  { index: 2, label: 'Âm thanh', mobileLabel: 'EQ', icon: Sliders },
+  { index: 4, label: 'Hàng đợi', mobileLabel: 'Hàng đợi', icon: ListMusic },
+  { index: 3, label: 'Cài đặt', mobileLabel: 'Cài đặt', icon: Settings },
+];
 
 const AppShell: React.FC = () => {
-  const { screen, dominantTint } = useMusic();
+  const { screen, setScreen, setScanVisible, dominantTint, current, isPlaying } = useMusic();
 
   return (
     <div
       className="w-full h-screen overflow-hidden flex flex-col text-white"
       style={{
-        background: `linear-gradient(180deg, ${dominantTint} 0%, #0B0D12 100%)`,
+        background: `radial-gradient(circle at 50% -10%, ${dominantTint} 0%, #090B10 62%)`,
       }}
     >
-      {screen === 0 && <NowPlayingScreen />}
-      {screen === 1 && <LibraryScreen />}
-      {screen === 2 && <EqScreen />}
-      {screen === 3 && <SettingsScreen />}
-      {screen === 4 && <QueueScreen />}
+      {/* Unified Responsive Top Navigation Bar */}
+      <header className="w-full shrink-0 border-b border-white/[0.07] bg-[#090B10]/70 backdrop-blur-xl z-20">
+        <div className="w-full max-w-6xl mx-auto h-14 px-4 flex items-center justify-between gap-4">
+          {/* Left: Brand */}
+          <button
+            type="button"
+            onClick={() => setScreen(0)}
+            className="flex items-center gap-2.5 shrink-0 cursor-pointer group"
+          >
+            <AppBrandIcon size={30} />
+            <span className="text-[15px] font-bold tracking-tight text-white whitespace-nowrap">
+              AA Music
+            </span>
+          </button>
+
+          {/* Center: Desktop Primary Navigation */}
+          <nav className="hidden md:flex items-center gap-1" aria-label="Điều hướng chính">
+            {NAV_ITEMS.map(({ index, label, icon: Icon }) => {
+              const active = screen === index;
+              return (
+                <button
+                  key={index}
+                  type="button"
+                  onClick={() => setScreen(index)}
+                  className={`relative inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-[13px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                    active
+                      ? 'text-white bg-white/[0.08]'
+                      : 'text-[#8B93A1] hover:text-white hover:bg-white/[0.04]'
+                  }`}
+                >
+                  <Icon size={15} className={active ? 'text-[#FF7A18]' : ''} />
+                  <span>{label}</span>
+                  {index === 0 && current && isPlaying && (
+                    <PlayingBars />
+                  )}
+                  {active && (
+                    <span className="absolute left-3 right-3 -bottom-[9px] h-[2px] rounded-full bg-gradient-to-r from-[#FF7A18] to-[#FF3D81]" />
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Right: Single Primary Action */}
+          <div className="flex items-center shrink-0">
+            <button
+              type="button"
+              onClick={() => setScanVisible(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.12] border border-white/[0.1] text-xs font-semibold text-white whitespace-nowrap transition-all active:scale-95 cursor-pointer"
+            >
+              <ScanSearch size={14} className="text-[#FF7A18]" />
+              <span>Kiểm tra tag</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Active Screen Viewport */}
+      <main className="flex-1 min-h-0 flex flex-col overflow-hidden">
+        {screen === 0 && <NowPlayingScreen />}
+        {screen === 1 && <LibraryScreen />}
+        {screen === 2 && <EqScreen />}
+        {screen === 3 && <SettingsScreen />}
+        {screen === 4 && <QueueScreen />}
+      </main>
+
+      {/* Mobile Bottom Navigation Bar */}
+      <nav
+        className="md:hidden fixed bottom-0 left-0 right-0 h-[56px] z-30 bg-[#0D1017]/92 backdrop-blur-xl border-t border-white/[0.08] flex items-center justify-around px-1"
+        aria-label="Điều hướng di động"
+      >
+        {NAV_ITEMS.map(({ index, mobileLabel, icon: Icon }) => {
+          const active = screen === index;
+          return (
+            <button
+              key={index}
+              type="button"
+              onClick={() => setScreen(index)}
+              className={`relative flex-1 h-full flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors ${
+                active ? 'text-[#FF7A18]' : 'text-[#8B93A1]'
+              }`}
+            >
+              <Icon size={18} />
+              <span className="text-[10px] font-medium whitespace-nowrap">{mobileLabel}</span>
+              {active && (
+                <span className="absolute top-0 left-1/4 right-1/4 h-[2px] rounded-full bg-gradient-to-r from-[#FF7A18] to-[#FF3D81]" />
+              )}
+            </button>
+          );
+        })}
+      </nav>
 
       <ScanScreen />
       <TagEditorModal />

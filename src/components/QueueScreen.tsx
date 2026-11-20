@@ -1,12 +1,14 @@
 import React from 'react';
+import { ChevronDown, ChevronUp, ListMusic, Trash2, X } from 'lucide-react';
 import { useMusic } from '../context/MusicContext';
-import { Art, EmptyHint, ScreenHeader, SoftBtn } from './UiPrimitives';
+import { Art, EmptyHint, PlayingBars, ScreenHeader, SoftBtn } from './UiPrimitives';
 
 export const QueueScreen: React.FC = () => {
   const {
     queue,
     queueOrder,
     currentQueueIndex,
+    isPlaying,
     shuffle,
     setScreen,
     getTitle,
@@ -18,23 +20,31 @@ export const QueueScreen: React.FC = () => {
   } = useMusic();
 
   return (
-    <div className="w-full h-full flex flex-col max-w-5xl mx-auto">
+    <div className="w-full h-full flex flex-col max-w-6xl mx-auto">
       <ScreenHeader
         title={`Hàng đợi (${queue.length})`}
         onBack={() => setScreen(0)}
-        trailing={<SoftBtn onClick={clearQueue}>Xoá hết</SoftBtn>}
+        trailing={
+          <SoftBtn onClick={clearQueue}>
+            <Trash2 size={14} className="text-[#FF3D81]" />
+            <span>Xoá hết</span>
+          </SoftBtn>
+        }
       />
 
       {shuffle && (
-        <p className="text-xs text-[#FF7A18] px-5 py-1 shrink-0">
+        <p className="text-xs text-[#FF7A18] px-4 py-1 shrink-0">
           Đang phát ngẫu nhiên: danh sách theo đúng thứ tự sẽ phát
         </p>
       )}
 
       {queue.length === 0 ? (
-        <EmptyHint text="Hàng đợi trống. Dùng menu ⋮ của bài để Phát tiếp theo hoặc Thêm vào hàng đợi." />
+        <EmptyHint
+          icon={<ListMusic size={22} />}
+          text="Hàng đợi trống. Dùng menu ⋮ của bài để Phát tiếp theo hoặc Thêm vào hàng đợi."
+        />
       ) : (
-        <div className="flex-1 overflow-y-auto pb-10">
+        <div className="flex-1 overflow-y-auto px-2 pb-36 md:pb-10">
           {queueOrder.map((i, k) => {
             const s = queue[i];
             if (!s) return null;
@@ -42,22 +52,22 @@ export const QueueScreen: React.FC = () => {
             return (
               <div
                 key={`${s.id}_${i}`}
-                className={`flex items-center gap-2.5 px-3 py-1.5 ${
+                className={`flex items-center gap-2.5 px-3 py-2 rounded-xl transition-colors ${
                   isCur ? 'bg-[#FF7A18]/15' : 'hover:bg-white/[0.04]'
                 }`}
               >
                 <span className="text-xs text-[#8B93A1] w-7 text-center font-mono-num shrink-0">
-                  {k + 1}
+                  {isCur && isPlaying ? <PlayingBars /> : k + 1}
                 </span>
                 <button
                   type="button"
                   onClick={() => jumpToQueue(i)}
-                  className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer"
+                  className="flex-1 min-w-0 flex items-center gap-3 text-left cursor-pointer"
                 >
-                  <Art song={s} className="w-11 h-11" radius="rounded-[10px]" />
+                  <Art song={s} className="w-11 h-11" radius="rounded-xl" />
                   <div className="min-w-0 flex-1">
                     <p
-                      className={`text-sm font-medium truncate ${
+                      className={`text-sm font-semibold truncate ${
                         isCur ? 'text-[#FF7A18]' : 'text-white'
                       }`}
                     >
@@ -72,17 +82,17 @@ export const QueueScreen: React.FC = () => {
                       type="button"
                       aria-label="Lên"
                       onClick={() => moveInQueue(i, i - 1)}
-                      className="px-2.5 py-2 text-[#8B93A1] hover:text-white cursor-pointer"
+                      className="w-9 h-9 rounded-lg hover:bg-white/10 text-[#8B93A1] hover:text-white flex items-center justify-center cursor-pointer"
                     >
-                      ▲
+                      <ChevronUp size={16} />
                     </button>
                     <button
                       type="button"
                       aria-label="Xuống"
                       onClick={() => moveInQueue(i, i + 1)}
-                      className="px-2.5 py-2 text-[#8B93A1] hover:text-white cursor-pointer"
+                      className="w-9 h-9 rounded-lg hover:bg-white/10 text-[#8B93A1] hover:text-white flex items-center justify-center cursor-pointer"
                     >
-                      ▼
+                      <ChevronDown size={16} />
                     </button>
                   </>
                 )}
@@ -90,9 +100,9 @@ export const QueueScreen: React.FC = () => {
                   type="button"
                   aria-label="Xoá khỏi hàng đợi"
                   onClick={() => removeFromQueue(i)}
-                  className="px-2.5 py-2 text-[#FF3D81] cursor-pointer"
+                  className="w-9 h-9 rounded-lg hover:bg-white/10 text-[#FF3D81] flex items-center justify-center cursor-pointer"
                 >
-                  ✕
+                  <X size={16} />
                 </button>
               </div>
             );

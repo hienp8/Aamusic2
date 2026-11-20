@@ -2,9 +2,9 @@
 
 @layer base {
   :root {
-    --bg: #0B0D12;
-    --card: #151922;
-    --card2: #1E2430;
+    --bg: #090B10;
+    --card: #121620;
+    --card2: #1A202E;
     --accent-a: #FF7A18;
     --accent-b: #FF3D81;
     --dim: #8B93A1;
@@ -15,7 +15,7 @@
   body,
   #root {
     height: 100%;
-    background-color: #0B0D12;
+    background-color: #090B10;
     color: #FFFFFF;
     overflow-x: hidden;
   }
@@ -41,17 +41,40 @@
 
 @keyframes orb-pulse {
   0%, 100% {
-    transform: scale(0.94);
-    opacity: 0.72;
+    transform: scale(0.95);
+    opacity: 0.6;
   }
   50% {
     transform: scale(1.06);
-    opacity: 1;
+    opacity: 0.95;
   }
 }
 
+@keyframes eq-bar-1 {
+  0%, 100% { height: 28%; }
+  50% { height: 92%; }
+}
+@keyframes eq-bar-2 {
+  0%, 100% { height: 85%; }
+  50% { height: 32%; }
+}
+@keyframes eq-bar-3 {
+  0%, 100% { height: 48%; }
+  50% { height: 100%; }
+}
+
+.animate-eq-1 {
+  animation: eq-bar-1 0.85s ease-in-out infinite;
+}
+.animate-eq-2 {
+  animation: eq-bar-2 0.65s ease-in-out infinite;
+}
+.animate-eq-3 {
+  animation: eq-bar-3 0.95s ease-in-out infinite;
+}
+
 .animate-orb-spin {
-  animation: orb-spin 3.5s linear infinite;
+  animation: orb-spin 4.5s linear infinite;
 }
 
 .animate-orb-pulse {
@@ -60,7 +83,10 @@
 
 @media (prefers-reduced-motion: reduce) {
   .animate-orb-spin,
-  .animate-orb-pulse {
+  .animate-orb-pulse,
+  .animate-eq-1,
+  .animate-eq-2,
+  .animate-eq-3 {
     animation: none;
   }
 }
@@ -76,15 +102,15 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(139, 147, 161, 0.28);
+  background: rgba(139, 147, 161, 0.22);
   border-radius: 999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 122, 24, 0.65);
+  background: rgba(255, 122, 24, 0.6);
 }
 
-/* Range slider styling matching AA Music */
+/* Modern range slider */
 input[type="range"].aa-slider {
   -webkit-appearance: none;
   appearance: none;
@@ -93,7 +119,7 @@ input[type="range"].aa-slider {
 }
 
 input[type="range"].aa-slider::-webkit-slider-runnable-track {
-  height: 4px;
+  height: 5px;
   border-radius: 999px;
 }
 
@@ -104,16 +130,15 @@ input[type="range"].aa-slider::-webkit-slider-thumb {
   height: 14px;
   border-radius: 999px;
   background: #FFFFFF;
-  margin-top: -5px;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+  margin-top: -4.5px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.6);
   transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 input[type="range"].aa-slider:hover::-webkit-slider-thumb {
-  transform: scale(1.2);
+  transform: scale(1.22);
 }
 
-/* Hide horizontal scrollbar on pill tabs */
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }

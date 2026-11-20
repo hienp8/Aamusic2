@@ -1,111 +1,97 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Music2,
+  Pause,
+  Play,
+  Power,
+  Repeat,
+  Shuffle,
+  SkipBack,
+  SkipForward,
+} from 'lucide-react';
 import { useMusic } from '../context/MusicContext';
 import type { Song } from '../types';
 
 const ALPHABET = '#ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 
-// ---------------- Geometric Icons (matching Ui.kt) ----------------
+// ---------------- Brand Emblem ----------------
 
-export const IconPlay: React.FC<{ color?: string; size?: number }> = ({ color = '#FFFFFF', size = 24 }) => (
-  <svg width={size} height={size} viewBox="0 0 100 100" aria-hidden="true">
-    <polygon points="30,16 30,84 86,50" fill={color} />
+export const AppBrandIcon: React.FC<{ size?: number }> = ({ size = 32 }) => (
+  <svg width={size} height={size} viewBox="0 0 128 128" fill="none" className="shrink-0" aria-hidden="true">
+    <defs>
+      <linearGradient id="brand-bg" x1="12" y1="12" x2="116" y2="116" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#1E2536" />
+        <stop offset="100%" stopColor="#0D1017" />
+      </linearGradient>
+      <linearGradient id="brand-grad" x1="24" y1="28" x2="104" y2="100" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#FF7A18" />
+        <stop offset="100%" stopColor="#FF3D81" />
+      </linearGradient>
+    </defs>
+    <rect x="4" y="4" width="120" height="120" rx="30" fill="url(#brand-bg)" stroke="rgba(255,255,255,0.16)" strokeWidth="2.5" />
+    <path
+      d="M28 74C28 50 44 32 64 32C84 32 100 50 100 74"
+      stroke="url(#brand-grad)"
+      strokeWidth="6"
+      strokeLinecap="round"
+      opacity="0.35"
+    />
+    <rect x="34" y="58" width="10" height="30" rx="5" fill="url(#brand-grad)" />
+    <rect x="50" y="40" width="10" height="54" rx="5" fill="url(#brand-grad)" />
+    <rect x="66" y="48" width="10" height="46" rx="5" fill="url(#brand-grad)" />
+    <rect x="82" y="62" width="10" height="26" rx="5" fill="url(#brand-grad)" />
   </svg>
 );
 
+// ---------------- Cohesive Lucide-Backed Media Icons ----------------
+
+export const IconPlay: React.FC<{ color?: string; size?: number }> = ({ color = '#FFFFFF', size = 24 }) => (
+  <Play size={size} color={color} fill={color} strokeWidth={2} className="translate-x-[1px]" aria-hidden="true" />
+);
+
 export const IconPause: React.FC<{ color?: string; size?: number }> = ({ color = '#FFFFFF', size = 24 }) => (
-  <svg width={size} height={size} viewBox="0 0 100 100" aria-hidden="true">
-    <rect x="24" y="18" width="18" height="64" rx="5" fill={color} />
-    <rect x="58" y="18" width="18" height="64" rx="5" fill={color} />
-  </svg>
+  <Pause size={size} color={color} fill={color} strokeWidth={2} aria-hidden="true" />
 );
 
 export const IconSkip: React.FC<{ next: boolean; color?: string; size?: number }> = ({
   next,
   color = '#FFFFFF',
-  size = 24,
-}) => (
-  <svg width={size} height={size} viewBox="0 0 100 100" aria-hidden="true">
-    {next ? (
-      <>
-        <polygon points="20,20 20,80 66,50" fill={color} />
-        <rect x="72" y="20" width="10" height="60" rx="3" fill={color} />
-      </>
-    ) : (
-      <>
-        <polygon points="80,20 80,80 34,50" fill={color} />
-        <rect x="18" y="20" width="10" height="60" rx="3" fill={color} />
-      </>
-    )}
-  </svg>
+  size = 22,
+}) =>
+  next ? (
+    <SkipForward size={size} color={color} fill={color} strokeWidth={2} aria-hidden="true" />
+  ) : (
+    <SkipBack size={size} color={color} fill={color} strokeWidth={2} aria-hidden="true" />
+  );
+
+export const IconShuffle: React.FC<{ color?: string; size?: number }> = ({ color = '#8B93A1', size = 20 }) => (
+  <Shuffle size={size} color={color} strokeWidth={2} aria-hidden="true" />
 );
 
-export const IconShuffle: React.FC<{ color?: string; size?: number }> = ({ color = '#8B93A1', size = 24 }) => (
-  <svg width={size} height={size} viewBox="0 0 100 100" aria-hidden="true">
-    <path
-      d="M10 30 L36 30 L62 70 L78 70"
-      fill="none"
-      stroke={color}
-      strokeWidth="8.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    />
-    <path
-      d="M10 70 L36 70 L62 30 L78 30"
-      fill="none"
-      stroke={color}
-      strokeWidth="8.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    />
-    <polygon points="78,58 78,82 94,70" fill={color} />
-    <polygon points="78,18 78,42 94,30" fill={color} />
-  </svg>
+export const IconRepeat: React.FC<{ color?: string; size?: number }> = ({ color = '#8B93A1', size = 20 }) => (
+  <Repeat size={size} color={color} strokeWidth={2} aria-hidden="true" />
 );
 
-export const IconRepeat: React.FC<{ color?: string; size?: number }> = ({ color = '#8B93A1', size = 24 }) => (
-  <svg width={size} height={size} viewBox="0 0 100 100" aria-hidden="true">
-    <rect
-      x="12"
-      y="28"
-      width="76"
-      height="46"
-      rx="18"
-      fill="none"
-      stroke={color}
-      strokeWidth="8.5"
-      strokeLinecap="round"
-    />
-    <polygon points="58,8 58,48 80,28" fill={color} />
-  </svg>
+export const IconBack: React.FC<{ color?: string; size?: number }> = ({ color = '#FFFFFF', size = 22 }) => (
+  <ChevronLeft size={size} color={color} strokeWidth={2.25} aria-hidden="true" />
 );
 
-export const IconBack: React.FC<{ color?: string; size?: number }> = ({ color = '#FFFFFF', size = 26 }) => (
-  <svg width={size} height={size} viewBox="0 0 100 100" aria-hidden="true">
-    <polyline
-      points="62,18 34,50 62,82"
-      fill="none"
-      stroke={color}
-      strokeWidth="12"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    />
-  </svg>
+export const IconPower: React.FC<{ color?: string; size?: number }> = ({ color = '#FF6B81', size = 20 }) => (
+  <Power size={size} color={color} strokeWidth={2.2} aria-hidden="true" />
 );
 
-export const IconPower: React.FC<{ color?: string; size?: number }> = ({ color = '#FF6B81', size = 22 }) => (
-  <svg width={size} height={size} viewBox="0 0 100 100" aria-hidden="true">
-    <path
-      d="M 68 23 A 32 32 0 1 1 32 23"
-      fill="none"
-      stroke={color}
-      strokeWidth="11"
-      strokeLinecap="round"
-    />
-    <line x1="50" y1="8" x2="50" y2="50" stroke={color} strokeWidth="11" strokeLinecap="round" />
-  </svg>
+export const PlayingBars: React.FC = () => (
+  <span className="inline-flex items-end gap-[2px] h-3.5 w-3.5 shrink-0" aria-hidden="true">
+    <span className="w-[3px] rounded-full bg-[#FF7A18] animate-eq-1" />
+    <span className="w-[3px] rounded-full bg-[#FF5B4D] animate-eq-2" />
+    <span className="w-[3px] rounded-full bg-[#FF3D81] animate-eq-3" />
+  </span>
 );
 
-// ---------------- Futuristic Neon & Glass Buttons ----------------
+// ---------------- Modern Glass & Accent Controls ----------------
 
 export const NeonButton: React.FC<{
   size?: number;
@@ -113,66 +99,57 @@ export const NeonButton: React.FC<{
   title?: string;
   onClick: () => void;
   children: React.ReactNode;
-}> = ({ size = 48, active = false, title, onClick, children }) => (
+}> = ({ size = 46, active = false, title, onClick, children }) => (
   <button
     type="button"
     title={title}
     aria-label={title}
     onClick={onClick}
     style={{ width: size, height: size }}
-    className={`relative shrink-0 rounded-full flex items-center justify-center transition-transform duration-150 active:scale-90 focus-visible:outline-2 focus-visible:outline-[#FF7A18] cursor-pointer ${
+    className={`relative shrink-0 rounded-full flex items-center justify-center transition-all duration-150 active:scale-90 focus-visible:outline-2 focus-visible:outline-[#FF7A18] cursor-pointer border ${
       active
-        ? 'shadow-[0_0_18px_rgba(255,122,24,0.35)]'
-        : 'hover:shadow-[0_0_14px_rgba(255,122,24,0.2)]'
+        ? 'bg-[#FF7A18]/15 border-[#FF7A18]/70 text-[#FF7A18] shadow-[0_0_20px_rgba(255,122,24,0.22)]'
+        : 'bg-white/[0.05] hover:bg-white/[0.1] border-white/[0.1] text-white/90'
     }`}
   >
-    <span
-      className="absolute inset-0 rounded-full p-[1.6px]"
-      style={{
-        background: active
-          ? 'conic-gradient(#FF7A18, #FF3D81, #7C4DFF, #FF7A18)'
-          : 'linear-gradient(135deg, #3A4254, #2A303C)',
-      }}
-    >
-      <span
-        className="w-full h-full rounded-full flex items-center justify-center"
-        style={{
-          background: 'radial-gradient(circle, #2B3345 0%, #141925 100%)',
-        }}
-      >
-        {children}
-      </span>
-    </span>
+    {children}
   </button>
 );
 
-export const PlayOrb: React.FC<{ playing: boolean; onClick: () => void }> = ({ playing, onClick }) => (
+export const PlayOrb: React.FC<{ playing: boolean; size?: number; onClick: () => void }> = ({
+  playing,
+  size = 76,
+  onClick,
+}) => (
   <button
     type="button"
     aria-label={playing ? 'Tạm dừng' : 'Phát'}
     onClick={onClick}
-    className="relative w-[92px] h-[92px] shrink-0 rounded-full flex items-center justify-center transition-transform duration-150 active:scale-90 focus-visible:outline-2 focus-visible:outline-[#FF7A18] cursor-pointer"
+    style={{ width: size, height: size }}
+    className="relative shrink-0 rounded-full flex items-center justify-center transition-transform duration-150 active:scale-92 focus-visible:outline-2 focus-visible:outline-[#FF7A18] cursor-pointer"
   >
     {playing && (
-      <span
-        className="absolute -inset-1.5 rounded-full bg-[#FF3D81]/25 blur-md animate-orb-pulse pointer-events-none"
-      />
+      <span className="absolute -inset-2 rounded-full bg-gradient-to-tr from-[#FF7A18]/30 to-[#FF3D81]/30 blur-lg animate-orb-pulse pointer-events-none" />
     )}
     <span
-      className={`absolute inset-0 rounded-full p-[4px] ${playing ? 'animate-orb-spin' : ''}`}
+      className={`absolute inset-0 rounded-full p-[2.5px] ${playing ? 'animate-orb-spin' : ''}`}
       style={{
-        background: 'conic-gradient(#FF7A18, #FF3D81, #7C4DFF, #FF7A18)',
+        background: 'conic-gradient(from 0deg, #FF7A18, #FF3D81, #7C4DFF, #FF7A18)',
       }}
     >
-      <span className="block w-full h-full rounded-full bg-[#0B0D12]" />
+      <span className="block w-full h-full rounded-full bg-[#090B10]" />
     </span>
     <span
-      className="relative z-10 w-[76px] h-[76px] rounded-full flex items-center justify-center"
+      className="relative z-10 rounded-full flex items-center justify-center shadow-inner"
       style={{
-        background: 'radial-gradient(circle, #2E364A 0%, #121722 100%)',
+        width: size - 10,
+        height: size - 10,
+        background: playing
+          ? 'linear-gradient(135deg, #1F2638 0%, #111520 100%)'
+          : 'linear-gradient(135deg, #FF7A18 0%, #FF3D81 100%)',
       }}
     >
-      {playing ? <IconPause color="#FFFFFF" size={34} /> : <IconPlay color="#FFFFFF" size={34} />}
+      {playing ? <IconPause color="#FFFFFF" size={28} /> : <IconPlay color="#FFFFFF" size={28} />}
     </span>
   </button>
 );
@@ -187,7 +164,7 @@ export const GradBtn: React.FC<{
     type="button"
     disabled={disabled}
     onClick={onClick}
-    className={`px-5 py-3 rounded-3xl text-white font-semibold text-sm whitespace-nowrap shrink-0 transition-transform duration-150 active:scale-90 disabled:opacity-50 cursor-pointer ${className}`}
+    className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-white font-semibold text-sm whitespace-nowrap shrink-0 transition-all duration-150 hover:brightness-110 active:scale-95 disabled:opacity-50 cursor-pointer shadow-[0_6px_20px_rgba(255,90,70,0.22)] ${className}`}
     style={{ background: 'linear-gradient(90deg, #FF7A18, #FF3D81)' }}
   >
     {children}
@@ -204,7 +181,7 @@ export const SoftBtn: React.FC<{
     type="button"
     disabled={disabled}
     onClick={onClick}
-    className={`px-4 py-2.5 rounded-3xl bg-[#1E2430] hover:bg-[#272E3D] text-white text-[13px] font-medium whitespace-nowrap shrink-0 transition-transform duration-150 active:scale-90 disabled:opacity-50 cursor-pointer ${className}`}
+    className={`inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.09] text-white/95 text-[13px] font-medium whitespace-nowrap shrink-0 transition-all duration-150 active:scale-95 disabled:opacity-50 cursor-pointer ${className}`}
   >
     {children}
   </button>
@@ -213,61 +190,90 @@ export const SoftBtn: React.FC<{
 export const Pill: React.FC<{
   text: string;
   selected: boolean;
+  icon?: React.ReactNode;
   onClick: () => void;
-}> = ({ text, selected, onClick }) => (
+}> = ({ text, selected, icon, onClick }) => (
   <button
     type="button"
     onClick={onClick}
-    className={`px-4 py-2 rounded-[20px] text-[13px] font-medium whitespace-nowrap shrink-0 transition-all duration-150 active:scale-90 cursor-pointer ${
+    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-[13px] font-medium whitespace-nowrap shrink-0 transition-all duration-150 active:scale-95 cursor-pointer border ${
       selected
-        ? 'bg-[#FF7A18] text-black font-semibold'
-        : 'bg-[#1E2430] text-white hover:bg-[#272E3D]'
+        ? 'bg-[#FF7A18] border-[#FF7A18] text-black font-semibold shadow-[0_4px_16px_rgba(255,122,24,0.28)]'
+        : 'bg-white/[0.05] border-white/[0.08] text-white/85 hover:bg-white/[0.1] hover:text-white'
     }`}
   >
-    {text}
+    {icon}
+    <span>{text}</span>
   </button>
 );
 
 // ---------------- Glass Containers & Headers ----------------
 
-export const Section: React.FC<{ title: string; children: React.ReactNode }> = ({ title, children }) => (
-  <div className="w-full rounded-[22px] bg-[#151922]/70 border border-white/[0.13] p-4 flex flex-col gap-2">
-    <h2 className="text-base font-bold text-white">{title}</h2>
+export const Section: React.FC<{
+  title: string;
+  icon?: React.ReactNode;
+  children: React.ReactNode;
+}> = ({ title, icon, children }) => (
+  <div className="w-full rounded-2xl bg-[#121620]/75 backdrop-blur-md border border-white/[0.08] p-4 sm:p-5 flex flex-col gap-3">
+    <div className="flex items-center gap-2.5">
+      {icon && <span className="text-[#FF7A18]">{icon}</span>}
+      <h2 className="text-base font-bold text-white tracking-tight">{title}</h2>
+    </div>
     {children}
   </div>
 );
 
 export const CSection: React.FC<{
   title: string;
+  icon?: React.ReactNode;
   startOpen?: boolean;
   children: React.ReactNode;
-}> = ({ title, startOpen = false, children }) => {
+}> = ({ title, icon, startOpen = false, children }) => {
   const [open, setOpen] = useState(startOpen);
   return (
-    <div className="w-full rounded-[22px] bg-[#151922]/70 border border-white/[0.13] overflow-hidden">
+    <div className="w-full rounded-2xl bg-[#121620]/75 backdrop-blur-md border border-white/[0.08] overflow-hidden transition-colors">
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
-        className="w-full flex items-center justify-between p-4 text-left cursor-pointer hover:bg-white/[0.03] transition-colors"
+        className="w-full flex items-center justify-between gap-3 p-4 text-left cursor-pointer hover:bg-white/[0.03] transition-colors"
       >
-        <span className="text-base font-bold text-white">{title}</span>
-        <span className="text-[#8B93A1] text-lg leading-none">{open ? '▾' : '▸'}</span>
+        <div className="flex items-center gap-2.5 min-w-0">
+          {icon && <span className="text-[#FF7A18] shrink-0">{icon}</span>}
+          <span className="text-[15px] font-semibold text-white truncate">{title}</span>
+        </div>
+        {open ? (
+          <ChevronDown size={18} className="text-[#8B93A1] shrink-0" />
+        ) : (
+          <ChevronRight size={18} className="text-[#8B93A1] shrink-0" />
+        )}
       </button>
-      {open && <div className="px-4 pb-4 flex flex-col gap-2.5">{children}</div>}
+      {open && (
+        <div className="px-4 pb-4 pt-1 border-t border-white/[0.06] flex flex-col gap-2.5">
+          {children}
+        </div>
+      )}
     </div>
   );
 };
 
 export const ScreenHeader: React.FC<{
   title: string;
-  onBack: () => void;
+  onBack?: () => void;
   trailing?: React.ReactNode;
 }> = ({ title, onBack, trailing }) => (
-  <div className="w-full flex items-center gap-3.5 px-4 pt-3.5 pb-2 shrink-0">
-    <NeonButton size={52} title="Quay lại" onClick={onBack}>
-      <IconBack color="#FFFFFF" size={26} />
-    </NeonButton>
-    <h1 className="text-[24px] sm:text-[26px] font-bold text-white truncate flex-1">{title}</h1>
+  <div className="w-full flex items-center gap-3 px-4 pt-3 pb-2 shrink-0">
+    {onBack && (
+      <button
+        type="button"
+        title="Quay lại"
+        aria-label="Quay lại"
+        onClick={onBack}
+        className="md:hidden w-10 h-10 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] flex items-center justify-center text-white active:scale-95 transition-all cursor-pointer shrink-0"
+      >
+        <IconBack color="#FFFFFF" size={20} />
+      </button>
+    )}
+    <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight truncate flex-1">{title}</h1>
     {trailing && <div className="flex items-center gap-2 shrink-0">{trailing}</div>}
   </div>
 );
@@ -282,14 +288,17 @@ export const CheckRow: React.FC<{
       type="checkbox"
       checked={checked}
       onChange={(e) => onChange(e.target.checked)}
-      className="w-5 h-5 accent-[#FF7A18] rounded cursor-pointer shrink-0"
+      className="w-[18px] h-[18px] accent-[#FF7A18] rounded cursor-pointer shrink-0"
     />
-    <span className="text-sm text-white/95 flex-1">{text}</span>
+    <span className="text-sm text-white/90 flex-1 leading-snug">{text}</span>
   </label>
 );
 
-export const EmptyHint: React.FC<{ text: string }> = ({ text }) => (
-  <div className="w-full flex-1 flex items-center justify-center p-6 min-h-[200px]">
+export const EmptyHint: React.FC<{ text: string; icon?: React.ReactNode }> = ({ text, icon }) => (
+  <div className="w-full flex-1 flex flex-col items-center justify-center gap-3 p-6 min-h-[200px]">
+    <div className="w-12 h-12 rounded-2xl bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-[#8B93A1]">
+      {icon ?? <Music2 size={22} />}
+    </div>
     <p className="text-sm text-[#8B93A1] text-center max-w-md leading-relaxed">{text}</p>
   </div>
 );
@@ -300,13 +309,13 @@ export const Art: React.FC<{
   song: Song | null | undefined;
   className?: string;
   radius?: string;
-}> = ({ song, className = 'w-14 h-14', radius = 'rounded-[14px]' }) => {
+}> = ({ song, className = 'w-12 h-12', radius = 'rounded-xl' }) => {
   const { coverUrls, getTitle } = useMusic();
   const src = song ? coverUrls[song.id] : undefined;
 
   return (
     <div
-      className={`${className} ${radius} bg-[#1E2430] overflow-hidden flex items-center justify-center shrink-0`}
+      className={`${className} ${radius} bg-gradient-to-br from-[#1E2536] to-[#111520] border border-white/[0.08] overflow-hidden flex items-center justify-center shrink-0`}
     >
       {src ? (
         <img
@@ -316,7 +325,7 @@ export const Art: React.FC<{
           className="w-full h-full object-cover"
         />
       ) : (
-        <span className="text-[26px] text-[#8B93A1] select-none">♪</span>
+        <Music2 className="w-2/5 h-2/5 text-[#8B93A1]/70" strokeWidth={1.6} />
       )}
     </div>
   );
@@ -389,9 +398,9 @@ export const AlphabetScrollContainer: React.FC<{
           aria-hidden="true"
         >
           <div
-            className="w-[5px] h-14 rounded-full bg-[#FF7A18] transition-opacity duration-200"
+            className="w-[4px] h-14 rounded-full bg-[#FF7A18] transition-opacity duration-200"
             style={{
-              opacity: scrolling || bubble ? 1 : 0.35,
+              opacity: scrolling || bubble ? 1 : 0.3,
               transform: `translateY(${scrollFrac * 240}px)`,
             }}
           />
@@ -410,7 +419,7 @@ export const AlphabetScrollContainer: React.FC<{
           }}
           onPointerUp={() => setBubble(null)}
           onPointerCancel={() => setBubble(null)}
-          className="absolute right-4 top-1/2 -translate-y-1/2 h-[76%] w-6 rounded-xl bg-[#151922]/75 flex flex-col items-center justify-evenly py-1 select-none touch-none cursor-pointer z-10"
+          className="absolute right-4 top-1/2 -translate-y-1/2 h-[76%] w-6 rounded-xl bg-[#121620]/85 border border-white/[0.08] flex flex-col items-center justify-evenly py-1 select-none touch-none cursor-pointer z-10"
         >
           {Array.from(ALPHABET).map((ch) => (
             <span
@@ -427,7 +436,7 @@ export const AlphabetScrollContainer: React.FC<{
 
       {bubble && (
         <div className="absolute inset-0 pointer-events-none flex items-center justify-center z-20">
-          <div className="w-[76px] h-[76px] rounded-[22px] bg-black/80 flex items-center justify-center text-4xl font-bold text-[#FF7A18] shadow-xl">
+          <div className="w-[76px] h-[76px] rounded-2xl bg-black/85 border border-white/15 flex items-center justify-center text-4xl font-bold text-[#FF7A18] shadow-2xl">
             {bubble}
           </div>
         </div>
