@@ -1,10 +1,10 @@
 apply plugin: 'com.android.application'
 
 android {
-    namespace = "com.hud.aamusic"
+    namespace = "com.hud.amusic"
     compileSdk = rootProject.ext.compileSdkVersion
     defaultConfig {
-        applicationId "com.hud.aamusic"
+        applicationId "com.hud.amusic"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode((System.getenv("GITHUB_RUN_NUMBER")?.toInteger() ?: 1) + 1000)
@@ -18,20 +18,20 @@ android {
     }
     signingConfigs {
         shared {
-            storeFile file("aamusic.keystore")
+            storeFile file("amusic.keystore")
             storePassword "aamusic123"
-            keyAlias "aamusic"
+            keyAlias "amusic"
             keyPassword "aamusic123"
         }
     }
     buildTypes {
         debug {
-            if (file("aamusic.keystore").exists()) {
+            if (file("amusic.keystore").exists()) {
                 signingConfig signingConfigs.shared
             }
         }
         release {
-            signingConfig file("aamusic.keystore").exists() ? signingConfigs.shared : signingConfigs.debug
+            signingConfig file("amusic.keystore").exists() ? signingConfigs.shared : signingConfigs.debug
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }

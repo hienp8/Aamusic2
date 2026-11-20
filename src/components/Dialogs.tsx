@@ -197,7 +197,7 @@ export const LockLyricsModal: React.FC = () => {
         <div className="w-full flex items-center justify-between gap-3">
           <div className="min-w-0 flex-1 text-center sm:text-left">
             <h2 className="text-xl font-bold text-white truncate">
-              {current ? getTitle(current) : 'AA Music'}
+              {current ? getTitle(current) : 'Amusic'}
             </h2>
             <p className="text-[13px] text-[#8B93A1] truncate">
               {current ? getArtist(current) : ''}

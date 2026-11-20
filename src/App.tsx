@@ -51,7 +51,7 @@ const AppShell: React.FC = () => {
           >
             <AppBrandIcon size={30} />
             <span className="text-[15px] font-bold tracking-tight text-white whitespace-nowrap">
-              AA Music
+              Amusic
             </span>
           </button>
 

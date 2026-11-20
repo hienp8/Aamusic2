@@ -1,4 +1,4 @@
-package com.hud.aamusic;
+package com.hud.amusic;
 
 import com.getcapacitor.BridgeActivity;
 

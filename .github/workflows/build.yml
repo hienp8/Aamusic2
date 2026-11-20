@@ -1,4 +1,4 @@
-name: Build AA Music APK
+name: Build Amusic APK
 
 on:
   push:
@@ -36,16 +36,16 @@ jobs:
 
       - name: Ensure release keystore
         run: |
-          if [ ! -f android/app/aamusic.keystore ]; then
+          if [ ! -f android/app/amusic.keystore ]; then
             keytool -genkeypair -v \
-              -keystore android/app/aamusic.keystore \
+              -keystore android/app/amusic.keystore \
               -storepass aamusic123 \
               -keypass aamusic123 \
-              -alias aamusic \
+              -alias amusic \
               -keyalg RSA \
               -keysize 2048 \
               -validity 10000 \
-              -dname "CN=AA Music, OU=Mobile, O=AA Music, L=Hanoi, ST=Hanoi, C=VN"
+              -dname "CN=Amusic, OU=Mobile, O=Amusic, L=Hanoi, ST=Hanoi, C=VN"
           fi
 
       - name: Build release APK
@@ -63,9 +63,9 @@ jobs:
       - name: Rename APK
         run: |
           mkdir -p out
-          cp android/app/build/outputs/apk/release/app-release.apk "out/AA Music.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "out/Amusic.apk"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: AA-Music
-          path: out/AA Music.apk
+          name: Amusic
+          path: out/Amusic.apk
