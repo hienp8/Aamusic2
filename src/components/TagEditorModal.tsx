@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import {
   ClipboardPaste,
   Download,
@@ -347,8 +348,10 @@ export const TagEditorModal: React.FC = () => {
                       <img
                         src={
                           pickedPreview ??
-                          (candidateUrl?.startsWith('data:') || candidateUrl?.startsWith('blob:')
-                            ? candidateUrl
+                          (candidateUrl?.startsWith('data:') ||
+                          candidateUrl?.startsWith('blob:') ||
+                          Capacitor.isNativePlatform()
+                            ? (candidateUrl ?? undefined)
                             : `/api/image?url=${encodeURIComponent(candidateUrl!)}`)
                         }
                         alt="New cover"

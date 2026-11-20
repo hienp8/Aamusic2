@@ -1,0 +1,66 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- HUD Arc -->
+    <path
+        android:pathData="M28,64 A26,26 0 0,1 80,64"
+        android:strokeWidth="4.2"
+        android:strokeAlpha="0.38"
+        android:strokeLineCap="round">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:startX="28"
+                android:startY="38"
+                android:endX="80"
+                android:endY="64"
+                android:type="linear">
+                <item android:color="#FF7A18" android:offset="0.0" />
+                <item android:color="#FF3D81" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Equalizer Bar 1 -->
+    <path android:pathData="M34.5,51 A3.5,3.5 0 0,1 41.5,51 L41.5,71 A3.5,3.5 0 0,1 34.5,71 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:startX="34" android:startY="34" android:endX="74" android:endY="74" android:type="linear">
+                <item android:color="#FF7A18" android:offset="0.0" />
+                <item android:color="#FF3D81" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Equalizer Bar 2 -->
+    <path android:pathData="M45.5,37 A3.5,3.5 0 0,1 52.5,37 L52.5,73 A3.5,3.5 0 0,1 45.5,73 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:startX="34" android:startY="34" android:endX="74" android:endY="74" android:type="linear">
+                <item android:color="#FF7A18" android:offset="0.0" />
+                <item android:color="#FF3D81" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Equalizer Bar 3 -->
+    <path android:pathData="M56.5,44 A3.5,3.5 0 0,1 63.5,44 L63.5,73 A3.5,3.5 0 0,1 56.5,73 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:startX="34" android:startY="34" android:endX="74" android:endY="74" android:type="linear">
+                <item android:color="#FF7A18" android:offset="0.0" />
+                <item android:color="#FF3D81" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Equalizer Bar 4 -->
+    <path android:pathData="M67.5,54 A3.5,3.5 0 0,1 74.5,54 L74.5,71 A3.5,3.5 0 0,1 67.5,71 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:startX="34" android:startY="34" android:endX="74" android:endY="74" android:type="linear">
+                <item android:color="#FF7A18" android:offset="0.0" />
+                <item android:color="#FF3D81" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">AA Music</string>
+    <string name="title_activity_main">AA Music</string>
+    <string name="package_name">com.hud.aamusic</string>
+    <string name="custom_url_scheme">com.hud.aamusic</string>
+</resources>

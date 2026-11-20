@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="aa-bg" x1="12" y1="12" x2="116" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1A202E" />
+      <stop offset="100%" stop-color="#0B0D12" />
+    </linearGradient>
+    <linearGradient id="aa-grad" x1="24" y1="28" x2="104" y2="100" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF7A18" />
+      <stop offset="100%" stop-color="#FF3D81" />
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="30" fill="url(#aa-bg)" stroke="rgba(255,255,255,0.14)" stroke-width="2" />
+  <!-- Geometric soundwave / HUD arc -->
+  <path
+    d="M28 74C28 50 44 32 64 32C84 32 100 50 100 74"
+    stroke="url(#aa-grad)"
+    stroke-width="6"
+    stroke-linecap="round"
+    opacity="0.32"
+  />
+  <!-- Center equalizer / play motif -->
+  <rect x="34" y="58" width="10" height="30" rx="5" fill="url(#aa-grad)" />
+  <rect x="50" y="40" width="10" height="54" rx="5" fill="url(#aa-grad)" />
+  <rect x="66" y="48" width="10" height="46" rx="5" fill="url(#aa-grad)" />
+  <rect x="82" y="62" width="10" height="26" rx="5" fill="url(#aa-grad)" />
+</svg>
