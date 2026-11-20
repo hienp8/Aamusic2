@@ -184,22 +184,30 @@ export const LockLyricsModal: React.FC = () => {
     togglePlay,
     playNextTrack,
     playPrevTrack,
-    capPreviewUrl,
+    capArtUrl,
+    capBandUrl,
+    capDiag,
+    lyricOffsetMs,
+    startNativeCapture,
+    startProjectionCapture,
+    triggerMockCapture,
   } = useMusic();
 
   const [showImage, setShowImage] = useState(false);
+  const [showOffset, setShowOffset] = useState(false);
+  const [bandPreviewMode, setBandPreviewMode] = useState(false);
 
   if (!lockLyricsOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-[#050609]/98 backdrop-blur-2xl flex flex-col items-center p-5">
-      <div className="w-full max-w-2xl h-full flex flex-col items-center">
-        <div className="w-full flex items-center justify-between gap-3">
-          <div className="min-w-0 flex-1 text-center sm:text-left">
-            <h2 className="text-xl font-bold text-white truncate">
+    <div className="fixed inset-0 z-50 h-[100dvh] bg-[#050609]/98 backdrop-blur-2xl flex flex-col items-center px-4 sm:px-6 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] overflow-hidden">
+      <div className="w-full max-w-2xl h-full min-h-0 flex flex-col items-center">
+        <div className="w-full flex items-center justify-between gap-3 shrink-0 pt-1">
+          <div className="min-w-0 flex-1 text-left">
+            <h2 className="text-lg sm:text-xl font-bold text-white truncate">
               {current ? getTitle(current) : 'Amusic'}
             </h2>
-            <p className="text-[13px] text-[#8B93A1] truncate">
+            <p className="text-xs sm:text-[13px] text-[#8B93A1] truncate">
               {current ? getArtist(current) : ''}
             </p>
           </div>
@@ -213,7 +221,7 @@ export const LockLyricsModal: React.FC = () => {
           </button>
         </div>
 
-        <div className="flex items-center gap-2 mt-3">
+        <div className="w-full flex items-center justify-center gap-2 mt-2.5 shrink-0 flex-wrap">
           <Pill
             text="Lời bài hát"
             icon={<AlignLeft size={14} />}
@@ -226,21 +234,69 @@ export const LockLyricsModal: React.FC = () => {
             selected={showImage}
             onClick={() => setShowImage(true)}
           />
+          {!showImage && (
+            <button
+              type="button"
+              onClick={() => setShowOffset((o) => !o)}
+              className={`px-2.5 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer tabular-nums ${
+                showOffset || lyricOffsetMs !== 0
+                  ? 'bg-[#FF7A18]/15 border-[#FF7A18]/40 text-[#FF7A18]'
+                  : 'bg-white/[0.05] border-white/[0.08] text-[#8B93A1] hover:text-white'
+              }`}
+            >
+              {lyricOffsetMs === 0
+                ? '±0.0s'
+                : `${lyricOffsetMs > 0 ? '+' : ''}${(lyricOffsetMs / 1000).toFixed(1)}s`}
+            </button>
+          )}
         </div>
 
-        <div className="flex-1 min-h-0 w-full py-3 flex items-center justify-center">
+        <div className="flex-1 min-h-0 w-full py-2 flex flex-col items-center justify-center overflow-hidden">
           {showImage ? (
-            capPreviewUrl ? (
-              <img
-                src={capPreviewUrl}
-                alt="Wyn HUD"
-                className="max-h-full max-w-full object-contain rounded-2xl border border-white/10"
-              />
+            capArtUrl ? (
+              <div className="w-full h-full flex flex-col items-center justify-center gap-3 min-h-0">
+                <div className="flex items-center gap-2 shrink-0">
+                  <Pill
+                    text="Vuông 1:1 (Full)"
+                    selected={!bandPreviewMode}
+                    onClick={() => setBandPreviewMode(false)}
+                  />
+                  <Pill
+                    text="Ngang 2:1 (Thu nhỏ 1/2)"
+                    selected={bandPreviewMode}
+                    onClick={() => setBandPreviewMode(true)}
+                  />
+                </div>
+                <div className="flex-1 min-h-0 w-full flex items-center justify-center">
+                  <img
+                    src={bandPreviewMode && capBandUrl ? capBandUrl : capArtUrl}
+                    alt="Wyn HUD"
+                    className={`max-h-full max-w-full object-contain rounded-2xl border border-white/15 shadow-2xl ${
+                      bandPreviewMode ? 'aspect-[2/1]' : 'aspect-square'
+                    }`}
+                  />
+                </div>
+                {capDiag && <p className="text-[11px] text-[#8B93A1] text-center shrink-0">{capDiag}</p>}
+              </div>
             ) : (
-              <EmptyHint text='Chưa có hình. Bật mục Hình Wyn trong Cài đặt và bấm "Thử chụp".' />
+              <div className="flex flex-col items-center gap-3 max-w-sm text-center px-3">
+                <EmptyHint text='Chưa có hình HUD. Bấm nút bên dưới để chụp trực tiếp ứng dụng đã chọn hoặc bật trong Cài đặt.' />
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <GradBtn onClick={() => void startNativeCapture()}>
+                    <span>Chụp Root</span>
+                  </GradBtn>
+                  <SoftBtn onClick={() => void startProjectionCapture()}>
+                    <span>Chụp màn hình</span>
+                  </SoftBtn>
+                  <SoftBtn onClick={() => triggerMockCapture()}>
+                    <span>Ảnh mẫu</span>
+                  </SoftBtn>
+                </div>
+                {capDiag && <p className="text-xs text-[#FF7A18]">{capDiag}</p>}
+              </div>
             )
           ) : (
-            <LyricsView />
+            <LyricsView showOffsetBar={showOffset} />
           )}
         </div>
 
@@ -249,18 +305,18 @@ export const LockLyricsModal: React.FC = () => {
             type="button"
             aria-label="Bài trước"
             onClick={playPrevTrack}
-            className="w-[52px] h-[52px] rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.12] flex items-center justify-center cursor-pointer active:scale-90 transition-all"
+            className="w-[50px] h-[50px] rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.12] flex items-center justify-center cursor-pointer active:scale-90 transition-all"
           >
-            <IconSkip next={false} color="#FFFFFF" size={24} />
+            <IconSkip next={false} color="#FFFFFF" size={22} />
           </button>
-          <PlayOrb playing={isPlaying} onClick={togglePlay} />
+          <PlayOrb playing={isPlaying} size={68} onClick={togglePlay} />
           <button
             type="button"
             aria-label="Bài tiếp"
             onClick={playNextTrack}
-            className="w-[52px] h-[52px] rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.12] flex items-center justify-center cursor-pointer active:scale-90 transition-all"
+            className="w-[50px] h-[50px] rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.12] flex items-center justify-center cursor-pointer active:scale-90 transition-all"
           >
-            <IconSkip next={true} color="#FFFFFF" size={24} />
+            <IconSkip next={true} color="#FFFFFF" size={22} />
           </button>
         </div>
       </div>

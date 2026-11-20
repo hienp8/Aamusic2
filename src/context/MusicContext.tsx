@@ -15,6 +15,7 @@ import { dbStore, prefsStore, type EqSettingsData, type ListsData } from '../lib
 import { extractDominantTint, probeAudioDuration, readAudioTags, writeId3ToMp3Blob } from '../lib/id3';
 import { Lrc, guessFromPath, missingTagsOf, similar } from '../lib/lrc';
 import { LocalMusic, base64ToBytes, bytesToBase64, isNativeAndroid, type NativeScannedSong } from '../lib/nativeMusic';
+import { ScreenCapture, type CaptureConfigInput, type InstalledAppInfo } from '../lib/nativeCapture';
 import { Net } from '../lib/net';
 import { ensureStarterLibrary } from '../lib/starterTracks';
 
@@ -150,7 +151,15 @@ interface MusicContextValue {
   updateSettings: (patch: Partial<AppSettings>) => void;
   capPreviewUrl: string | null;
   capArtUrl: string | null;
+  capBandUrl: string | null;
   capDiag: string;
+  capRunning: boolean;
+  capPixelInfo: string;
+  installedApps: InstalledAppInfo[];
+  loadInstalledApps: () => Promise<InstalledAppInfo[]>;
+  checkNativeRoot: () => Promise<void>;
+  startNativeCapture: () => Promise<void>;
+  startProjectionCapture: () => Promise<void>;
   triggerMockCapture: (customImageUrl?: string) => void;
   stopCapture: () => void;
 }
@@ -234,7 +243,15 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // Wyn HUD capture preview state
   const [capPreviewUrl, setCapPreviewUrl] = useState<string | null>(null);
   const [capArtUrl, setCapArtUrl] = useState<string | null>(null);
-  const [capDiag, setCapDiag] = useState('Chụp màn hình: chưa bật (chỉ hoạt động trực tiếp trên Android có root; trình duyệt hỗ trợ xem trước vùng cắt)');
+  const [capBandUrl, setCapBandUrl] = useState<string | null>(null);
+  const [capRunning, setCapRunning] = useState(false);
+  const [capPixelInfo, setCapPixelInfo] = useState('');
+  const [installedApps, setInstalledApps] = useState<InstalledAppInfo[]>([]);
+  const [capDiag, setCapDiag] = useState(
+    isNativeAndroid()
+      ? 'Chụp hình HUD: chọn ứng dụng rồi bật tuỳ chọn hoặc bấm Bắt đầu chụp'
+      : 'Chụp màn hình: đang dùng chế độ mô phỏng xem trước vùng cắt trên trình duyệt'
+  );
 
   const streams = useMemo<Song[]>(() => {
     const out: Song[] = [];
@@ -601,7 +618,8 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const title = getTitle(current);
     const baseArtist = getArtist(current);
     const artist = activeLyricLine || baseArtist;
-    const cover = coverUrls[current.id];
+    const useWynArt = Boolean((settings.capEnabled || settings.capAlways) && capArtUrl);
+    const cover = useWynArt ? capArtUrl! : coverUrls[current.id];
     try {
       navigator.mediaSession.metadata = new MediaMetadata({
         title,
@@ -620,7 +638,20 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     } catch {
       // ignore unsupported MediaSession handlers
     }
-  }, [current, activeLyricLine, coverUrls, isPlaying, getTitle, getArtist, getAlbum, playPrevTrack, playNextTrack]);
+  }, [
+    current,
+    activeLyricLine,
+    coverUrls,
+    capArtUrl,
+    settings.capEnabled,
+    settings.capAlways,
+    isPlaying,
+    getTitle,
+    getArtist,
+    getAlbum,
+    playPrevTrack,
+    playNextTrack,
+  ]);
 
   // Actions
   const playList = useCallback(
@@ -1481,15 +1512,39 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     });
   }, []);
 
+  const buildCaptureConfig = useCallback(
+    (s: AppSettings): CaptureConfigInput => ({
+      pkg: s.capPkg || 'com.wyn.navigation',
+      capBand: s.capBand,
+      capPrivate: s.capPrivate,
+      capX: s.capX,
+      capY: s.capY,
+      capS: s.capS,
+      capRx: s.capRx,
+      capRy: s.capRy,
+      capRw: s.capRw,
+      includeRaw: true,
+      intervalMs: 900,
+    }),
+    []
+  );
+
   const renderPreviewCrop = useCallback(
     (sourceCanvas: HTMLCanvasElement) => {
       setCapPreviewUrl(sourceCanvas.toDataURL('image/png'));
       const w = sourceCanvas.width;
       const h = sourceCanvas.height;
-      const out = document.createElement('canvas');
-      out.width = 512;
-      out.height = 512;
-      const ctx = out.getContext('2d')!;
+
+      const sqOut = document.createElement('canvas');
+      sqOut.width = 512;
+      sqOut.height = 512;
+      const sqCtx = sqOut.getContext('2d')!;
+
+      const bandOut = document.createElement('canvas');
+      bandOut.width = 512;
+      bandOut.height = 256;
+      const bandCtx = bandOut.getContext('2d')!;
+
       if (settings.capBand) {
         const rw = Math.max(32, Math.floor((w * settings.capRw) / 100));
         const rx = Math.max(0, Math.min(w - rw, Math.floor((w * settings.capRx) / 100)));
@@ -1501,22 +1556,143 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const sy1 = Math.min(h, top + side);
         if (sy1 > sy0) {
           const k = 512 / side;
-          ctx.drawImage(sourceCanvas, rx, sy0, side, sy1 - sy0, 0, (sy0 - top) * k, 512, (sy1 - sy0) * k);
+          sqCtx.drawImage(sourceCanvas, rx, sy0, side, sy1 - sy0, 0, (sy0 - top) * k, 512, (sy1 - sy0) * k);
         }
+        bandCtx.drawImage(sourceCanvas, rx, ry, rw, rh, 0, 0, 512, 256);
+        setCapPixelInfo(`Vuông 1:1: ${side}×${side}px · Ngang 2:1 (1/2): ${rw}×${rh}px`);
       } else {
-        const cw = Math.max(32, Math.floor((w * settings.capS) / 100));
+        const cw = Math.max(32, Math.min(h, Math.floor((w * settings.capS) / 100)));
         const x0 = Math.max(0, Math.min(w - cw, Math.floor((w * settings.capX) / 100)));
         const y0 = Math.max(0, Math.min(h - cw, Math.floor((h * settings.capY) / 100)));
-        const ch = Math.min(cw, h - y0);
-        ctx.drawImage(sourceCanvas, x0, y0, cw, ch, 0, 0, 512, 512);
+        sqCtx.drawImage(sourceCanvas, x0, y0, cw, cw, 0, 0, 512, 512);
+        const bh = Math.floor(cw / 2);
+        const by = Math.floor(y0 + cw / 4);
+        bandCtx.drawImage(sourceCanvas, x0, by, cw, bh, 0, 0, 512, 256);
+        setCapPixelInfo(`Vuông 1:1: ${cw}×${cw}px · Ngang 2:1 (1/2): ${cw}×${bh}px`);
       }
-      setCapArtUrl(out.toDataURL('image/png'));
+      setCapArtUrl(sqOut.toDataURL('image/png'));
+      setCapBandUrl(bandOut.toDataURL('image/png'));
     },
     [settings.capBand, settings.capRx, settings.capRy, settings.capRw, settings.capX, settings.capY, settings.capS]
   );
 
+  // Listen for native Android capture frames
+  useEffect(() => {
+    if (!isNativeAndroid()) return;
+    const subPromise = ScreenCapture.addListener('captureFrame', (ev) => {
+      if (ev.rawDataUrl) setCapPreviewUrl(ev.rawDataUrl);
+      if (ev.squareDataUrl) setCapArtUrl(ev.squareDataUrl);
+      if (ev.bandDataUrl) setCapBandUrl(ev.bandDataUrl);
+      if (ev.status) setCapDiag(ev.status);
+      if (ev.squareWidthPx && ev.bandWidthPx && ev.bandHeightPx) {
+        setCapPixelInfo(
+          `Vuông 1:1: ${ev.squareWidthPx}×${ev.squareWidthPx}px · Ngang 2:1 (1/2): ${ev.bandWidthPx}×${ev.bandHeightPx}px`
+        );
+      }
+    });
+    return () => {
+      void subPromise.then((h) => h.remove());
+    };
+  }, []);
+
+  const loadInstalledApps = useCallback(async (): Promise<InstalledAppInfo[]> => {
+    const defaults: InstalledAppInfo[] = [
+      { pkg: 'com.wyn.navigation', label: 'Wyn Navigation' },
+      { pkg: 'com.google.android.apps.maps', label: 'Google Maps' },
+      { pkg: 'com.vietmap.s2', label: 'Vietmap Live' },
+    ];
+    if (!isNativeAndroid()) {
+      setInstalledApps(defaults);
+      return defaults;
+    }
+    try {
+      const res = await ScreenCapture.getInstalledApps();
+      const list = res.apps && res.apps.length > 0 ? res.apps : defaults;
+      setInstalledApps(list);
+      return list;
+    } catch {
+      setInstalledApps(defaults);
+      return defaults;
+    }
+  }, []);
+
+  const checkNativeRoot = useCallback(async () => {
+    if (!isNativeAndroid()) {
+      setCapDiag('Trình duyệt web không có quyền root Android; dùng khung xem trước để chỉnh vùng cắt.');
+      return;
+    }
+    try {
+      const res = await ScreenCapture.checkRoot();
+      setCapDiag(
+        res.granted
+          ? `Đã có quyền Root (${res.detail || 'uid=0'}). Có thể chạy màn hình ảo ẩn.`
+          : `Chưa cấp quyền Root (${res.detail || 'bị từ chối'}). Bạn vẫn có thể dùng "Chụp màn hình (Không Root)".`
+      );
+    } catch (err) {
+      setCapDiag(`Không kiểm tra được root: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }, []);
+
+  const startNativeCapture = useCallback(async () => {
+    if (!isNativeAndroid()) return;
+    try {
+      const res = await ScreenCapture.startCapture(buildCaptureConfig(settings));
+      setCapRunning(Boolean(res.started));
+      if (res.message) setCapDiag(res.message);
+    } catch (err) {
+      setCapRunning(false);
+      setCapDiag(`Lỗi chụp hình HUD: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }, [settings, buildCaptureConfig]);
+
+  const startProjectionCapture = useCallback(async () => {
+    if (!isNativeAndroid()) return;
+    try {
+      const res = await ScreenCapture.requestProjectionCapture(buildCaptureConfig(settings));
+      setCapRunning(Boolean(res.started));
+      if (res.message) setCapDiag(res.message);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!msg.includes('CANCELLED')) {
+        setCapDiag(`Không thể cấp quyền quay màn hình: ${msg}`);
+      }
+    }
+  }, [settings, buildCaptureConfig]);
+
+  // Auto-start native capture when user turns on capEnabled / capAlways with a chosen app
+  useEffect(() => {
+    if (!isNativeAndroid()) return;
+    const shouldRun = Boolean((settings.capEnabled || settings.capAlways) && settings.capPkg);
+    if (shouldRun && !capRunning) {
+      void startNativeCapture();
+    } else if (!shouldRun && capRunning) {
+      void ScreenCapture.stopCapture();
+      setCapRunning(false);
+      setCapDiag('Chụp hình HUD: đã tắt');
+    }
+  }, [settings.capEnabled, settings.capAlways, settings.capPkg]);
+
   const triggerMockCapture = useCallback(
     (customImageUrl?: string) => {
+      if (isNativeAndroid() && !customImageUrl) {
+        void (async () => {
+          try {
+            const res = await ScreenCapture.captureOnce(buildCaptureConfig(settings));
+            if (res.ok) {
+              if (res.rawDataUrl) setCapPreviewUrl(res.rawDataUrl);
+              if (res.squareDataUrl) setCapArtUrl(res.squareDataUrl);
+              if (res.bandDataUrl) setCapBandUrl(res.bandDataUrl);
+              if (res.status) setCapDiag(res.status);
+              return;
+            }
+          } catch {
+            // fall through to sample preview
+          }
+          await startNativeCapture();
+        })();
+        return;
+      }
+
       const canvas = document.createElement('canvas');
       canvas.width = 540;
       canvas.height = 960;
@@ -1567,13 +1743,16 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       ctx.fillText(settings.capPkg || 'Xem trước khung cắt HUD (Web)', 145, 402);
 
       renderPreviewCrop(canvas);
-      setCapDiag('Chụp màn hình: đang xem trước khung cắt (trên trình duyệt sử dụng hình mô phỏng)');
+      setCapDiag('Chụp màn hình: đang xem trước khung cắt (ảnh mẫu minh hoạ)');
     },
-    [settings.capPkg, renderPreviewCrop]
+    [settings, buildCaptureConfig, startNativeCapture, renderPreviewCrop]
   );
 
-  // Re-compute crop preview whenever crop sliders change and a preview exists
+  // Re-compute crop preview in real time whenever sliders change
   useEffect(() => {
+    if (isNativeAndroid() && capRunning) {
+      void ScreenCapture.updateConfig(buildCaptureConfig(settings));
+    }
     if (!capPreviewUrl) return;
     const img = new Image();
     img.onload = () => {
@@ -1587,8 +1766,14 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [settings.capBand, settings.capRx, settings.capRy, settings.capRw, settings.capX, settings.capY, settings.capS]);
 
   const stopCapture = useCallback(() => {
+    if (isNativeAndroid()) {
+      void ScreenCapture.stopCapture();
+    }
+    setCapRunning(false);
     setCapPreviewUrl(null);
     setCapArtUrl(null);
+    setCapBandUrl(null);
+    setCapPixelInfo('');
     setCapDiag('Chụp màn hình: đã dừng');
   }, []);
 
@@ -1709,7 +1894,15 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     updateSettings,
     capPreviewUrl,
     capArtUrl,
+    capBandUrl,
     capDiag,
+    capRunning,
+    capPixelInfo,
+    installedApps,
+    loadInstalledApps,
+    checkNativeRoot,
+    startNativeCapture,
+    startProjectionCapture,
     triggerMockCapture,
     stopCapture,
   };

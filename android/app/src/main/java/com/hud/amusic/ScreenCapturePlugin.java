@@ -1,0 +1,788 @@
+package com.hud.amusic;
+
+import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.graphics.PixelFormat;
+import android.hardware.display.DisplayManager;
+import android.hardware.display.VirtualDisplay;
+import android.media.Image;
+import android.media.ImageReader;
+import android.media.projection.MediaProjection;
+import android.media.projection.MediaProjectionManager;
+import android.os.Build;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.util.Base64;
+import android.util.DisplayMetrics;
+import android.view.Display;
+
+import androidx.activity.result.ActivityResult;
+
+import com.getcapacitor.JSArray;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
+import com.getcapacitor.annotation.CapacitorPlugin;
+
+import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+
+@CapacitorPlugin(name = "ScreenCapture")
+public class ScreenCapturePlugin extends Plugin {
+
+    private final ExecutorService workerPool = Executors.newCachedThreadPool();
+    private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
+    private ScheduledFuture<?> loopTask;
+
+    private HandlerThread readerThread;
+    private Handler readerHandler;
+    private ImageReader imageReader;
+    private VirtualDisplay virtualDisplay;
+    private MediaProjection mediaProjection;
+
+    private volatile boolean capturing = false;
+    private volatile String activeMode = "stopped"; // root-vd | root-screencap | projection
+    private volatile String activePkg = "";
+    private volatile int vdWidth = 720;
+    private volatile int vdHeight = 1280;
+    private volatile long vdStartMs = 0L;
+    private volatile boolean vdGotValidFrame = false;
+
+    // Crop configuration (percentage 0-100)
+    private volatile boolean capBand = true;
+    private volatile boolean capPrivate = false;
+    private volatile double capX = 26;
+    private volatile double capY = 14;
+    private volatile double capS = 72;
+    private volatile double capRx = 26;
+    private volatile double capRy = 23;
+    private volatile double capRw = 70;
+    private volatile boolean includeRaw = true;
+    private volatile int intervalMs = 950;
+
+    private final Object frameLock = new Object();
+    private Bitmap latestRawBitmap;
+
+    @Override
+    protected void handleOnDestroy() {
+        stopInternal(true);
+        workerPool.shutdownNow();
+        scheduler.shutdownNow();
+        super.handleOnDestroy();
+    }
+
+    private void readConfigFromCall(PluginCall call) {
+        Boolean band = call.getBoolean("capBand");
+        if (band != null) capBand = band;
+        Boolean priv = call.getBoolean("capPrivate");
+        if (priv != null) capPrivate = priv;
+        Double x = call.getDouble("capX");
+        if (x != null) capX = x;
+        Double y = call.getDouble("capY");
+        if (y != null) capY = y;
+        Double s = call.getDouble("capS");
+        if (s != null) capS = s;
+        Double rx = call.getDouble("capRx");
+        if (rx != null) capRx = rx;
+        Double ry = call.getDouble("capRy");
+        if (ry != null) capRy = ry;
+        Double rw = call.getDouble("capRw");
+        if (rw != null) capRw = rw;
+        Boolean raw = call.getBoolean("includeRaw");
+        if (raw != null) includeRaw = raw;
+        Integer iv = call.getInt("intervalMs");
+        if (iv != null) intervalMs = Math.max(450, Math.min(5000, iv));
+        String pkg = call.getString("pkg");
+        if (pkg != null) activePkg = pkg.trim();
+    }
+
+    @PluginMethod
+    public void getInstalledApps(PluginCall call) {
+        workerPool.execute(() -> {
+            try {
+                PackageManager pm = getContext().getPackageManager();
+                Intent mainIntent = new Intent(Intent.ACTION_MAIN, null);
+                mainIntent.addCategory(Intent.CATEGORY_LAUNCHER);
+                List<ResolveInfo> resolved = pm.queryIntentActivities(mainIntent, 0);
+
+                Set<String> seen = new HashSet<>();
+                List<AppItem> list = new ArrayList<>();
+                String selfPkg = getContext().getPackageName();
+
+                for (ResolveInfo ri : resolved) {
+                    if (ri.activityInfo == null || ri.activityInfo.packageName == null) continue;
+                    String pkg = ri.activityInfo.packageName;
+                    if (pkg.equals(selfPkg) || seen.contains(pkg)) continue;
+                    seen.add(pkg);
+                    CharSequence labelCs = ri.loadLabel(pm);
+                    String label = labelCs != null ? labelCs.toString().trim() : pkg;
+                    list.add(new AppItem(label, pkg));
+                }
+
+                Collections.sort(list, (a, b) -> {
+                    int pa = priorityRank(a.label, a.pkg);
+                    int pb = priorityRank(b.label, b.pkg);
+                    if (pa != pb) return Integer.compare(pa, pb);
+                    return a.label.compareToIgnoreCase(b.label);
+                });
+
+                JSArray apps = new JSArray();
+                for (AppItem item : list) {
+                    JSObject obj = new JSObject();
+                    obj.put("label", item.label);
+                    obj.put("pkg", item.pkg);
+                    apps.put(obj);
+                }
+
+                JSObject ret = new JSObject();
+                ret.put("apps", apps);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("APPS_ERR: " + e.getMessage());
+            }
+        });
+    }
+
+    private static int priorityRank(String label, String pkg) {
+        String s = (label + " " + pkg).toLowerCase(Locale.ROOT);
+        if (s.contains("wyn")) return 0;
+        if (s.contains("vietmap")) return 1;
+        if (s.contains("maps")) return 2;
+        if (s.contains("navitel") || s.contains("waze")) return 3;
+        return 4;
+    }
+
+    @PluginMethod
+    public void checkRoot(PluginCall call) {
+        workerPool.execute(() -> {
+            RootRes res = runRootCmd("id", 4000);
+            JSObject ret = new JSObject();
+            ret.put("granted", res.ok && res.out.contains("uid=0"));
+            ret.put("detail", res.out.isEmpty() ? res.err : res.out);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void updateConfig(PluginCall call) {
+        readConfigFromCall(call);
+        workerPool.execute(() -> {
+            Bitmap copy = null;
+            synchronized (frameLock) {
+                if (latestRawBitmap != null && !latestRawBitmap.isRecycled()) {
+                    copy = latestRawBitmap.copy(Bitmap.Config.ARGB_8888, false);
+                }
+            }
+            if (copy != null) {
+                JSObject payload = buildFramePayload(copy, activeMode, "Đã cập nhật vùng cắt");
+                copy.recycle();
+                notifyListeners("captureFrame", payload);
+                call.resolve(payload);
+            } else {
+                JSObject ret = new JSObject();
+                ret.put("updated", true);
+                call.resolve(ret);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void startCapture(PluginCall call) {
+        readConfigFromCall(call);
+        workerPool.execute(() -> {
+            RootRes root = runRootCmd("id", 3500);
+            if (!root.ok || !root.out.contains("uid=0")) {
+                JSObject ret = new JSObject();
+                ret.put("started", false);
+                ret.put("needProjection", true);
+                ret.put("message", "Thiết bị chưa cấp quyền root cho Amusic. Bấm \"Chụp màn hình (Không Root)\" để cấp quyền quay màn hình Android.");
+                call.resolve(ret);
+                return;
+            }
+
+            stopInternal(false);
+            capturing = true;
+            vdGotValidFrame = false;
+            vdStartMs = System.currentTimeMillis();
+
+            boolean vdCreated = setupVirtualDisplayForRoot(activePkg);
+            if (vdCreated) {
+                activeMode = "root-vd";
+            } else {
+                activeMode = "root-screencap";
+            }
+
+            startLoop();
+
+            JSObject ret = new JSObject();
+            ret.put("started", true);
+            ret.put("mode", activeMode);
+            ret.put("message", vdCreated
+                    ? "Đang khởi chạy " + activePkg + " trên màn hình ảo (Root)..."
+                    : "Đang chụp màn hình bằng quyền Root...");
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void requestProjectionCapture(PluginCall call) {
+        readConfigFromCall(call);
+        MediaProjectionManager mpm = (MediaProjectionManager) getContext().getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+        if (mpm == null) {
+            call.reject("NO_MEDIA_PROJECTION_SERVICE");
+            return;
+        }
+        Intent captureIntent = mpm.createScreenCaptureIntent();
+        startActivityForResult(call, captureIntent, "onProjectionResult");
+    }
+
+    @ActivityCallback
+    private void onProjectionResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null) {
+            call.reject("CANCELLED");
+            return;
+        }
+
+        final int resultCode = result.getResultCode();
+        final Intent data = result.getData();
+
+        workerPool.execute(() -> {
+            try {
+                Intent svcIntent = new Intent(getContext(), ScreenCaptureService.class);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    getContext().startForegroundService(svcIntent);
+                } else {
+                    getContext().startService(svcIntent);
+                }
+
+                // Give foreground service a brief moment to enter foreground on slower devices
+                Thread.sleep(250);
+
+                stopInternal(false);
+                MediaProjectionManager mpm = (MediaProjectionManager) getContext().getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+                mediaProjection = mpm.getMediaProjection(resultCode, data);
+                if (mediaProjection == null) {
+                    call.reject("PROJECTION_NULL");
+                    return;
+                }
+
+                DisplayMetrics dm = getContext().getResources().getDisplayMetrics();
+                int w = Math.max(540, Math.min(1080, dm.widthPixels));
+                int h = Math.max(960, Math.min(2400, dm.heightPixels));
+                if (w > h) {
+                    int t = w;
+                    w = h;
+                    h = t;
+                }
+                vdWidth = w;
+                vdHeight = h;
+
+                ensureReaderThread();
+                mediaProjection.registerCallback(new MediaProjection.Callback() {
+                    @Override
+                    public void onStop() {
+                        stopInternal(true);
+                    }
+                }, readerHandler);
+                imageReader = ImageReader.newInstance(vdWidth, vdHeight, PixelFormat.RGBA_8888, 2);
+                virtualDisplay = mediaProjection.createVirtualDisplay(
+                        "AmusicProjection",
+                        vdWidth,
+                        vdHeight,
+                        dm.densityDpi,
+                        DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                        imageReader.getSurface(),
+                        null,
+                        readerHandler
+                );
+
+                capturing = true;
+                activeMode = "projection";
+                vdGotValidFrame = true;
+                startLoop();
+
+                JSObject ret = new JSObject();
+                ret.put("started", true);
+                ret.put("mode", "projection");
+                ret.put("message", "Đang chụp màn hình Android trực tiếp (MediaProjection)");
+                call.resolve(ret);
+            } catch (Exception e) {
+                stopInternal(true);
+                call.reject("PROJECTION_ERR: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void captureOnce(PluginCall call) {
+        readConfigFromCall(call);
+        workerPool.execute(() -> {
+            Bitmap bmp = grabFromImageReader();
+            String modeUsed = activeMode;
+            if (bmp == null || isMostlyBlack(bmp)) {
+                if (bmp != null) bmp.recycle();
+                bmp = grabViaRootScreencap();
+                if (bmp != null) modeUsed = "root-screencap";
+            }
+            if (bmp == null) {
+                synchronized (frameLock) {
+                    if (latestRawBitmap != null && !latestRawBitmap.isRecycled()) {
+                        bmp = latestRawBitmap.copy(Bitmap.Config.ARGB_8888, false);
+                    }
+                }
+            }
+            if (bmp == null) {
+                JSObject ret = new JSObject();
+                ret.put("ok", false);
+                ret.put("message", "Chưa có khung hình. Hãy bấm \"Bắt đầu chụp (Root)\" hoặc \"Chụp màn hình (Không Root)\".");
+                call.resolve(ret);
+                return;
+            }
+            storeLatestBitmap(bmp);
+            JSObject payload = buildFramePayload(bmp, modeUsed, "Đã chụp ảnh màn hình (" + bmp.getWidth() + "×" + bmp.getHeight() + ")");
+            bmp.recycle();
+            payload.put("ok", true);
+            notifyListeners("captureFrame", payload);
+            call.resolve(payload);
+        });
+    }
+
+    @PluginMethod
+    public void stopCapture(PluginCall call) {
+        workerPool.execute(() -> {
+            stopInternal(true);
+            JSObject ret = new JSObject();
+            ret.put("stopped", true);
+            call.resolve(ret);
+        });
+    }
+
+    private void ensureReaderThread() {
+        if (readerThread == null) {
+            readerThread = new HandlerThread("AmusicCaptureReader");
+            readerThread.start();
+            readerHandler = new Handler(readerThread.getLooper());
+        }
+    }
+
+    private boolean setupVirtualDisplayForRoot(String pkg) {
+        try {
+            DisplayManager dm = (DisplayManager) getContext().getSystemService(Context.DISPLAY_SERVICE);
+            if (dm == null) return false;
+
+            vdWidth = 720;
+            vdHeight = 1280;
+            ensureReaderThread();
+            imageReader = ImageReader.newInstance(vdWidth, vdHeight, PixelFormat.RGBA_8888, 2);
+
+            int flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY;
+            if (capPrivate) {
+                flags |= DisplayManager.VIRTUAL_DISPLAY_FLAG_SECURE;
+            }
+            virtualDisplay = dm.createVirtualDisplay(
+                    "AmusicWynVD",
+                    vdWidth,
+                    vdHeight,
+                    320,
+                    imageReader.getSurface(),
+                    flags,
+                    null,
+                    readerHandler
+            );
+
+            if (virtualDisplay == null) return false;
+            Display display = virtualDisplay.getDisplay();
+            int displayId = display != null ? display.getDisplayId() : -1;
+            if (displayId <= 0) return false;
+
+            if (pkg != null && !pkg.isEmpty()) {
+                String launchComp = resolveMainComponent(pkg);
+                String cmd;
+                if (launchComp != null && !launchComp.isEmpty()) {
+                    cmd = "am start --display " + displayId + " -n " + launchComp + " --activity-new-task";
+                } else {
+                    cmd = "monkey -p " + pkg + " -c android.intent.category.LAUNCHER 1";
+                }
+                RootRes r = runRootCmd(cmd, 5000);
+                if (!r.ok && launchComp != null) {
+                    runRootCmd("am start --user 0 --display " + displayId + " -n " + launchComp, 4000);
+                }
+            }
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private String resolveMainComponent(String pkg) {
+        try {
+            PackageManager pm = getContext().getPackageManager();
+            Intent i = pm.getLaunchIntentForPackage(pkg);
+            if (i != null && i.getComponent() != null) {
+                return i.getComponent().flattenToShortString();
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private void startLoop() {
+        if (loopTask != null) {
+            loopTask.cancel(false);
+        }
+        loopTask = scheduler.scheduleWithFixedDelay(() -> {
+            if (!capturing) return;
+            try {
+                Bitmap bmp = null;
+                String statusMsg = "";
+                if ("root-vd".equals(activeMode)) {
+                    bmp = grabFromImageReader();
+                    if (bmp != null && !isMostlyBlack(bmp)) {
+                        vdGotValidFrame = true;
+                        statusMsg = "Đang chụp " + activePkg + " trên màn hình ảo (Root)";
+                    } else {
+                        if (bmp != null) {
+                            bmp.recycle();
+                            bmp = null;
+                        }
+                        // After 2.8s without non-black VD frames, fall back to root screencap
+                        if (!vdGotValidFrame && System.currentTimeMillis() - vdStartMs > 2800) {
+                            activeMode = "root-screencap";
+                        }
+                    }
+                }
+
+                if ("root-screencap".equals(activeMode)) {
+                    bmp = grabViaRootScreencap();
+                    statusMsg = bmp != null
+                            ? "Đang chụp màn hình bằng Root (screencap)"
+                            : "Đang chờ khung hình Root...";
+                } else if ("projection".equals(activeMode)) {
+                    bmp = grabFromImageReader();
+                    statusMsg = bmp != null
+                            ? "Đang chụp màn hình (MediaProjection)"
+                            : "Đang chờ khung hình màn hình...";
+                }
+
+                if (bmp != null) {
+                    storeLatestBitmap(bmp);
+                    JSObject payload = buildFramePayload(bmp, activeMode, statusMsg);
+                    bmp.recycle();
+                    notifyListeners("captureFrame", payload);
+                }
+            } catch (Exception ignored) {
+            }
+        }, 350, intervalMs, TimeUnit.MILLISECONDS);
+    }
+
+    private Bitmap grabFromImageReader() {
+        ImageReader reader = imageReader;
+        if (reader == null) return null;
+        Image img = null;
+        try {
+            img = reader.acquireLatestImage();
+            if (img == null) return null;
+            Image.Plane[] planes = img.getPlanes();
+            if (planes == null || planes.length == 0) return null;
+
+            ByteBuffer buffer = planes[0].getBuffer();
+            int pixelStride = planes[0].getPixelStride();
+            int rowStride = planes[0].getRowStride();
+            int width = img.getWidth();
+            int height = img.getHeight();
+            int rowPadding = rowStride - pixelStride * width;
+
+            Bitmap temp = Bitmap.createBitmap(width + rowPadding / pixelStride, height, Bitmap.Config.ARGB_8888);
+            temp.copyPixelsFromBuffer(buffer);
+            if (rowPadding == 0) {
+                return temp;
+            }
+            Bitmap cropped = Bitmap.createBitmap(temp, 0, 0, width, height);
+            temp.recycle();
+            return cropped;
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (img != null) {
+                try {
+                    img.close();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+
+    private Bitmap grabViaRootScreencap() {
+        Process proc = null;
+        try {
+            proc = new ProcessBuilder("su", "-c", "screencap -p").start();
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            try (InputStream is = proc.getInputStream()) {
+                byte[] buf = new byte[32768];
+                int r;
+                while ((r = is.read(buf)) != -1) {
+                    bos.write(buf, 0, r);
+                }
+            }
+            proc.waitFor();
+            byte[] png = bos.toByteArray();
+            if (png.length < 128) return null;
+            return BitmapFactory.decodeByteArray(png, 0, png.length);
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (proc != null) {
+                try {
+                    proc.destroy();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+
+    private static boolean isMostlyBlack(Bitmap bmp) {
+        if (bmp == null) return true;
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        if (w <= 0 || h <= 0) return true;
+        int nonBlack = 0;
+        for (int yi = 1; yi <= 4; yi++) {
+            for (int xi = 1; xi <= 4; xi++) {
+                int px = bmp.getPixel((w * xi) / 5, (h * yi) / 5);
+                if (Color.red(px) > 10 || Color.green(px) > 10 || Color.blue(px) > 10) {
+                    nonBlack++;
+                }
+            }
+        }
+        return nonBlack == 0;
+    }
+
+    private void storeLatestBitmap(Bitmap src) {
+        if (src == null || src.isRecycled()) return;
+        Bitmap copy = src.copy(Bitmap.Config.ARGB_8888, false);
+        synchronized (frameLock) {
+            if (latestRawBitmap != null && !latestRawBitmap.isRecycled()) {
+                latestRawBitmap.recycle();
+            }
+            latestRawBitmap = copy;
+        }
+    }
+
+    private JSObject buildFramePayload(Bitmap fullBmp, String mode, String statusMsg) {
+        int W = Math.max(1, fullBmp.getWidth());
+        int H = Math.max(1, fullBmp.getHeight());
+
+        double sxFrac, syFrac, swFrac, shFrac;
+        double bxFrac, byFrac, bwFrac, bhFrac;
+
+        if (capBand) {
+            bwFrac = Math.max(0.2, Math.min(1.0, capRw / 100.0));
+            double bandPxW = bwFrac * W;
+            double bandPxH = bandPxW / 2.0; // exact 2:1 horizontal band
+            bhFrac = Math.min(0.5, bandPxH / H);
+            bxFrac = Math.max(0.0, Math.min(1.0 - bwFrac, capRx / 100.0));
+            byFrac = Math.max(0.0, Math.min(1.0 - bhFrac, capRy / 100.0));
+
+            double sqSize = bandPxW;
+            double sqLeft = bxFrac * W;
+            double sqTop = byFrac * H + bandPxH / 2.0 - sqSize / 2.0;
+            sqTop = Math.max(0.0, Math.min(H - sqSize, sqTop));
+
+            sxFrac = sqLeft / W;
+            syFrac = sqTop / H;
+            swFrac = sqSize / W;
+            shFrac = sqSize / H;
+        } else {
+            double sideFracW = Math.max(0.2, Math.min(1.0, capS / 100.0));
+            double sqSize = Math.min(sideFracW * W, (double) H);
+            double sqLeft = Math.max(0.0, Math.min(W - sqSize, (capX / 100.0) * W));
+            double sqTop = Math.max(0.0, Math.min(H - sqSize, (capY / 100.0) * H));
+
+            sxFrac = sqLeft / W;
+            syFrac = sqTop / H;
+            swFrac = sqSize / W;
+            shFrac = sqSize / H;
+
+            // 2:1 middle horizontal strip (half-height notification crop)
+            bwFrac = swFrac;
+            bhFrac = (sqSize / 2.0) / H;
+            bxFrac = sxFrac;
+            byFrac = (sqTop + sqSize / 4.0) / H;
+        }
+
+        int sx = clampInt((int) Math.round(sxFrac * W), 0, Math.max(0, W - 2));
+        int sy = clampInt((int) Math.round(syFrac * H), 0, Math.max(0, H - 2));
+        int sw = clampInt((int) Math.round(swFrac * W), 2, W - sx);
+        int sh = clampInt((int) Math.round(shFrac * H), 2, H - sy);
+        int squareSide = Math.min(sw, sh);
+
+        Bitmap squareCrop = Bitmap.createBitmap(fullBmp, sx, sy, squareSide, squareSide);
+        Bitmap squareScaled = Bitmap.createScaledBitmap(squareCrop, 512, 512, true);
+        if (squareCrop != squareScaled) squareCrop.recycle();
+
+        int bx = clampInt((int) Math.round(bxFrac * W), 0, Math.max(0, W - 2));
+        int by = clampInt((int) Math.round(byFrac * H), 0, Math.max(0, H - 2));
+        int bw = clampInt((int) Math.round(bwFrac * W), 2, W - bx);
+        int bh = clampInt((int) Math.round(bhFrac * H), 2, H - by);
+
+        Bitmap bandCrop = Bitmap.createBitmap(fullBmp, bx, by, bw, bh);
+        Bitmap bandScaled = Bitmap.createScaledBitmap(bandCrop, 512, 256, true);
+        if (bandCrop != bandScaled) bandCrop.recycle();
+
+        JSObject out = new JSObject();
+        out.put("mode", mode);
+        out.put("status", statusMsg);
+        out.put("width", W);
+        out.put("height", H);
+        out.put("squareWidthPx", squareSide);
+        out.put("bandWidthPx", bw);
+        out.put("bandHeightPx", bh);
+        out.put("squareDataUrl", bitmapToJpegDataUrl(squareScaled, 84));
+        out.put("bandDataUrl", bitmapToJpegDataUrl(bandScaled, 84));
+
+        squareScaled.recycle();
+        bandScaled.recycle();
+
+        if (includeRaw) {
+            int rawW = 450;
+            int rawH = Math.max(200, (int) Math.round((double) H / W * rawW));
+            Bitmap previewScaled = Bitmap.createScaledBitmap(fullBmp, rawW, rawH, true);
+            out.put("rawDataUrl", bitmapToJpegDataUrl(previewScaled, 72));
+            previewScaled.recycle();
+        }
+        return out;
+    }
+
+    private static int clampInt(int v, int min, int max) {
+        return Math.max(min, Math.min(max, v));
+    }
+
+    private static String bitmapToJpegDataUrl(Bitmap bmp, int quality) {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        bmp.compress(Bitmap.CompressFormat.JPEG, quality, bos);
+        String b64 = Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP);
+        return "data:image/jpeg;base64," + b64;
+    }
+
+    private void stopInternal(boolean stopService) {
+        capturing = false;
+        activeMode = "stopped";
+        if (loopTask != null) {
+            loopTask.cancel(false);
+            loopTask = null;
+        }
+        if (virtualDisplay != null) {
+            try {
+                virtualDisplay.release();
+            } catch (Exception ignored) {
+            }
+            virtualDisplay = null;
+        }
+        if (imageReader != null) {
+            try {
+                imageReader.close();
+            } catch (Exception ignored) {
+            }
+            imageReader = null;
+        }
+        if (mediaProjection != null) {
+            try {
+                mediaProjection.stop();
+            } catch (Exception ignored) {
+            }
+            mediaProjection = null;
+        }
+        if (stopService) {
+            try {
+                getContext().stopService(new Intent(getContext(), ScreenCaptureService.class));
+            } catch (Exception ignored) {
+            }
+            if (readerThread != null) {
+                readerThread.quitSafely();
+                readerThread = null;
+                readerHandler = null;
+            }
+        }
+    }
+
+    private static RootRes runRootCmd(String cmd, long timeoutMs) {
+        Process proc = null;
+        try {
+            proc = new ProcessBuilder("su", "-c", cmd).start();
+            StringBuilder out = new StringBuilder();
+            StringBuilder err = new StringBuilder();
+            try (BufferedReader r1 = new BufferedReader(new InputStreamReader(proc.getInputStream()));
+                 BufferedReader r2 = new BufferedReader(new InputStreamReader(proc.getErrorStream()))) {
+                long deadline = System.currentTimeMillis() + timeoutMs;
+                while (System.currentTimeMillis() < deadline) {
+                    while (r1.ready()) out.append(r1.readLine()).append('\n');
+                    while (r2.ready()) err.append(r2.readLine()).append('\n');
+                    try {
+                        int code = proc.exitValue();
+                        while (r1.ready()) out.append(r1.readLine()).append('\n');
+                        while (r2.ready()) err.append(r2.readLine()).append('\n');
+                        return new RootRes(code == 0, out.toString().trim(), err.toString().trim());
+                    } catch (IllegalThreadStateException notDone) {
+                        Thread.sleep(40);
+                    }
+                }
+            }
+            proc.destroyForcibly();
+            return new RootRes(false, out.toString().trim(), "Timeout");
+        } catch (Exception e) {
+            return new RootRes(false, "", e.getMessage() != null ? e.getMessage() : "No root");
+        } finally {
+            if (proc != null) {
+                try {
+                    proc.destroy();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+
+    private static class RootRes {
+        final boolean ok;
+        final String out;
+        final String err;
+
+        RootRes(boolean ok, String out, String err) {
+            this.ok = ok;
+            this.out = out;
+            this.err = err;
+        }
+    }
+
+    private static class AppItem {
+        final String label;
+        final String pkg;
+
+        AppItem(String label, String pkg) {
+            this.label = label;
+            this.pkg = pkg;
+        }
+    }
+}

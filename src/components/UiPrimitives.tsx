@@ -214,7 +214,7 @@ export const Section: React.FC<{
   icon?: React.ReactNode;
   children: React.ReactNode;
 }> = ({ title, icon, children }) => (
-  <div className="w-full rounded-2xl bg-[#121620]/75 backdrop-blur-md border border-white/[0.08] p-4 sm:p-5 flex flex-col gap-3">
+  <div className="w-full shrink-0 rounded-2xl bg-[#121620]/75 backdrop-blur-md border border-white/[0.08] p-4 sm:p-5 flex flex-col gap-3">
     <div className="flex items-center gap-2.5">
       {icon && <span className="text-[#FF7A18]">{icon}</span>}
       <h2 className="text-base font-bold text-white tracking-tight">{title}</h2>
@@ -231,7 +231,7 @@ export const CSection: React.FC<{
 }> = ({ title, icon, startOpen = false, children }) => {
   const [open, setOpen] = useState(startOpen);
   return (
-    <div className="w-full rounded-2xl bg-[#121620]/75 backdrop-blur-md border border-white/[0.08] overflow-hidden transition-colors">
+    <div className="w-full shrink-0 rounded-2xl bg-[#121620]/75 backdrop-blur-md border border-white/[0.08] overflow-hidden transition-colors">
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}

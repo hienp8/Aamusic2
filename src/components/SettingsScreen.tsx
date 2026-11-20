@@ -8,9 +8,11 @@ import {
   ImagePlus,
   Maximize2,
   MonitorSmartphone,
+  Play,
   Radio,
   Repeat,
   Save,
+  Search,
   ShieldCheck,
   Shuffle,
   SlidersHorizontal,
@@ -67,7 +69,15 @@ export const SettingsScreen: React.FC = () => {
     pickNativeFolder,
     capPreviewUrl,
     capArtUrl,
+    capBandUrl,
     capDiag,
+    capRunning,
+    capPixelInfo,
+    installedApps,
+    loadInstalledApps,
+    checkNativeRoot,
+    startNativeCapture,
+    startProjectionCapture,
     triggerMockCapture,
     stopCapture,
     quitApp,
@@ -75,15 +85,27 @@ export const SettingsScreen: React.FC = () => {
 
   const [streamsText, setStreamsText] = useState(settings.streams);
   const [streamSavedMsg, setStreamSavedMsg] = useState('');
-  const [rootMsg, setRootMsg] = useState('');
   const [pickingApp, setPickingApp] = useState(false);
+  const [loadingApps, setLoadingApps] = useState(false);
+  const [appSearch, setAppSearch] = useState('');
+  const [customPkg, setCustomPkg] = useState('');
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
   const screenshotInputRef = useRef<HTMLInputElement>(null);
 
+  const openAppPicker = async () => {
+    setPickingApp(true);
+    setAppSearch('');
+    setCustomPkg(settings.capPkg || '');
+    setLoadingApps(true);
+    await loadInstalledApps();
+    setLoadingApps(false);
+  };
+
   const setWynPreset = () => {
     updateSettings({
+      capBand: true,
       capX: 26,
       capY: 14,
       capS: 72,
@@ -91,6 +113,20 @@ export const SettingsScreen: React.FC = () => {
       capRy: 23,
       capRw: 70,
     });
+  };
+
+  const applySizePreset = (pct: number) => {
+    if (settings.capBand) {
+      updateSettings({
+        capRw: pct,
+        capRx: Math.min(settings.capRx, Math.max(0, 100 - pct)),
+      });
+    } else {
+      updateSettings({
+        capS: pct,
+        capX: Math.min(settings.capX, Math.max(0, 100 - pct)),
+      });
+    }
   };
 
   return (
@@ -175,11 +211,11 @@ export const SettingsScreen: React.FC = () => {
         </CSection>
 
         <CSection
-          title="Hình Wyn trên Android Auto (cần root)"
+          title="Hình Wyn trên Android Auto"
           icon={<MonitorSmartphone size={18} />}
         >
           <p className="text-xs text-[#8B93A1] leading-relaxed">
-            Wyn được mở trên màn hình ảo, AA Music chụp lại giao diện rồi hiện thay ảnh bìa trên xe. Khi ngắt kết nối, app đó sẽ bị đóng. (Trên bản web, chức năng này mô phỏng khung cắt xem trước.)
+            Chụp màn hình ứng dụng dẫn đường (Wyn, Maps, Vietmap...) rồi cắt thành 2 kiểu: ảnh vuông 1:1 (hiển thị Full) và dải chữ nhật ngang 2:1 (khi có thông báo tự thu nhỏ còn 1 nửa).
           </p>
           <CheckRow
             text="Bật khi kết nối Android Auto"
@@ -187,54 +223,76 @@ export const SettingsScreen: React.FC = () => {
             onChange={(v) => updateSettings({ capEnabled: v })}
           />
           <CheckRow
-            text="Chụp cả khi chưa kết nối Android Auto (để xem trên màn hình khoá điện thoại)"
+            text="Chụp cả khi chưa kết nối Android Auto (xem ngay trên HUD / màn hình khoá)"
             checked={settings.capAlways}
             onChange={(v) => updateSettings({ capAlways: v })}
           />
           <CheckRow
-            text="Màn hình ảo riêng tư (giữ hình Wyn khi khoá máy, không hiện đồng hồ)"
+            text="Màn hình ảo riêng tư (giữ hình khi khoá máy, cần quyền Root)"
             checked={settings.capPrivate}
             onChange={(v) => updateSettings({ capPrivate: v })}
           />
-          <p className="text-[11px] text-[#8B93A1]">
-            Đổi hai mục trên xong, bấm Dừng rồi Thử chụp để áp dụng.
-          </p>
-          <div className="flex items-center gap-2 text-[13px] text-white/95 bg-white/[0.04] border border-white/[0.06] rounded-xl px-3 py-2">
-            <Smartphone size={15} className="text-[#FF7A18] shrink-0" />
-            <span className="truncate">
-              App:{' '}
-              {settings.capPkg
-                ? `${settings.capLabel} (${settings.capPkg})`
-                : '(chưa chọn)'}
-            </span>
+
+          <div className="flex items-center justify-between gap-2 text-[13px] text-white/95 bg-white/[0.04] border border-white/[0.06] rounded-xl px-3 py-2.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <Smartphone size={15} className="text-[#FF7A18] shrink-0" />
+              <span className="truncate">
+                App:{' '}
+                {settings.capPkg
+                  ? `${settings.capLabel || settings.capPkg} (${settings.capPkg})`
+                  : '(chưa chọn)'}
+              </span>
+            </div>
+            {capRunning && (
+              <span className="px-2 py-0.5 rounded-lg bg-[#4CD964]/15 text-[#4CD964] text-[11px] font-semibold shrink-0">
+                Đang chạy
+              </span>
+            )}
           </div>
+
           <div className="flex flex-wrap items-center gap-2">
-            <GradBtn onClick={() => setPickingApp(true)}>
+            <GradBtn onClick={() => void openAppPicker()}>
               <Smartphone size={15} />
               <span>Chọn app</span>
             </GradBtn>
-            <SoftBtn
-              onClick={() =>
-                setRootMsg('Trình duyệt web không có quyền root Android; dùng nút Thử chụp để xem trước khung cắt.')
-              }
-            >
+            <SoftBtn onClick={() => void checkNativeRoot()}>
               <ShieldCheck size={15} />
               <span>Kiểm tra root</span>
             </SoftBtn>
             <SoftBtn onClick={setWynPreset}>Mẫu Wyn</SoftBtn>
           </div>
-          {rootMsg && <p className="text-xs text-[#FF7A18]">{rootMsg}</p>}
 
           <CheckRow
-            text="Chọn theo dải ngang (khuyến nghị)"
+            text="Chế độ 2 kiểu: Dải ngang 2:1 (thông báo) + Vuông 1:1 (Full)"
             checked={settings.capBand}
             onChange={(v) => updateSettings({ capBand: v })}
           />
 
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-[#8B93A1] mr-1">Cỡ nhanh:</span>
+            {[40, 55, 70, 85, 100].map((pct) => {
+              const currentPct = settings.capBand ? settings.capRw : settings.capS;
+              return (
+                <button
+                  key={pct}
+                  type="button"
+                  onClick={() => applySizePreset(pct)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
+                    currentPct === pct
+                      ? 'bg-[#FF7A18]/20 border-[#FF7A18]/50 text-[#FF7A18]'
+                      : 'bg-white/[0.04] border-white/[0.08] text-white/80 hover:text-white'
+                  }`}
+                >
+                  {pct}%
+                </button>
+              );
+            })}
+          </div>
+
           {settings.capBand ? (
-            <>
+            <div className="flex flex-col gap-2 rounded-xl bg-white/[0.03] border border-white/[0.06] p-3">
               <p className="text-xs text-[#8B93A1] leading-relaxed">
-                Chọn dải ngang chứa thông tin chính (rộng gấp đôi cao). Ảnh gửi lên xe là hình vuông lấy quanh dải này, dải nằm đúng nửa giữa. Khi Android Auto thu nhỏ còn nửa ảnh (cắt giữa) thì dải vẫn đầy đủ, và ảnh không bị ghép chồng.
+                Khung hồng (2:1) nằm giữa khung vuông cam (1:1). Khi phóng to hiện đủ ảnh vuông; khi thông báo thu nhỏ còn 1/2 sẽ giữ trọn dải hồng ở giữa.
               </p>
               <CropSlider
                 label="Trái"
@@ -257,10 +315,10 @@ export const SettingsScreen: React.FC = () => {
                 max={100}
                 onChange={(v) => updateSettings({ capRw: v })}
               />
-            </>
+            </div>
           ) : (
-            <>
-              <p className="text-[13px] font-semibold text-white">Ảnh vuông (không dùng dải ngang):</p>
+            <div className="flex flex-col gap-2 rounded-xl bg-white/[0.03] border border-white/[0.06] p-3">
+              <p className="text-xs font-semibold text-white">Ảnh vuông 1:1 (nửa giữa 2:1 tự cắt cho thông báo):</p>
               <CropSlider
                 label="Trái"
                 value={settings.capX}
@@ -282,17 +340,25 @@ export const SettingsScreen: React.FC = () => {
                 max={100}
                 onChange={(v) => updateSettings({ capS: v })}
               />
-            </>
+            </div>
           )}
 
-          <div className="flex flex-wrap items-center gap-2">
-            <GradBtn onClick={() => triggerMockCapture()}>
-              <Camera size={15} />
-              <span>Thử chụp</span>
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <GradBtn onClick={() => void startNativeCapture()}>
+              <Play size={14} />
+              <span>Bắt đầu chụp (Root)</span>
             </GradBtn>
+            <SoftBtn onClick={() => void startProjectionCapture()}>
+              <Camera size={15} />
+              <span>Chụp màn hình (Không Root)</span>
+            </SoftBtn>
+            <SoftBtn onClick={() => triggerMockCapture()}>
+              <MonitorSmartphone size={15} />
+              <span>Thử chụp / Mẫu</span>
+            </SoftBtn>
             <SoftBtn onClick={() => screenshotInputRef.current?.click()}>
               <ImagePlus size={15} />
-              <span>Chọn ảnh chụp mẫu</span>
+              <span>Chọn ảnh mẫu</span>
             </SoftBtn>
             <SoftBtn onClick={stopCapture}>
               <Square size={14} />
@@ -300,19 +366,38 @@ export const SettingsScreen: React.FC = () => {
             </SoftBtn>
           </div>
           {capDiag && <p className="text-xs text-[#FF7A18]">{capDiag}</p>}
+          {capPixelInfo && <p className="text-[11px] text-[#4CD964] font-mono-num">{capPixelInfo}</p>}
 
-          {!capPreviewUrl ? (
-            <p className="text-xs text-[#8B93A1]">
-              Chưa có hình. Bấm &quot;Thử chụp&quot; để xem trước.
-            </p>
-          ) : (
-            <div className="flex flex-col gap-3">
-              <div className="relative w-full max-w-[240px] aspect-[9/16] rounded-xl overflow-hidden border border-white/10">
-                <img
-                  src={capPreviewUrl}
-                  alt="Capture preview"
-                  className="w-full h-full object-cover"
-                />
+          {/* Always-visible visual crop preview box so user can see and tune sizes immediately */}
+          <div className="flex flex-col gap-3 pt-1">
+            <div className="flex items-center gap-4 text-[11px] text-[#8B93A1]">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-3 h-3 rounded-sm border-2 border-[#FF7A18]" />
+                <span>Vuông 1:1 (Hiển thị Full)</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-3 h-2 rounded-sm border-2 border-[#FF3D81]" />
+                <span>Ngang 2:1 (Thu nhỏ 1/2)</span>
+              </span>
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-start gap-4">
+              <div className="relative w-full max-w-[220px] aspect-[9/16] rounded-xl overflow-hidden border border-white/15 bg-[#090C14] shrink-0">
+                {capPreviewUrl ? (
+                  <img
+                    src={capPreviewUrl}
+                    alt="Capture preview"
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <div className="w-full h-full flex flex-col items-center justify-center p-4 text-center gap-2 bg-[radial-gradient(circle_at_50%_30%,#1E293B,#090C14)]">
+                    <MonitorSmartphone size={26} className="text-[#8B93A1]/60" />
+                    <p className="text-[11px] text-[#8B93A1]">
+                      Khung canh vùng chụp 9:16. Bấm &quot;Thử chụp / Mẫu&quot; hoặc &quot;Bắt đầu chụp&quot; để xem ảnh trực tiếp.
+                    </p>
+                  </div>
+                )}
+
                 {settings.capBand ? (
                   (() => {
                     const bw = settings.capRw;
@@ -320,11 +405,11 @@ export const SettingsScreen: React.FC = () => {
                     const bx = Math.max(0, Math.min(100 - bw, settings.capRx));
                     const by = Math.max(0, Math.min(100 - bh, settings.capRy));
                     const sqH = bw * (9 / 16);
-                    const sy = by + bh / 2 - sqH / 2;
+                    const sy = Math.max(0, Math.min(100 - sqH, by + bh / 2 - sqH / 2));
                     return (
                       <>
                         <div
-                          className="absolute border-[3px] border-[#FF7A18] pointer-events-none"
+                          className="absolute border-[2.5px] border-[#FF7A18] bg-[#FF7A18]/10 pointer-events-none"
                           style={{
                             left: `${bx}%`,
                             top: `${sy}%`,
@@ -333,7 +418,7 @@ export const SettingsScreen: React.FC = () => {
                           }}
                         />
                         <div
-                          className="absolute border-[3px] border-[#FF3D81] pointer-events-none"
+                          className="absolute border-[2.5px] border-[#FF3D81] bg-[#FF3D81]/15 pointer-events-none"
                           style={{
                             left: `${bx}%`,
                             top: `${by}%`,
@@ -345,42 +430,71 @@ export const SettingsScreen: React.FC = () => {
                     );
                   })()
                 ) : (
-                  <div
-                    className="absolute border-[3px] border-[#FF7A18] pointer-events-none"
-                    style={{
-                      left: `${Math.max(0, Math.min(100 - settings.capS, settings.capX))}%`,
-                      top: `${Math.max(0, Math.min(100 - settings.capS * (9 / 16), settings.capY))}%`,
-                      width: `${settings.capS}%`,
-                      height: `${settings.capS * (9 / 16)}%`,
-                    }}
-                  />
+                  (() => {
+                    const sqW = settings.capS;
+                    const sqH = sqW * (9 / 16);
+                    const sx = Math.max(0, Math.min(100 - sqW, settings.capX));
+                    const sy = Math.max(0, Math.min(100 - sqH, settings.capY));
+                    const bh = sqH / 2;
+                    const by = sy + sqH / 4;
+                    return (
+                      <>
+                        <div
+                          className="absolute border-[2.5px] border-[#FF7A18] bg-[#FF7A18]/10 pointer-events-none"
+                          style={{
+                            left: `${sx}%`,
+                            top: `${sy}%`,
+                            width: `${sqW}%`,
+                            height: `${sqH}%`,
+                          }}
+                        />
+                        <div
+                          className="absolute border-[2.5px] border-[#FF3D81] bg-[#FF3D81]/15 pointer-events-none"
+                          style={{
+                            left: `${sx}%`,
+                            top: `${by}%`,
+                            width: `${sqW}%`,
+                            height: `${bh}%`,
+                          }}
+                        />
+                      </>
+                    );
+                  })()
                 )}
               </div>
 
-              {capArtUrl && (
-                <div className="grid grid-cols-2 gap-3 max-w-md">
-                  <div>
-                    <p className="text-[11px] text-[#8B93A1] mb-1">Ảnh gửi lên xe</p>
-                    <img
-                      src={capArtUrl}
-                      alt="Car art"
-                      className="w-full aspect-square rounded-xl object-cover border border-white/10"
-                    />
-                  </div>
-                  <div>
-                    <p className="text-[11px] text-[#8B93A1] mb-1">Khi thu nhỏ (cắt giữa)</p>
-                    <div className="w-full aspect-[2/1] rounded-xl overflow-hidden border border-white/10">
+              {(capArtUrl || capBandUrl) && (
+                <div className="flex-1 w-full grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {capArtUrl && (
+                    <div>
+                      <p className="text-[11px] text-[#FF7A18] font-semibold mb-1">
+                        Kiểu 1: Vuông 1:1 (Hiển thị Full)
+                      </p>
                       <img
                         src={capArtUrl}
-                        alt="Car art cropped"
-                        className="w-full h-full object-cover"
+                        alt="Square HUD crop"
+                        className="w-full max-w-[190px] aspect-square rounded-xl object-cover border border-[#FF7A18]/40"
                       />
                     </div>
-                  </div>
+                  )}
+                  {(capBandUrl || capArtUrl) && (
+                    <div>
+                      <p className="text-[11px] text-[#FF3D81] font-semibold mb-1">
+                        Kiểu 2: Ngang 2:1 (Thu nhỏ 1/2)
+                      </p>
+                      <div className="w-full max-w-[220px] aspect-[2/1] rounded-xl overflow-hidden border border-[#FF3D81]/40">
+                        <img
+                          src={capBandUrl || capArtUrl!}
+                          alt="Half-height band HUD crop"
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
-          )}
+          </div>
         </CSection>
 
         <CSection title="Radio online" icon={<Radio size={18} />}>
@@ -473,11 +587,11 @@ export const SettingsScreen: React.FC = () => {
 
       {pickingApp && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-3xl bg-[#121620] border border-white/[0.12] shadow-2xl p-5 flex flex-col gap-3">
-            <div className="flex items-center justify-between">
+          <div className="w-full max-w-md max-h-[85dvh] rounded-3xl bg-[#121620] border border-white/[0.12] shadow-2xl p-5 flex flex-col gap-3">
+            <div className="flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2">
                 <Smartphone size={18} className="text-[#FF7A18]" />
-                <h3 className="text-lg font-bold text-white">Chọn app</h3>
+                <h3 className="text-lg font-bold text-white">Chọn ứng dụng chụp</h3>
               </div>
               <button
                 type="button"
@@ -488,27 +602,71 @@ export const SettingsScreen: React.FC = () => {
                 <X size={16} />
               </button>
             </div>
-            {[
-              { pkg: 'com.wyn.navigation', label: 'Wyn Navigation' },
-              { pkg: 'com.google.android.apps.maps', label: 'Google Maps' },
-              { pkg: 'com.vietmap.s2', label: 'Vietmap Live' },
-            ].map((app) => (
-              <button
-                key={app.pkg}
-                type="button"
+
+            <div className="relative flex items-center shrink-0">
+              <Search size={15} className="absolute left-3.5 text-[#8B93A1] pointer-events-none" />
+              <input
+                type="search"
+                value={appSearch}
+                onChange={(e) => setAppSearch(e.target.value)}
+                placeholder="Tìm tên ứng dụng hoặc package..."
+                className="w-full pl-9 pr-3 py-2 rounded-xl bg-white/[0.04] border border-white/[0.1] text-sm text-white placeholder-[#8B93A1] focus:border-[#FF7A18] focus:outline-none"
+              />
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-2 pr-1">
+              {loadingApps ? (
+                <p className="text-xs text-[#8B93A1] py-6 text-center">Đang tải danh sách ứng dụng...</p>
+              ) : (
+                installedApps
+                  .filter((app) => {
+                    const q = appSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return app.label.toLowerCase().includes(q) || app.pkg.toLowerCase().includes(q);
+                  })
+                  .map((app) => {
+                    const selected = settings.capPkg === app.pkg;
+                    return (
+                      <button
+                        key={app.pkg}
+                        type="button"
+                        onClick={() => {
+                          updateSettings({ capPkg: app.pkg, capLabel: app.label });
+                          if ((app.label + app.pkg).toLowerCase().includes('wyn')) setWynPreset();
+                          setPickingApp(false);
+                        }}
+                        className={`w-full text-left p-3 rounded-2xl border cursor-pointer transition-colors ${
+                          selected
+                            ? 'bg-[#FF7A18]/15 border-[#FF7A18]/50'
+                            : 'bg-white/[0.05] hover:bg-white/[0.1] border-white/[0.08]'
+                        }`}
+                      >
+                        <p className="text-sm font-semibold text-white truncate">{app.label}</p>
+                        <p className="text-xs text-[#8B93A1] font-mono-num truncate">{app.pkg}</p>
+                      </button>
+                    );
+                  })
+              )}
+            </div>
+
+            <div className="pt-2 border-t border-white/[0.08] flex items-center gap-2 shrink-0">
+              <input
+                type="text"
+                value={customPkg}
+                onChange={(e) => setCustomPkg(e.target.value)}
+                placeholder="Hoặc nhập tên package (VD: com.wyn.navigation)"
+                className="flex-1 min-w-0 rounded-xl bg-white/[0.04] border border-white/[0.1] px-3 py-2 text-xs text-white focus:border-[#FF7A18] focus:outline-none"
+              />
+              <GradBtn
                 onClick={() => {
-                  updateSettings({ capPkg: app.pkg, capLabel: app.label });
-                  if ((app.label + app.pkg).toLowerCase().includes('wyn')) setWynPreset();
+                  const pkg = customPkg.trim();
+                  if (!pkg) return;
+                  updateSettings({ capPkg: pkg, capLabel: pkg });
                   setPickingApp(false);
                 }}
-                className="w-full text-left p-3.5 rounded-2xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] cursor-pointer transition-colors"
               >
-                <p className="text-sm font-semibold text-white">{app.label}</p>
-                <p className="text-xs text-[#8B93A1] font-mono-num">{app.pkg}</p>
-              </button>
-            ))}
-            <div className="flex justify-end pt-1">
-              <SoftBtn onClick={() => setPickingApp(false)}>Đóng</SoftBtn>
+                <span>Chọn</span>
+              </GradBtn>
             </div>
           </div>
         </div>

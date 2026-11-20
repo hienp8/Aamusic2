@@ -1,0 +1,60 @@
+import { registerPlugin, type PluginListenerHandle } from '@capacitor/core';
+
+export interface InstalledAppInfo {
+  label: string;
+  pkg: string;
+}
+
+export interface CaptureConfigInput {
+  pkg?: string;
+  capBand?: boolean;
+  capPrivate?: boolean;
+  capX?: number;
+  capY?: number;
+  capS?: number;
+  capRx?: number;
+  capRy?: number;
+  capRw?: number;
+  includeRaw?: boolean;
+  intervalMs?: number;
+}
+
+export interface CaptureFrameEvent {
+  ok?: boolean;
+  mode?: string;
+  status?: string;
+  width?: number;
+  height?: number;
+  squareWidthPx?: number;
+  bandWidthPx?: number;
+  bandHeightPx?: number;
+  squareDataUrl?: string;
+  bandDataUrl?: string;
+  rawDataUrl?: string;
+  message?: string;
+}
+
+export interface ScreenCapturePluginInterface {
+  getInstalledApps(): Promise<{ apps: InstalledAppInfo[] }>;
+  checkRoot(): Promise<{ granted: boolean; detail: string }>;
+  startCapture(opts: CaptureConfigInput): Promise<{
+    started: boolean;
+    needProjection?: boolean;
+    mode?: string;
+    message?: string;
+  }>;
+  requestProjectionCapture(opts: CaptureConfigInput): Promise<{
+    started: boolean;
+    mode?: string;
+    message?: string;
+  }>;
+  captureOnce(opts: CaptureConfigInput): Promise<CaptureFrameEvent>;
+  updateConfig(opts: CaptureConfigInput): Promise<CaptureFrameEvent>;
+  stopCapture(): Promise<{ stopped: boolean }>;
+  addListener(
+    eventName: 'captureFrame',
+    listenerFunc: (event: CaptureFrameEvent) => void
+  ): Promise<PluginListenerHandle>;
+}
+
+export const ScreenCapture = registerPlugin<ScreenCapturePluginInterface>('ScreenCapture');

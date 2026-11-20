@@ -34,19 +34,13 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Ensure release keystore
+      - name: Verify release keystore
         run: |
           if [ ! -f android/app/amusic.keystore ]; then
-            keytool -genkeypair -v \
-              -keystore android/app/amusic.keystore \
-              -storepass aamusic123 \
-              -keypass aamusic123 \
-              -alias amusic \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Amusic, OU=Mobile, O=Amusic, L=Hanoi, ST=Hanoi, C=VN"
+            echo "Missing committed android/app/amusic.keystore!"
+            exit 1
           fi
+          keytool -list -keystore android/app/amusic.keystore -storepass aamusic123 -alias amusic
 
       - name: Build release APK
         working-directory: android

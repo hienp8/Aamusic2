@@ -111,7 +111,10 @@ export const LyricsView: React.FC<{ showOffsetBar?: boolean }> = ({ showOffsetBa
     const container = containerRef.current;
     const el = lineRefs.current[activeIdx];
     if (!container || !el) return;
-    const targetTop = el.offsetTop - container.clientHeight * 0.28;
+    const cRect = container.getBoundingClientRect();
+    const eRect = el.getBoundingClientRect();
+    const elTopInScroll = eRect.top - cRect.top + container.scrollTop;
+    const targetTop = elTopInScroll - container.clientHeight * 0.28;
     container.scrollTo({
       top: Math.max(0, targetTop),
       behavior: 'smooth',
@@ -137,7 +140,7 @@ export const LyricsView: React.FC<{ showOffsetBar?: boolean }> = ({ showOffsetBa
     <div className="w-full h-full flex flex-col min-h-0">
       <div
         ref={containerRef}
-        className="flex-1 overflow-y-auto px-2 pt-2 pb-24 flex flex-col items-center"
+        className="relative flex-1 min-h-0 overflow-y-auto px-2 pt-5 pb-24 flex flex-col items-center"
       >
         {lyricLines.map((l, i) => {
           const cur = i === activeIdx;
