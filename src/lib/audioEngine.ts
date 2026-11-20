@@ -41,6 +41,7 @@ export class WebAudioEngine {
 
   constructor() {
     this.localAudio = new Audio();
+    this.localAudio.crossOrigin = 'anonymous';
     this.localAudio.preload = 'auto';
 
     this.streamAudio = new Audio();

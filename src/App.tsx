@@ -35,14 +35,14 @@ const AppShell: React.FC = () => {
 
   return (
     <div
-      className="w-full h-screen overflow-hidden flex flex-col text-white"
+      className="w-full h-[100dvh] overflow-hidden flex flex-col text-white"
       style={{
         background: `radial-gradient(circle at 50% -10%, ${dominantTint} 0%, #090B10 62%)`,
       }}
     >
       {/* Unified Responsive Top Navigation Bar */}
       <header className="w-full shrink-0 border-b border-white/[0.07] bg-[#090B10]/70 backdrop-blur-xl z-20">
-        <div className="w-full max-w-6xl mx-auto h-14 px-4 flex items-center justify-between gap-4">
+        <div className="w-full max-w-6xl mx-auto h-13 sm:h-14 px-4 flex items-center justify-between gap-4">
           {/* Left: Brand */}
           <button
             type="button"
@@ -106,9 +106,9 @@ const AppShell: React.FC = () => {
         {screen === 4 && <QueueScreen />}
       </main>
 
-      {/* Mobile Bottom Navigation Bar */}
+      {/* Mobile Bottom Navigation Bar (in-flow so it never overlaps screen controls) */}
       <nav
-        className="md:hidden fixed bottom-0 left-0 right-0 h-[56px] z-30 bg-[#0D1017]/92 backdrop-blur-xl border-t border-white/[0.08] flex items-center justify-around px-1"
+        className="md:hidden shrink-0 h-[56px] z-30 bg-[#0D1017]/95 backdrop-blur-xl border-t border-white/[0.08] flex items-center justify-around px-1"
         aria-label="Điều hướng di động"
       >
         {NAV_ITEMS.map(({ index, mobileLabel, icon: Icon }) => {

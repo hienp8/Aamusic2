@@ -64,6 +64,7 @@ export const SettingsScreen: React.FC = () => {
     setScreen,
     setLockLyricsOpen,
     importFiles,
+    pickNativeFolder,
     capPreviewUrl,
     capArtUrl,
     capDiag,
@@ -134,7 +135,7 @@ export const SettingsScreen: React.FC = () => {
         }}
       />
 
-      <div className="flex-1 overflow-y-auto px-4 py-2 flex flex-col gap-3 pb-36 md:pb-12">
+      <div className="flex-1 overflow-y-auto px-4 py-2 flex flex-col gap-3 pb-10">
         <CSection
           title="Android Auto, thông báo, màn hình khoá"
           icon={<Car size={18} />}
@@ -413,7 +414,12 @@ export const SettingsScreen: React.FC = () => {
         >
           <p className="font-semibold text-sm text-white">Nguồn nhạc trên thiết bị</p>
           <div className="flex flex-wrap items-center gap-2">
-            <GradBtn onClick={() => folderInputRef.current?.click()}>
+            <GradBtn
+              onClick={async () => {
+                const handled = await pickNativeFolder();
+                if (!handled) folderInputRef.current?.click();
+              }}
+            >
               <FolderPlus size={15} />
               <span>Chọn thư mục nhạc</span>
             </GradBtn>

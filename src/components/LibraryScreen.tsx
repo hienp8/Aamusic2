@@ -344,7 +344,7 @@ const GroupList: React.FC<{
 };
 
 const FolderTab: React.FC<{ onOpenFolder: (dir: string) => void }> = ({ onOpenFolder }) => {
-  const { songs, lists, unhideAll, removeFolder, importFiles } = useMusic();
+  const { songs, lists, unhideAll, removeFolder, importFiles, pickNativeFolder } = useMusic();
   const folderInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -389,7 +389,12 @@ const FolderTab: React.FC<{ onOpenFolder: (dir: string) => void }> = ({ onOpenFo
       />
 
       <div className="flex flex-wrap items-center gap-2 p-4">
-        <GradBtn onClick={() => folderInputRef.current?.click()}>
+        <GradBtn
+          onClick={async () => {
+            const handled = await pickNativeFolder();
+            if (!handled) folderInputRef.current?.click();
+          }}
+        >
           <FolderPlus size={15} />
           <span>Chọn thư mục nguồn</span>
         </GradBtn>

@@ -15,6 +15,8 @@ export interface Song {
   streaming?: boolean;
   path: string;
   streamUrl?: string;
+  nativeUri?: string;
+  hasNativeCover?: boolean;
   hasLocalBlob?: boolean;
   mtime?: number;
   isStarter?: boolean;

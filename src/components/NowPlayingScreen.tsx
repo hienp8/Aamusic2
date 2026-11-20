@@ -1,10 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlignLeft,
+  Clock,
   Disc3,
   Heart,
   Library,
   Maximize2,
+  RotateCcw,
   Save,
   X,
 } from 'lucide-react';
@@ -27,7 +29,7 @@ const OffsetChip: React.FC<{ delta: number; onClick: () => void }> = ({ delta, o
     <button
       type="button"
       onClick={onClick}
-      className={`px-2.5 sm:px-3 py-1.5 rounded-xl border text-xs font-semibold text-white transition-all duration-150 active:scale-95 cursor-pointer tabular-nums ${
+      className={`flex-1 min-w-0 py-1 px-1 rounded-lg border text-[11px] font-semibold text-white transition-all duration-150 active:scale-95 cursor-pointer tabular-nums ${
         neg
           ? 'bg-indigo-500/20 hover:bg-indigo-500/30 border-indigo-400/25'
           : 'bg-rose-500/20 hover:bg-rose-500/30 border-rose-400/25'
@@ -51,34 +53,41 @@ export const LyricOffsetBar: React.FC = () => {
     lyricOffsetMs === 0
       ? 'Khớp gốc'
       : lyricOffsetMs > 0
-        ? `Lời sớm hơn ${(lyricOffsetMs / 1000).toFixed(1)}s`
-        : `Lời chậm hơn ${(-lyricOffsetMs / 1000).toFixed(1)}s`;
+        ? `Sớm +${(lyricOffsetMs / 1000).toFixed(1)}s`
+        : `Chậm ${(lyricOffsetMs / 1000).toFixed(1)}s`;
 
   return (
-    <div className="w-full mt-2 rounded-2xl bg-[#121620]/85 backdrop-blur-md border border-white/[0.08] p-3 flex flex-col items-center gap-2 shrink-0">
-      <div className="flex items-center gap-2 flex-wrap justify-center">
-        <button
-          type="button"
-          onClick={resetLyricOffset}
-          className={`text-xs font-semibold cursor-pointer ${
-            lyricOffsetMs === 0 ? 'text-[#8B93A1]' : 'text-[#FF7A18]'
-          }`}
-        >
-          {label}
-        </button>
-        <span className="text-[11px] text-[#8B93A1]">· (+ sớm, − chậm)</span>
-      </div>
-      <div className="w-full flex items-center justify-between gap-1">
+    <div className="w-full mt-1.5 rounded-xl bg-white/[0.04] border border-white/[0.08] px-2 py-1.5 flex flex-col gap-1.5 shrink-0">
+      <div className="w-full flex items-center gap-1">
         {[-2000, -1000, -500, 500, 1000, 2000].map((d) => (
           <OffsetChip key={d} delta={d} onClick={() => adjustLyricOffset(d)} />
         ))}
       </div>
-      {lyricOffsetMs !== 0 && (
-        <GradBtn onClick={() => void bakeLyricOffset()} className="text-xs py-2 px-3.5">
-          <Save size={14} />
-          <span>Lưu vào file (cộng/trừ mốc thời gian)</span>
-        </GradBtn>
-      )}
+      <div className="flex items-center justify-between gap-2 px-0.5">
+        <button
+          type="button"
+          onClick={resetLyricOffset}
+          className={`inline-flex items-center gap-1 text-[11px] font-semibold cursor-pointer ${
+            lyricOffsetMs === 0 ? 'text-[#8B93A1]' : 'text-[#FF7A18]'
+          }`}
+        >
+          {lyricOffsetMs !== 0 && <RotateCcw size={11} />}
+          <span>{label}</span>
+        </button>
+        {lyricOffsetMs !== 0 ? (
+          <button
+            type="button"
+            onClick={() => void bakeLyricOffset()}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold text-white cursor-pointer"
+            style={{ background: 'linear-gradient(90deg, #FF7A18, #FF3D81)' }}
+          >
+            <Save size={11} />
+            <span>Lưu vào file</span>
+          </button>
+        ) : (
+          <span className="text-[10px] text-[#8B93A1]">+ sớm, − chậm</span>
+        )}
+      </div>
       {lyricSaveMsg && (
         <p className="text-[11px] text-[#FF7A18] text-center">{lyricSaveMsg}</p>
       )}
@@ -111,7 +120,7 @@ export const LyricsView: React.FC<{ showOffsetBar?: boolean }> = ({ showOffsetBa
 
   if (lyricLines.length === 0) {
     return (
-      <div className="w-full h-full flex items-center justify-center overflow-y-auto px-4 py-6">
+      <div className="w-full h-full flex items-center justify-center overflow-y-auto px-4 py-4">
         <p
           className={`text-center whitespace-pre-line leading-7 text-sm sm:text-base ${
             plainLyrics ? 'text-white/95' : 'text-[#8B93A1]'
@@ -128,7 +137,7 @@ export const LyricsView: React.FC<{ showOffsetBar?: boolean }> = ({ showOffsetBa
     <div className="w-full h-full flex flex-col min-h-0">
       <div
         ref={containerRef}
-        className="flex-1 overflow-y-auto px-2 pt-2 pb-44 flex flex-col items-center"
+        className="flex-1 overflow-y-auto px-2 pt-2 pb-24 flex flex-col items-center"
       >
         {lyricLines.map((l, i) => {
           const cur = i === activeIdx;
@@ -140,15 +149,15 @@ export const LyricsView: React.FC<{ showOffsetBar?: boolean }> = ({ showOffsetBa
               }}
               type="button"
               onClick={() => seekTo(Math.max(0, l.timeMs - lyricOffsetMs))}
-              className={`w-full py-2.5 px-3 flex flex-col items-center text-center cursor-pointer rounded-xl transition-all duration-200 ${
-                cur ? 'bg-white/[0.04]' : 'hover:bg-white/[0.03]'
+              className={`w-full py-2 px-2.5 flex flex-col items-center text-center cursor-pointer rounded-xl transition-all duration-200 ${
+                cur ? 'bg-white/[0.05]' : 'hover:bg-white/[0.03]'
               }`}
             >
               <span
                 className={`transition-all duration-200 leading-snug ${
                   cur
-                    ? 'text-[21px] sm:text-[24px] font-bold text-[#FF7A18]'
-                    : 'text-[16px] sm:text-[18px] font-normal text-[#B0B6C0]/80'
+                    ? 'text-[19px] sm:text-[22px] font-bold text-[#FF7A18]'
+                    : 'text-[15px] sm:text-[17px] font-normal text-[#B0B6C0]/80'
                 }`}
               >
                 {l.text || '♪'}
@@ -159,7 +168,7 @@ export const LyricsView: React.FC<{ showOffsetBar?: boolean }> = ({ showOffsetBa
                   <span
                     key={j}
                     className={`mt-0.5 leading-snug ${
-                      cur ? 'text-[15px]' : 'text-[13px]'
+                      cur ? 'text-[14px]' : 'text-[12px]'
                     } ${vn ? 'not-italic' : 'italic'} ${
                       vn
                         ? cur
@@ -193,6 +202,7 @@ export const NowPlayingScreen: React.FC = () => {
     repeatMode,
     lyricLines,
     plainLyrics,
+    lyricOffsetMs,
     setScreen,
     setLockLyricsOpen,
     getTitle,
@@ -211,6 +221,7 @@ export const NowPlayingScreen: React.FC = () => {
   } = useMusic();
 
   const [showLyrics, setShowLyrics] = useState(false);
+  const [offsetOpen, setOffsetOpen] = useState(false);
   const [dragDx, setDragDx] = useState(0);
   const dragStartX = useRef<number | null>(null);
   const didSwipe = useRef(false);
@@ -239,38 +250,56 @@ export const NowPlayingScreen: React.FC = () => {
   }
 
   return (
-    <div className="w-full h-full flex flex-col justify-center px-5 pt-2 pb-20 md:pb-6 max-w-6xl mx-auto overflow-y-auto">
-      <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-12 items-center">
-        {/* Left Stage: Cover Art or Synced Lyrics */}
-        <div className="lg:col-span-6 flex flex-col items-center justify-center min-h-0">
+    <div className="w-full h-full flex flex-col lg:justify-center px-4 sm:px-6 py-2 sm:py-4 max-w-6xl mx-auto overflow-hidden">
+      <div className="w-full h-full lg:h-auto flex flex-col lg:grid lg:grid-cols-12 gap-2.5 sm:gap-5 lg:gap-12 lg:items-center min-h-0">
+        {/* Top/Left Stage: Cover Art or Synced Lyrics (auto-adapts to available height) */}
+        <div className="flex-1 min-h-0 w-full lg:flex-none lg:col-span-6 flex flex-col items-center justify-center">
           {showLyrics ? (
-            <div className="relative w-full max-w-[460px] h-[380px] sm:h-[440px] lg:h-[480px] rounded-3xl bg-[#121620]/75 backdrop-blur-xl border border-white/[0.1] p-3.5 flex flex-col shadow-2xl">
-              <div className="flex items-center justify-between pb-2 px-1 border-b border-white/[0.07] shrink-0">
-                <div className="flex items-center gap-2 text-xs font-medium text-[#8B93A1]">
+            <div className="relative w-full max-w-[460px] h-full lg:h-[480px] min-h-0 rounded-2xl sm:rounded-3xl bg-[#121620]/75 backdrop-blur-xl border border-white/[0.1] p-2.5 sm:p-3.5 flex flex-col shadow-2xl">
+              <div className="flex items-center justify-between gap-2 pb-1.5 px-1 border-b border-white/[0.07] shrink-0">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-[#8B93A1]">
                   <AlignLeft size={14} className="text-[#FF7A18]" />
                   <span>Lời bài hát</span>
                 </div>
                 <div className="flex items-center gap-1">
+                  {lyricLines.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setOffsetOpen((o) => !o)}
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer tabular-nums ${
+                        offsetOpen || lyricOffsetMs !== 0
+                          ? 'bg-[#FF7A18]/15 border-[#FF7A18]/40 text-[#FF7A18]'
+                          : 'bg-white/[0.04] border-white/[0.08] text-[#8B93A1] hover:text-white'
+                      }`}
+                    >
+                      <Clock size={12} />
+                      <span>
+                        {lyricOffsetMs === 0
+                          ? '±0.0s'
+                          : `${lyricOffsetMs > 0 ? '+' : ''}${(lyricOffsetMs / 1000).toFixed(1)}s`}
+                      </span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     title="Toàn màn hình HUD"
                     onClick={() => setLockLyricsOpen(true)}
-                    className="w-8 h-8 rounded-lg hover:bg-white/10 text-[#8B93A1] hover:text-white flex items-center justify-center cursor-pointer"
+                    className="w-7 h-7 rounded-lg hover:bg-white/10 text-[#8B93A1] hover:text-white flex items-center justify-center cursor-pointer"
                   >
-                    <Maximize2 size={15} />
+                    <Maximize2 size={14} />
                   </button>
                   <button
                     type="button"
                     aria-label="Đóng lời"
                     onClick={() => setShowLyrics(false)}
-                    className="w-8 h-8 rounded-lg hover:bg-white/10 text-[#8B93A1] hover:text-white flex items-center justify-center cursor-pointer"
+                    className="w-7 h-7 rounded-lg hover:bg-white/10 text-[#8B93A1] hover:text-white flex items-center justify-center cursor-pointer"
                   >
-                    <X size={16} />
+                    <X size={15} />
                   </button>
                 </div>
               </div>
               <div className="flex-1 min-h-0">
-                <LyricsView />
+                <LyricsView showOffsetBar={offsetOpen} />
               </div>
             </div>
           ) : (
@@ -304,30 +333,30 @@ export const NowPlayingScreen: React.FC = () => {
                 transform: `translateX(${dragDx}px)`,
                 opacity: Math.max(0.5, 1 - Math.abs(dragDx) / 900),
               }}
-              className={`group relative w-full max-w-[330px] sm:max-w-[420px] aspect-square rounded-3xl shadow-[0_28px_60px_rgba(0,0,0,0.65)] transition-transform duration-150 select-none touch-pan-y ${
+              className={`group relative h-full max-h-[280px] sm:max-h-[360px] lg:h-auto lg:max-h-none lg:w-full lg:max-w-[420px] aspect-square max-w-full rounded-3xl shadow-[0_24px_54px_rgba(0,0,0,0.65)] transition-transform duration-150 select-none touch-pan-y ${
                 hasLyrics ? 'cursor-pointer' : ''
               }`}
             >
               <Art song={current} className="w-full h-full" radius="rounded-3xl" />
               {hasLyrics && (
-                <div className="absolute bottom-3.5 left-1/2 -translate-x-1/2 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-black/65 backdrop-blur-md border border-white/10 text-xs text-white/95 whitespace-nowrap pointer-events-none">
-                  <AlignLeft size={13} className="text-[#FF7A18]" />
-                  <span>Nhấn để xem lời bài hát</span>
+                <div className="absolute bottom-3 left-1/2 -translate-x-1/2 inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-black/65 backdrop-blur-md border border-white/10 text-[11px] sm:text-xs text-white/95 whitespace-nowrap pointer-events-none">
+                  <AlignLeft size={12} className="text-[#FF7A18]" />
+                  <span>Nhấn để xem lời</span>
                 </div>
               )}
             </div>
           )}
         </div>
 
-        {/* Right Stage: Track Details, Scrub Bar & Transport */}
-        <div className="lg:col-span-6 w-full max-w-[460px] mx-auto lg:mx-0 flex flex-col">
-          {/* Quick Mode Switcher when lyrics exist */}
-          <div className="flex items-center justify-between mb-3">
-            <div className="inline-flex items-center p-1 rounded-xl bg-white/[0.05] border border-white/[0.08]">
+        {/* Bottom/Right Stage: Track Details, Scrub Bar & Transport (always visible, never clipped) */}
+        <div className="shrink-0 lg:col-span-6 w-full max-w-[460px] mx-auto lg:mx-0 flex flex-col">
+          {/* Quick Mode Switcher */}
+          <div className="flex items-center justify-between mb-2">
+            <div className="inline-flex items-center p-0.5 rounded-xl bg-white/[0.05] border border-white/[0.08]">
               <button
                 type="button"
                 onClick={() => setShowLyrics(false)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                   !showLyrics ? 'bg-white/15 text-white' : 'text-[#8B93A1] hover:text-white'
                 }`}
               >
@@ -337,7 +366,7 @@ export const NowPlayingScreen: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setShowLyrics(true)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                   showLyrics ? 'bg-white/15 text-white' : 'text-[#8B93A1] hover:text-white'
                 }`}
               >
@@ -349,7 +378,7 @@ export const NowPlayingScreen: React.FC = () => {
             <button
               type="button"
               onClick={() => setLockLyricsOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-xs font-medium text-[#8B93A1] hover:text-white transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-xs font-medium text-[#8B93A1] hover:text-white transition-colors cursor-pointer"
             >
               <Maximize2 size={13} />
               <span>HUD</span>
@@ -357,12 +386,12 @@ export const NowPlayingScreen: React.FC = () => {
           </div>
 
           {/* Title + Favorite */}
-          <div className="flex items-start gap-3">
+          <div className="flex items-center gap-3">
             <div className="flex-1 min-w-0">
-              <h2 className="text-2xl sm:text-[28px] font-bold text-white tracking-tight truncate">
+              <h2 className="text-xl sm:text-[26px] font-bold text-white tracking-tight truncate">
                 {getTitle(current)}
               </h2>
-              <p className="text-sm text-[#CFD3D8] truncate mt-1">
+              <p className="text-xs sm:text-sm text-[#CFD3D8] truncate mt-0.5">
                 {getArtist(current)} · {getAlbum(current)}
               </p>
             </div>
@@ -370,14 +399,14 @@ export const NowPlayingScreen: React.FC = () => {
               type="button"
               aria-label={isFav(current) ? 'Bỏ yêu thích' : 'Thêm vào yêu thích'}
               onClick={() => toggleFav(current)}
-              className={`w-11 h-11 rounded-xl flex items-center justify-center transition-all duration-150 active:scale-90 cursor-pointer shrink-0 border ${
+              className={`w-10 h-10 rounded-xl flex items-center justify-center transition-all duration-150 active:scale-90 cursor-pointer shrink-0 border ${
                 isFav(current)
                   ? 'bg-[#FF3D81]/15 border-[#FF3D81]/40 text-[#FF3D81]'
                   : 'bg-white/[0.04] border-white/[0.08] text-[#8B93A1] hover:text-white'
               }`}
             >
               <Heart
-                size={20}
+                size={18}
                 fill={isFav(current) ? '#FF3D81' : 'none'}
                 strokeWidth={2}
               />
@@ -385,7 +414,7 @@ export const NowPlayingScreen: React.FC = () => {
           </div>
 
           {/* Seek Slider */}
-          <div className="mt-6">
+          <div className="mt-3 sm:mt-5">
             <input
               type="range"
               min={0}
@@ -409,32 +438,32 @@ export const NowPlayingScreen: React.FC = () => {
               }}
               className="w-full aa-slider h-1.5 rounded-full"
             />
-            <div className="flex items-center justify-between text-xs text-[#8B93A1] mt-2 font-mono-num">
+            <div className="flex items-center justify-between text-[11px] sm:text-xs text-[#8B93A1] mt-1.5 font-mono-num">
               <span>{fmtTime(positionMs)}</span>
               <span>{fmtTime(durationMs)}</span>
             </div>
           </div>
 
           {/* Transport Row */}
-          <div className="mt-5 flex items-center justify-between sm:justify-evenly gap-2">
-            <NeonButton size={44} active={shuffle} title="Ngẫu nhiên" onClick={toggleShuffle}>
-              <IconShuffle color={shuffle ? '#FF7A18' : '#8B93A1'} size={18} />
+          <div className="mt-2 sm:mt-4 flex items-center justify-between sm:justify-evenly gap-2">
+            <NeonButton size={40} active={shuffle} title="Ngẫu nhiên" onClick={toggleShuffle}>
+              <IconShuffle color={shuffle ? '#FF7A18' : '#8B93A1'} size={17} />
             </NeonButton>
-            <NeonButton size={52} title="Bài trước" onClick={playPrevTrack}>
-              <IconSkip next={false} color="#FFFFFF" size={22} />
+            <NeonButton size={48} title="Bài trước" onClick={playPrevTrack}>
+              <IconSkip next={false} color="#FFFFFF" size={20} />
             </NeonButton>
-            <PlayOrb playing={isPlaying} size={78} onClick={togglePlay} />
-            <NeonButton size={52} title="Bài tiếp" onClick={playNextTrack}>
-              <IconSkip next={true} color="#FFFFFF" size={22} />
+            <PlayOrb playing={isPlaying} size={68} onClick={togglePlay} />
+            <NeonButton size={48} title="Bài tiếp" onClick={playNextTrack}>
+              <IconSkip next={true} color="#FFFFFF" size={20} />
             </NeonButton>
             <NeonButton
-              size={44}
+              size={40}
               active={repeatMode !== 'off'}
               title="Lặp lại"
               onClick={cycleRepeat}
             >
               <div className="relative flex items-center justify-center">
-                <IconRepeat color={repeatMode !== 'off' ? '#FF7A18' : '#8B93A1'} size={18} />
+                <IconRepeat color={repeatMode !== 'off' ? '#FF7A18' : '#8B93A1'} size={17} />
                 {repeatMode === 'one' && (
                   <span className="absolute -top-1 -right-1.5 w-3.5 h-3.5 rounded-full bg-[#FF7A18] text-[9px] font-bold text-black flex items-center justify-center">
                     1

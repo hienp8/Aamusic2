@@ -157,7 +157,7 @@ export const EqScreen: React.FC = () => {
         }
       />
 
-      <div className="flex-1 overflow-y-auto px-4 py-2 flex flex-col gap-4 pb-36 md:pb-12">
+      <div className="flex-1 overflow-y-auto px-4 py-2 flex flex-col gap-4 pb-10">
         <Section title="Equalizer 10 dải" icon={<Sliders size={18} />}>
           <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
             {eqInfo.presets.map((name, i) => (

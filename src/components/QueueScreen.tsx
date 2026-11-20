@@ -44,7 +44,7 @@ export const QueueScreen: React.FC = () => {
           text="Hàng đợi trống. Dùng menu ⋮ của bài để Phát tiếp theo hoặc Thêm vào hàng đợi."
         />
       ) : (
-        <div className="flex-1 overflow-y-auto px-2 pb-36 md:pb-10">
+        <div className="flex-1 overflow-y-auto px-2 pb-10">
           {queueOrder.map((i, k) => {
             const s = queue[i];
             if (!s) return null;

@@ -14,6 +14,7 @@ import { EQ_FREQS, EQ_PRESETS, WebAudioEngine } from '../lib/audioEngine';
 import { dbStore, prefsStore, type EqSettingsData, type ListsData } from '../lib/db';
 import { extractDominantTint, probeAudioDuration, readAudioTags, writeId3ToMp3Blob } from '../lib/id3';
 import { Lrc, guessFromPath, missingTagsOf, similar } from '../lib/lrc';
+import { LocalMusic, base64ToBytes, bytesToBase64, isNativeAndroid, type NativeScannedSong } from '../lib/nativeMusic';
 import { Net } from '../lib/net';
 import { ensureStarterLibrary } from '../lib/starterTracks';
 
@@ -40,6 +41,7 @@ interface MusicContextValue {
   streams: Song[];
   libraryMsg: string;
   importFiles: (files: FileList | File[]) => Promise<void>;
+  pickNativeFolder: () => Promise<boolean>;
   refreshLibrary: () => Promise<void>;
   getTitle: (s: Song) => string;
   getArtist: (s: Song) => string;
@@ -192,6 +194,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [coverUrls, setCoverUrls] = useState<Record<string, string>>({});
   const [dominantTint, setDominantTint] = useState('#1E2430');
   const [libraryMsg, setLibraryMsg] = useState('');
+  const nativeServerUrlRef = useRef('');
 
   const [settings, setSettings] = useState<AppSettings>(() => prefsStore.getSettings());
   const [eqState, setEqState] = useState<EqSettingsData>(() => prefsStore.getEq());
@@ -313,39 +316,81 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     prefsStore.saveLists(lists);
   }, [lists]);
 
-  // Load cover URLs from IndexedDB
-  const reloadCoverUrl = useCallback(async (songId: string) => {
-    const blob = await dbStore.getCoverBlob(songId);
-    setCoverUrls((prev) => {
-      const old = prev[songId];
-      if (old?.startsWith('blob:')) URL.revokeObjectURL(old);
-      if (!blob) {
-        const next = { ...prev };
-        delete next[songId];
-        return next;
-      }
-      return { ...prev, [songId]: URL.createObjectURL(blob) };
-    });
+  const ensureNativeServerUrl = useCallback(async (): Promise<string> => {
+    if (!isNativeAndroid()) return '';
+    if (nativeServerUrlRef.current) return nativeServerUrlRef.current;
+    try {
+      const res = await LocalMusic.getServerUrl();
+      nativeServerUrlRef.current = res.url || '';
+    } catch {
+      nativeServerUrlRef.current = '';
+    }
+    return nativeServerUrlRef.current;
   }, []);
 
-  const loadAllCovers = useCallback(async (songList: Song[]) => {
-    const map: Record<string, string> = {};
-    for (const s of songList) {
-      const blob = await dbStore.getCoverBlob(s.id);
-      if (blob) map[s.id] = URL.createObjectURL(blob);
-    }
-    setCoverUrls((prev) => {
-      Object.values(prev).forEach((u) => {
-        if (u.startsWith('blob:')) URL.revokeObjectURL(u);
+  // Load cover URLs from IndexedDB (or native loopback HTTP cover endpoint)
+  const reloadCoverUrl = useCallback(
+    async (songId: string, songHint?: Song) => {
+      const blob = await dbStore.getCoverBlob(songId);
+      const srv = !blob && songHint?.nativeUri && songHint?.hasNativeCover ? await ensureNativeServerUrl() : '';
+      setCoverUrls((prev) => {
+        const old = prev[songId];
+        if (old?.startsWith('blob:')) URL.revokeObjectURL(old);
+        if (!blob) {
+          if (srv && songHint?.nativeUri) {
+            return { ...prev, [songId]: `${srv}/cover?uri=${encodeURIComponent(songHint.nativeUri)}` };
+          }
+          const next = { ...prev };
+          delete next[songId];
+          return next;
+        }
+        return { ...prev, [songId]: URL.createObjectURL(blob) };
       });
-      return map;
-    });
-  }, []);
+    },
+    [ensureNativeServerUrl]
+  );
+
+  const loadAllCovers = useCallback(
+    async (songList: Song[]) => {
+      const srv = songList.some((s) => s.nativeUri && s.hasNativeCover) ? await ensureNativeServerUrl() : '';
+      const map: Record<string, string> = {};
+      for (const s of songList) {
+        const blob = await dbStore.getCoverBlob(s.id);
+        if (blob) {
+          map[s.id] = URL.createObjectURL(blob);
+        } else if (srv && s.nativeUri && s.hasNativeCover) {
+          map[s.id] = `${srv}/cover?uri=${encodeURIComponent(s.nativeUri)}`;
+        }
+      }
+      setCoverUrls((prev) => {
+        Object.values(prev).forEach((u) => {
+          if (u.startsWith('blob:')) URL.revokeObjectURL(u);
+        });
+        return map;
+      });
+    },
+    [ensureNativeServerUrl]
+  );
 
   // Load lyrics for current track
   const loadSongLyricsText = useCallback(async (s: Song): Promise<string> => {
     if (s.streaming) return '';
-    return (await dbStore.getLyricsText(s.id)) ?? '';
+    const stored = (await dbStore.getLyricsText(s.id)) ?? '';
+    if (stored.trim()) return stored;
+    if (s.nativeUri && isNativeAndroid()) {
+      try {
+        const { base64 } = await LocalMusic.readTrackBase64({ uri: s.nativeUri });
+        const bytes = base64ToBytes(base64);
+        const parsed = await readAudioTags(new Blob([bytes as BlobPart]), s.path || 'track.mp3');
+        if (parsed.lyrics.trim()) {
+          await dbStore.saveLyricsText(s.id, parsed.lyrics);
+          return parsed.lyrics;
+        }
+      } catch {
+        // ignore read fallback error
+      }
+    }
+    return '';
   }, []);
 
   const refreshLyricsForCurrent = useCallback(
@@ -416,10 +461,16 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if (blob) {
           const url = URL.createObjectURL(blob);
           await engineRef.current?.loadSource(url, false, startPosMs, autoPlay);
+        } else if (target.nativeUri && isNativeAndroid()) {
+          const srv = await ensureNativeServerUrl();
+          if (srv) {
+            const url = `${srv}/stream?uri=${encodeURIComponent(target.nativeUri)}`;
+            await engineRef.current?.loadSource(url, false, startPosMs, autoPlay);
+          }
         }
       }
     },
-    []
+    [ensureNativeServerUrl]
   );
 
   // Initial load & restore state
@@ -721,12 +772,76 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setScreen(0);
   }, []);
 
+  const mergeNativeScannedSongs = useCallback(
+    async (items: NativeScannedSong[], existingSongs: Song[]) => {
+      const existingByKey = new Map<string, Song>();
+      for (const s of existingSongs) {
+        if (s.nativeUri) existingByKey.set(s.nativeUri, s);
+        existingByKey.set(s.path, s);
+      }
+      let added = 0;
+      for (const item of items) {
+        const existing = existingByKey.get(item.uri) ?? existingByKey.get(item.path);
+        const id = existing?.id ?? `N:${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        const guessed = guessFromPath(item.path);
+        const song: Song = {
+          id,
+          title: item.title || existing?.title || guessed.title || item.name.replace(/\.[^.]+$/, ''),
+          artist: item.artist || existing?.artist || guessed.artist,
+          album: item.album || existing?.album || '',
+          durationMs: item.durationMs || existing?.durationMs || 0,
+          path: item.path,
+          nativeUri: item.uri,
+          hasNativeCover: item.hasCover,
+          mtime: item.mtime || Date.now(),
+        };
+        await dbStore.saveSong(song);
+        if (item.lrcText?.trim()) {
+          await dbStore.saveLyricsText(id, item.lrcText);
+        }
+        if (!existing) added++;
+      }
+      const refreshed = await dbStore.getAllSongs();
+      setAllSongs(refreshed);
+      await loadAllCovers(refreshed);
+      return { added, refreshed };
+    },
+    [loadAllCovers]
+  );
+
+  const pickNativeFolder = useCallback(async (): Promise<boolean> => {
+    if (!isNativeAndroid()) return false;
+    try {
+      setLibraryMsg('Đang mở trình chọn thư mục...');
+      const res = await LocalMusic.pickFolder();
+      if (res.serverUrl) nativeServerUrlRef.current = res.serverUrl;
+      setLibraryMsg(`Đang nhập ${res.songs.length} bài từ ${res.folderName}...`);
+      const { added, refreshed } = await mergeNativeScannedSongs(res.songs, allSongs);
+      if (res.songs.length > 0 && queue.length === 0) {
+        playList(refreshed, 0);
+      }
+      setLibraryMsg(
+        res.songs.length > 0
+          ? `Đã quét thư mục "${res.folderName}": ${res.songs.length} bài (${added} mới), tổng ${refreshed.length} bài`
+          : `Thư mục "${res.folderName}" không có file nhạc (.mp3, .flac, .m4a, .wav, .ogg)`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('CANCELLED')) {
+        setLibraryMsg('');
+      } else {
+        setLibraryMsg(`Không thể đọc thư mục: ${msg}`);
+      }
+    }
+    return true;
+  }, [allSongs, mergeNativeScannedSongs, playList, queue.length]);
+
   // Import local files & folders (preserving folder paths and reading ID3/FLAC tags + .lrc sidecar)
   const importFiles = useCallback(
     async (files: FileList | File[]) => {
       const list = Array.from(files);
       if (list.length === 0) return;
-      setLibraryMsg('Đang nhập và đọc tag nhạc...');
+      setLibraryMsg(`Đang kiểm tra ${list.length} tệp...`);
 
       const audioExts = new Set(['mp3', 'flac', 'm4a', 'aac', 'ogg', 'opus', 'wav', 'wma']);
       const lrcFiles = new Map<string, File>();
@@ -743,47 +858,72 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       }
 
+      if (audioFiles.length === 0) {
+        setLibraryMsg('Không tìm thấy file nhạc hợp lệ (.mp3, .flac, .m4a, .wav, .ogg)');
+        return;
+      }
+
+      const existingMap = new Map(allSongs.map((x) => [x.path, x]));
+      const probeDuration = audioFiles.length <= 20;
       let added = 0;
+      let failed = 0;
       const newSongs: Song[] = [];
 
-      for (const f of audioFiles) {
-        const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
-        const fullPath = rel.startsWith('/') ? rel : `/${rel}`;
-        const existing = allSongs.find((x) => x.path === fullPath);
-        const id = existing?.id ?? `U:${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      for (let i = 0; i < audioFiles.length; i++) {
+        const f = audioFiles[i];
+        setLibraryMsg(`Đang nhập ${i + 1}/${audioFiles.length} bài...`);
+        try {
+          const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
+          const fullPath = rel.startsWith('/') ? rel : `/${rel}`;
+          const existing = existingMap.get(fullPath);
+          const id = existing?.id ?? `U:${Date.now()}_${i}_${Math.random().toString(36).slice(2, 7)}`;
 
-        const tags = await readAudioTags(f, f.name);
-        const duration = await probeAudioDuration(f);
-        const baseNoExt = rel.replace(/\.[^.]+$/, '');
-        const sidecarLrc = lrcFiles.get(baseNoExt);
-        let lyrics = tags.lyrics;
-        if (!lyrics && sidecarLrc) {
-          lyrics = await sidecarLrc.text();
+          const tags = await readAudioTags(f, f.name);
+          const duration = probeDuration ? await probeAudioDuration(f) : existing?.durationMs || 0;
+          const baseNoExt = rel.replace(/\.[^.]+$/, '');
+          const sidecarLrc = lrcFiles.get(baseNoExt);
+          let lyrics = tags.lyrics;
+          if (!lyrics && sidecarLrc) {
+            try {
+              lyrics = await sidecarLrc.text();
+            } catch {
+              // ignore lrc read failure
+            }
+          }
+
+          const guessed = guessFromPath(fullPath);
+          const song: Song = {
+            id,
+            title: tags.title || guessed.title || f.name.replace(/\.[^.]+$/, ''),
+            artist: tags.artist || guessed.artist,
+            album: tags.album,
+            durationMs: duration || existing?.durationMs || 0,
+            path: fullPath,
+            hasLocalBlob: true,
+            mtime: f.lastModified || Date.now(),
+          };
+
+          await dbStore.saveSong(song);
+          await dbStore.saveAudioBlob(id, f);
+          if (tags.coverBytes) {
+            await dbStore.saveCoverBlob(id, new Blob([tags.coverBytes as BlobPart], { type: tags.coverMime }));
+            await reloadCoverUrl(id);
+          }
+          if (lyrics) {
+            await dbStore.saveLyricsText(id, lyrics);
+          }
+          newSongs.push(song);
+          existingMap.set(fullPath, song);
+          added++;
+        } catch {
+          failed++;
         }
 
-        const guessed = guessFromPath(fullPath);
-        const song: Song = {
-          id,
-          title: tags.title || guessed.title || f.name.replace(/\.[^.]+$/, ''),
-          artist: tags.artist || guessed.artist,
-          album: tags.album,
-          durationMs: duration || existing?.durationMs || 0,
-          path: fullPath,
-          hasLocalBlob: true,
-          mtime: f.lastModified || Date.now(),
-        };
-
-        await dbStore.saveSong(song);
-        await dbStore.saveAudioBlob(id, f);
-        if (tags.coverBytes) {
-          await dbStore.saveCoverBlob(id, new Blob([tags.coverBytes as BlobPart], { type: tags.coverMime }));
-          await reloadCoverUrl(id);
+        if ((i + 1) % 10 === 0) {
+          const batchSongs = await dbStore.getAllSongs();
+          setAllSongs(batchSongs);
+          await new Promise((r) => setTimeout(r, 0));
         }
-        if (lyrics) {
-          await dbStore.saveLyricsText(id, lyrics);
-        }
-        newSongs.push(song);
-        added++;
       }
 
       const refreshed = await dbStore.getAllSongs();
@@ -793,8 +933,8 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
       setLibraryMsg(
         added > 0
-          ? `Đã thêm ${added} bài, tổng ${refreshed.length} bài`
-          : 'Không tìm thấy file nhạc hợp lệ (.mp3, .flac, .m4a, .wav, .ogg)'
+          ? `Đã thêm ${added} bài${failed > 0 ? ` (${failed} lỗi)` : ''}, tổng ${refreshed.length} bài`
+          : 'Không nhập được file nhạc nào.'
       );
     },
     [allSongs, queue.length, playList, reloadCoverUrl]
@@ -802,11 +942,24 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const refreshLibrary = useCallback(async () => {
     setLibraryMsg('Đang làm mới thư viện...');
+    if (isNativeAndroid()) {
+      try {
+        const res = await LocalMusic.rescanFolders();
+        if (res.serverUrl) nativeServerUrlRef.current = res.serverUrl;
+        if (res.songs.length > 0) {
+          const { refreshed } = await mergeNativeScannedSongs(res.songs, allSongs);
+          setLibraryMsg(`Thư viện đã mới nhất (${refreshed.length} bài)`);
+          return;
+        }
+      } catch {
+        // fallback to IndexedDB refresh
+      }
+    }
     const refreshed = await dbStore.getAllSongs();
     setAllSongs(refreshed);
     await loadAllCovers(refreshed);
     setLibraryMsg(`Thư viện đã mới nhất (${refreshed.length} bài)`);
-  }, [loadAllCovers]);
+  }, [allSongs, loadAllCovers, mergeNativeScannedSongs]);
 
   // Lists CRUD
   const isFav = useCallback((s: Song) => lists.favorites.includes(songKey(s)), [lists.favorites]);
@@ -973,7 +1126,15 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       let updatedBlob: Blob | undefined;
       if (!s.streaming && s.path.toLowerCase().endsWith('.mp3')) {
-        const origBlob = await dbStore.getAudioBlob(s.id);
+        let origBlob: Blob | undefined = await dbStore.getAudioBlob(s.id);
+        if (!origBlob && s.nativeUri && isNativeAndroid()) {
+          try {
+            const { base64 } = await LocalMusic.readTrackBase64({ uri: s.nativeUri });
+            origBlob = new Blob([base64ToBytes(base64) as BlobPart], { type: 'audio/mpeg' });
+          } catch {
+            // ignore native read failure
+          }
+        }
         if (origBlob) {
           updatedBlob = await writeId3ToMp3Blob(origBlob, {
             title: nextTitle,
@@ -982,13 +1143,25 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             lyrics,
             cover: coverBytes,
           });
-          await dbStore.saveAudioBlob(s.id, updatedBlob);
+          if (s.nativeUri && isNativeAndroid()) {
+            try {
+              const outBytes = new Uint8Array(await updatedBlob.arrayBuffer());
+              await LocalMusic.writeTrackBase64({
+                uri: s.nativeUri,
+                base64: bytesToBase64(outBytes),
+              });
+            } catch {
+              await dbStore.saveAudioBlob(s.id, updatedBlob);
+            }
+          } else {
+            await dbStore.saveAudioBlob(s.id, updatedBlob);
+          }
         }
       }
 
       // Refresh scan state if present
       const lyrText = lyrics ?? (await dbStore.getLyricsText(s.id)) ?? '';
-      const hasCov = Boolean(coverBytes || (await dbStore.getCoverBlob(s.id)));
+      const hasCov = Boolean(coverBytes || (await dbStore.getCoverBlob(s.id)) || s.hasNativeCover);
       setScanStates((prev) => {
         const exists = prev.some((st) => st.id === s.id || st.path === s.path);
         const nextEntry: TagState = {
@@ -1015,7 +1188,15 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   );
 
   const downloadTaggedFile = useCallback(async (s: Song) => {
-    const blob = await dbStore.getAudioBlob(s.id);
+    let blob: Blob | undefined = await dbStore.getAudioBlob(s.id);
+    if (!blob && s.nativeUri && isNativeAndroid()) {
+      try {
+        const { base64 } = await LocalMusic.readTrackBase64({ uri: s.nativeUri });
+        blob = new Blob([base64ToBytes(base64) as BlobPart], { type: 'audio/mpeg' });
+      } catch {
+        return;
+      }
+    }
     if (!blob) return;
     const filename = s.path.split('/').pop() || `${s.title}.mp3`;
     const url = URL.createObjectURL(blob);
@@ -1101,7 +1282,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         title: getTitle(s),
         artist: edits[s.id]?.artist ?? s.artist,
         album: edits[s.id]?.album ?? s.album,
-        hasCover: Boolean(cov),
+        hasCover: Boolean(cov || s.hasNativeCover),
         lyricKind: Lrc.kind(lyr),
         ok: true,
         mtime: s.mtime ?? Date.now(),
@@ -1432,6 +1613,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     streams,
     libraryMsg,
     importFiles,
+    pickNativeFolder,
     refreshLibrary,
     getTitle,
     getArtist,

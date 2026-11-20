@@ -195,29 +195,41 @@ function parseFlac(buf: Uint8Array): Partial<ParsedAudioTags> {
 }
 
 export async function readAudioTags(blob: Blob, filename: string): Promise<ParsedAudioTags> {
-  const headSize = Math.min(blob.size, 2 * 1024 * 1024);
-  const headBuf = new Uint8Array(await blob.slice(0, headSize).arrayBuffer());
-  const lower = filename.toLowerCase();
-  let parsed: Partial<ParsedAudioTags> = {};
+  try {
+    const headSize = Math.min(blob.size, 2 * 1024 * 1024);
+    const headBuf = new Uint8Array(await blob.slice(0, headSize).arrayBuffer());
+    const lower = filename.toLowerCase();
+    let parsed: Partial<ParsedAudioTags> = {};
 
-  if (headBuf.length >= 10 && headBuf[0] === 0x49 && headBuf[1] === 0x44 && headBuf[2] === 0x33) {
-    const tagSize = readSynchsafe(headBuf, 6) + 10;
-    const fullTagBuf =
-      tagSize <= headBuf.length ? headBuf : new Uint8Array(await blob.slice(0, Math.min(blob.size, tagSize)).arrayBuffer());
-    parsed = parseId3v2(fullTagBuf);
-  } else if (lower.endsWith('.flac') || (headBuf[0] === 0x66 && headBuf[1] === 0x4c)) {
-    parsed = parseFlac(headBuf);
+    if (headBuf.length >= 10 && headBuf[0] === 0x49 && headBuf[1] === 0x44 && headBuf[2] === 0x33) {
+      const tagSize = Math.min(blob.size, readSynchsafe(headBuf, 6) + 10, 16 * 1024 * 1024);
+      const fullTagBuf =
+        tagSize <= headBuf.length ? headBuf : new Uint8Array(await blob.slice(0, tagSize).arrayBuffer());
+      parsed = parseId3v2(fullTagBuf);
+    } else if (lower.endsWith('.flac') || (headBuf[0] === 0x66 && headBuf[1] === 0x4c)) {
+      parsed = parseFlac(headBuf);
+    }
+
+    return {
+      title: parsed.title ?? '',
+      artist: parsed.artist ?? '',
+      album: parsed.album ?? '',
+      lyrics: parsed.lyrics ?? '',
+      coverBytes: parsed.coverBytes ?? null,
+      coverMime: parsed.coverMime ?? 'image/jpeg',
+      durationMs: 0,
+    };
+  } catch {
+    return {
+      title: '',
+      artist: '',
+      album: '',
+      lyrics: '',
+      coverBytes: null,
+      coverMime: 'image/jpeg',
+      durationMs: 0,
+    };
   }
-
-  return {
-    title: parsed.title ?? '',
-    artist: parsed.artist ?? '',
-    album: parsed.album ?? '',
-    lyrics: parsed.lyrics ?? '',
-    coverBytes: parsed.coverBytes ?? null,
-    coverMime: parsed.coverMime ?? 'image/jpeg',
-    durationMs: 0,
-  };
 }
 
 function encodeUtf16LeWithBom(text: string): Uint8Array {
@@ -348,7 +360,7 @@ export function probeAudioDuration(blob: Blob): Promise<number> {
       URL.revokeObjectURL(url);
       resolve(ms);
     };
-    const timer = setTimeout(() => cleanup(0), 4000);
+    const timer = setTimeout(() => cleanup(0), 900);
     audio.preload = 'metadata';
     audio.onloadedmetadata = () => {
       clearTimeout(timer);
