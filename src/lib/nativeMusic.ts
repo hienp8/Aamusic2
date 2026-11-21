@@ -18,6 +18,15 @@ export interface ScanProgressEvent {
   total: number;
 }
 
+export interface InspectTrackResult {
+  uri: string;
+  title: string;
+  artist: string;
+  album: string;
+  hasCover: boolean;
+  lyrics: string;
+}
+
 export interface LocalMusicPluginInterface {
   getServerUrl(): Promise<{ url: string }>;
   pickFolder(): Promise<{
@@ -33,6 +42,9 @@ export interface LocalMusicPluginInterface {
   }>;
   readTrackBase64(opts: { uri: string }): Promise<{ base64: string }>;
   writeTrackBase64(opts: { uri: string; base64: string }): Promise<void>;
+  inspectTracks(opts: {
+    tracks: Array<{ uri: string; name?: string }>;
+  }): Promise<{ results: InspectTrackResult[] }>;
   addListener(
     eventName: 'scanProgress',
     listenerFunc: (event: ScanProgressEvent) => void

@@ -3,6 +3,7 @@ import {
   AlignLeft,
   Clock,
   Disc3,
+  Globe,
   Heart,
   Library,
   Maximize2,
@@ -20,6 +21,7 @@ import {
   IconSkip,
   NeonButton,
   PlayOrb,
+  SoftBtn,
 } from './UiPrimitives';
 
 const OffsetChip: React.FC<{ delta: number; onClick: () => void }> = ({ delta, onClick }) => {
@@ -207,6 +209,7 @@ export const NowPlayingScreen: React.FC = () => {
     plainLyrics,
     lyricOffsetMs,
     setScreen,
+    setLibrarySub,
     setLockLyricsOpen,
     getTitle,
     getArtist,
@@ -244,10 +247,26 @@ export const NowPlayingScreen: React.FC = () => {
           <Disc3 size={30} />
         </div>
         <p className="text-[#8B93A1] text-base">Chưa phát bài nào</p>
-        <GradBtn onClick={() => setScreen(1)}>
-          <Library size={16} />
-          <span>Mở thư viện</span>
-        </GradBtn>
+        <div className="flex flex-wrap items-center justify-center gap-2.5">
+          <GradBtn
+            onClick={() => {
+              setLibrarySub(0);
+              setScreen(1);
+            }}
+          >
+            <Library size={16} />
+            <span>Mở thư viện</span>
+          </GradBtn>
+          <SoftBtn
+            onClick={() => {
+              setLibrarySub(1);
+              setScreen(1);
+            }}
+          >
+            <Globe size={16} className="text-[#FF7A18]" />
+            <span>Nhạc Online</span>
+          </SoftBtn>
+        </div>
       </div>
     );
   }

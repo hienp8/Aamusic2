@@ -63,6 +63,7 @@ export const SettingsScreen: React.FC = () => {
   const {
     settings,
     updateSettings,
+    aaConnected,
     setScreen,
     setLockLyricsOpen,
     importFiles,
@@ -214,16 +215,26 @@ export const SettingsScreen: React.FC = () => {
           title="Hình Wyn trên Android Auto"
           icon={<MonitorSmartphone size={18} />}
         >
+          <div className="flex items-center justify-between gap-2 text-xs rounded-xl bg-white/[0.04] border border-white/[0.07] px-3 py-2">
+            <span className="inline-flex items-center gap-1.5 text-white/90">
+              <Car size={14} className={aaConnected ? 'text-[#4CD964]' : 'text-[#8B93A1]'} />
+              <span>
+                {aaConnected
+                  ? 'Đã kết nối Android Auto'
+                  : 'Chưa kết nối Android Auto (Wyn sẽ không tự mở khi mở app)'}
+              </span>
+            </span>
+          </div>
           <p className="text-xs text-[#8B93A1] leading-relaxed">
             Chụp màn hình ứng dụng dẫn đường (Wyn, Maps, Vietmap...) rồi cắt thành 2 kiểu: ảnh vuông 1:1 (hiển thị Full) và dải chữ nhật ngang 2:1 (khi có thông báo tự thu nhỏ còn 1 nửa).
           </p>
           <CheckRow
-            text="Bật khi kết nối Android Auto"
+            text="Chỉ tự mở Wyn & chụp khi kết nối Android Auto"
             checked={settings.capEnabled}
             onChange={(v) => updateSettings({ capEnabled: v })}
           />
           <CheckRow
-            text="Chụp cả khi chưa kết nối Android Auto (xem ngay trên HUD / màn hình khoá)"
+            text="Luôn chụp cả khi chưa kết nối xe (dùng để thử nghiệm trên điện thoại)"
             checked={settings.capAlways}
             onChange={(v) => updateSettings({ capAlways: v })}
           />

@@ -695,6 +695,10 @@ public class ScreenCapturePlugin extends Plugin {
         Bitmap bandScaled = Bitmap.createScaledBitmap(bandCrop, 512, 256, true);
         if (bandCrop != bandScaled) bandCrop.recycle();
 
+        byte[] sqBytes = bitmapToJpegBytes(squareScaled, 84);
+        byte[] bandBytes = bitmapToJpegBytes(bandScaled, 84);
+        AutoBridge.get().setWynArtJpeg(sqBytes, bandBytes);
+
         JSObject out = new JSObject();
         out.put("mode", mode);
         out.put("status", statusMsg);
@@ -703,8 +707,8 @@ public class ScreenCapturePlugin extends Plugin {
         out.put("squareWidthPx", squareSide);
         out.put("bandWidthPx", bw);
         out.put("bandHeightPx", bh);
-        out.put("squareDataUrl", bitmapToJpegDataUrl(squareScaled, 84));
-        out.put("bandDataUrl", bitmapToJpegDataUrl(bandScaled, 84));
+        out.put("squareDataUrl", "data:image/jpeg;base64," + Base64.encodeToString(sqBytes, Base64.NO_WRAP));
+        out.put("bandDataUrl", "data:image/jpeg;base64," + Base64.encodeToString(bandBytes, Base64.NO_WRAP));
 
         squareScaled.recycle();
         bandScaled.recycle();
@@ -723,10 +727,14 @@ public class ScreenCapturePlugin extends Plugin {
         return Math.max(min, Math.min(max, v));
     }
 
-    private static String bitmapToJpegDataUrl(Bitmap bmp, int quality) {
+    private static byte[] bitmapToJpegBytes(Bitmap bmp, int quality) {
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
         bmp.compress(Bitmap.CompressFormat.JPEG, quality, bos);
-        String b64 = Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP);
+        return bos.toByteArray();
+    }
+
+    private static String bitmapToJpegDataUrl(Bitmap bmp, int quality) {
+        String b64 = Base64.encodeToString(bitmapToJpegBytes(bmp, quality), Base64.NO_WRAP);
         return "data:image/jpeg;base64," + b64;
     }
 
@@ -734,6 +742,7 @@ public class ScreenCapturePlugin extends Plugin {
         capturing = false;
         activeMode = "stopped";
         vdDisplayId = -1;
+        AutoBridge.get().clearWynArt();
         if (loopTask != null) {
             loopTask.cancel(false);
             loopTask = null;

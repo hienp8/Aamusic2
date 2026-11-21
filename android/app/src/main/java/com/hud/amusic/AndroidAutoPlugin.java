@@ -1,0 +1,152 @@
+package com.hud.amusic;
+
+import android.content.Intent;
+import android.util.Base64;
+
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+@CapacitorPlugin(name = "AndroidAuto")
+public class AndroidAutoPlugin extends Plugin implements AutoBridge.Listener {
+
+    @Override
+    public void load() {
+        super.load();
+        AutoBridge.get().setJsReady(true);
+        AutoBridge.get().addListener(this);
+        try {
+            Intent svc = new Intent(getContext(), MusicService.class);
+            getContext().startService(svc);
+        } catch (Exception ignored) {
+        }
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        AutoBridge.get().setJsReady(false);
+        AutoBridge.get().removeListener(this);
+        super.handleOnDestroy();
+    }
+
+    @PluginMethod
+    public void getState(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("aaConnected", AutoBridge.get().isAaConnected());
+        ret.put("reason", AutoBridge.get().getAaReason());
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void syncPlayback(PluginCall call) {
+        AutoBridge.StateSnapshot snap = new AutoBridge.StateSnapshot();
+        snap.songId = call.getString("songId", "");
+        snap.title = call.getString("title", "");
+        snap.artist = call.getString("artist", "");
+        snap.album = call.getString("album", "");
+        snap.coverUri = call.getString("coverUri", "");
+        snap.artworkUrl = call.getString("artworkUrl", "");
+        Long dur = call.getLong("durationMs");
+        snap.durationMs = dur != null ? dur : 0L;
+        Long pos = call.getLong("positionMs");
+        snap.positionMs = pos != null ? pos : 0L;
+        Boolean playing = call.getBoolean("isPlaying");
+        snap.isPlaying = playing != null && playing;
+        Boolean fav = call.getBoolean("isFav");
+        snap.isFav = fav != null && fav;
+        Boolean shuf = call.getBoolean("shuffle");
+        snap.shuffle = shuf != null && shuf;
+        snap.repeatMode = call.getString("repeatMode", "off");
+        Boolean lockLyr = call.getBoolean("lockLyrics");
+        snap.lockLyrics = lockLyr == null || lockLyr;
+        snap.lyricLine = call.getString("lyricLine", "");
+        snap.notifExtra = call.getString("notifExtra", "shuffle");
+        Boolean capEn = call.getBoolean("capEnabled");
+        snap.capEnabled = capEn != null && capEn;
+        Boolean capAlw = call.getBoolean("capAlways");
+        snap.capAlways = capAlw != null && capAlw;
+
+        AutoBridge.get().updatePlayback(snap);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void syncLibrary(PluginCall call) {
+        JSONArray tracks = call.getArray("tracks");
+        JSONArray favorites = call.getArray("favorites");
+        JSObject playlistsObj = call.getObject("playlists");
+        JSONObject pls = playlistsObj != null ? playlistsObj : new JSONObject();
+        AutoBridge.get().setLibrary(tracks, favorites, pls);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void updateWynArt(PluginCall call) {
+        String sqDataUrl = call.getString("squareDataUrl", "");
+        String bandDataUrl = call.getString("bandDataUrl", "");
+        byte[] sq = decodeDataUrl(sqDataUrl);
+        byte[] bd = decodeDataUrl(bandDataUrl);
+        if (sq == null && bd == null) {
+            AutoBridge.get().clearWynArt();
+        } else {
+            AutoBridge.get().setWynArtJpeg(sq, bd);
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void stopService(PluginCall call) {
+        try {
+            Intent svc = new Intent(getContext(), MusicService.class);
+            svc.setAction(MusicService.ACTION_STOP_SERVICE);
+            getContext().startService(svc);
+        } catch (Exception ignored) {
+        }
+        call.resolve();
+    }
+
+    private static byte[] decodeDataUrl(String s) {
+        if (s == null || s.isEmpty()) return null;
+        int comma = s.indexOf(',');
+        String b64 = comma >= 0 ? s.substring(comma + 1) : s;
+        try {
+            return Base64.decode(b64, Base64.DEFAULT);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    @Override
+    public void onConnectionChanged(boolean connected, String reason) {
+        JSObject ev = new JSObject();
+        ev.put("connected", connected);
+        ev.put("reason", reason);
+        notifyListeners("aaConnectionChanged", ev);
+    }
+
+    @Override
+    public void onActionFromAuto(String action, String mediaId, long seekPosMs) {
+        JSObject ev = new JSObject();
+        ev.put("action", action);
+        ev.put("mediaId", mediaId);
+        ev.put("seekPosMs", seekPosMs);
+        notifyListeners("aaAction", ev);
+    }
+
+    @Override
+    public void onPlaybackSnapshotUpdated() {
+    }
+
+    @Override
+    public void onLibraryUpdated() {
+    }
+
+    @Override
+    public void onWynArtUpdated() {
+    }
+}

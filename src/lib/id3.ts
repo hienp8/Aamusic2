@@ -48,19 +48,72 @@ function decodeText(encoding: number, bytes: Uint8Array): string {
   }
 }
 
+function findNullTerminator(data: Uint8Array, start: number, encoding: number): number {
+  if (encoding === 1 || encoding === 2) {
+    let i = start;
+    while (i + 1 < data.length && !(data[i] === 0 && data[i + 1] === 0)) i += 2;
+    return i < data.length - 1 ? i + 2 : data.length;
+  }
+  let i = start;
+  while (i < data.length && data[i] !== 0) i++;
+  return i < data.length ? i + 1 : data.length;
+}
+
 function parseUslt(data: Uint8Array): string {
   if (data.length < 5) return '';
   const enc = data[0];
-  let i = 4; // skip encoding (1) + language (3)
+  let i = 4; // encoding (1) + language (3)
   if (enc === 1 || enc === 2) {
-    while (i + 1 < data.length && !(data[i] === 0 && data[i + 1] === 0)) i += 2;
-    i += 2;
+    // Handle common tagger bug: single 0x00 descriptor separator right before FF FE / FE FF BOM
+    if (i + 2 < data.length && data[i] === 0 && ((data[i + 1] === 0xff && data[i + 2] === 0xfe) || (data[i + 1] === 0xfe && data[i + 2] === 0xff))) {
+      i += 1;
+    } else if (i + 1 < data.length && data[i] === 0 && data[i + 1] === 0) {
+      i += 2;
+    } else {
+      i = findNullTerminator(data, i, enc);
+    }
   } else {
-    while (i < data.length && data[i] !== 0) i++;
-    i += 1;
+    i = findNullTerminator(data, i, enc);
   }
   if (i >= data.length) return '';
   return decodeText(enc, data.slice(i));
+}
+
+function parseSylt(data: Uint8Array): string {
+  // enc(1) + lang(3) + timestampFormat(1) + contentType(1) + descriptor + entries(text\0 + uint32)
+  if (data.length < 8) return '';
+  const enc = data[0];
+  const tsFormat = data[4]; // 1 = MPEG frames, 2 = milliseconds
+  let i = findNullTerminator(data, 6, enc);
+  const lines: string[] = [];
+  while (i < data.length) {
+    const textEnd = findNullTerminator(data, i, enc);
+    const termLen = enc === 1 || enc === 2 ? 2 : 1;
+    const rawSlice = data.slice(i, Math.max(i, textEnd - termLen));
+    const txt = decodeText(enc, rawSlice).replace(/[\r\n]+/g, ' ').trim();
+    i = textEnd;
+    if (i + 4 > data.length) break;
+    const rawTs = readUint32BE(data, i);
+    i += 4;
+    const ms = tsFormat === 1 ? Math.round(rawTs * 26.122) : rawTs;
+    if (txt) {
+      const m = Math.floor(ms / 60000);
+      const s = Math.floor(ms / 1000) % 60;
+      const cs = Math.floor((ms % 1000) / 10);
+      lines.push(`[${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(cs).padStart(2, '0')}]${txt}`);
+    }
+  }
+  return lines.join('\n');
+}
+
+function parseTxxx(data: Uint8Array): { desc: string; value: string } | null {
+  if (data.length < 2) return null;
+  const enc = data[0];
+  const descEnd = findNullTerminator(data, 1, enc);
+  const termLen = enc === 1 || enc === 2 ? 2 : 1;
+  const desc = decodeText(enc, data.slice(1, Math.max(1, descEnd - termLen))).trim();
+  const value = descEnd < data.length ? decodeText(enc, data.slice(descEnd)).trim() : '';
+  return { desc, value };
 }
 
 function parseApic(data: Uint8Array): { mime: string; bytes: Uint8Array } | null {
@@ -70,15 +123,30 @@ function parseApic(data: Uint8Array): { mime: string; bytes: Uint8Array } | null
   while (i < data.length && data[i] !== 0) i++;
   const mime = new TextDecoder('ascii').decode(data.slice(1, i)) || 'image/jpeg';
   i += 2; // null + picture type
-  if (enc === 1 || enc === 2) {
-    while (i + 1 < data.length && !(data[i] === 0 && data[i + 1] === 0)) i += 2;
-    i += 2;
-  } else {
-    while (i < data.length && data[i] !== 0) i++;
-    i += 1;
-  }
+  i = findNullTerminator(data, i, enc);
   if (i >= data.length) return null;
   return { mime: mime.includes('/') ? mime : 'image/jpeg', bytes: data.slice(i) };
+}
+
+function undoUnsync(bytes: Uint8Array): Uint8Array {
+  const out: number[] = [];
+  for (let i = 0; i < bytes.length; i++) {
+    out.push(bytes[i]);
+    if (bytes[i] === 0xff && i + 1 < bytes.length && bytes[i + 1] === 0x00) {
+      i++;
+    }
+  }
+  return new Uint8Array(out);
+}
+
+function pickBetterLyrics(cur: string | undefined, next: string): string | undefined {
+  const n = next.trim();
+  if (!n) return cur;
+  if (!cur) return n;
+  const hasSync = (t: string) => /\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\]/.test(t);
+  if (!hasSync(cur) && hasSync(n)) return n;
+  if (hasSync(cur) === hasSync(n) && n.length > cur.length) return n;
+  return cur;
 }
 
 function parseId3v2(buf: Uint8Array): Partial<ParsedAudioTags> {
@@ -88,32 +156,54 @@ function parseId3v2(buf: Uint8Array): Partial<ParsedAudioTags> {
   const ver = buf[3];
   const flags = buf[5];
   const tagSize = readSynchsafe(buf, 6);
-  const end = Math.min(buf.length, 10 + tagSize);
-  let pos = 10;
+  let body: Uint8Array = buf.slice(10, Math.min(buf.length, 10 + tagSize));
+  if (ver === 3 && (flags & 0x80) !== 0) {
+    body = undoUnsync(body);
+  }
+  const end = body.length;
+  let pos = 0;
 
   // Extended header
   if (flags & 0x40) {
     if (ver === 4 && pos + 4 <= end) {
-      pos += readSynchsafe(buf, pos);
+      pos += readSynchsafe(body, pos);
     } else if (pos + 4 <= end) {
-      pos += 4 + readUint32BE(buf, pos);
+      pos += 4 + readUint32BE(body, pos);
     }
   }
 
   const out: Partial<ParsedAudioTags> = {};
   while (pos + 10 <= end) {
-    if (buf[pos] === 0) break;
-    const id = String.fromCharCode(buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]);
-    const size = ver === 4 ? readSynchsafe(buf, pos + 4) : readUint32BE(buf, pos + 4);
+    if (body[pos] === 0) break;
+    const id = String.fromCharCode(body[pos], body[pos + 1], body[pos + 2], body[pos + 3]);
+    const validSynchsafe = ((body[pos + 4] | body[pos + 5] | body[pos + 6] | body[pos + 7]) & 0x80) === 0;
+    let size = ver === 4 && validSynchsafe ? readSynchsafe(body, pos + 4) : readUint32BE(body, pos + 4);
+    const frameFlags = (body[pos + 8] << 8) | body[pos + 9];
+    if (ver === 4 && (size <= 0 || pos + 10 + size > end)) {
+      const beSize = readUint32BE(body, pos + 4);
+      if (beSize > 0 && pos + 10 + beSize <= end) size = beSize;
+    }
     if (size <= 0 || pos + 10 + size > end) break;
-    const data = buf.slice(pos + 10, pos + 10 + size);
+    let data: Uint8Array = body.slice(pos + 10, pos + 10 + size);
+    if (ver === 4 && (frameFlags & 0x02) !== 0) {
+      data = undoUnsync(data);
+    }
     pos += 10 + size;
 
-    if (id === 'TIT2') out.title = decodeText(data[0], data.slice(1)).trim();
-    else if (id === 'TPE1') out.artist = decodeText(data[0], data.slice(1)).trim();
-    else if (id === 'TALB') out.album = decodeText(data[0], data.slice(1)).trim();
-    else if (id === 'USLT') out.lyrics = parseUslt(data).trim();
-    else if (id === 'APIC' && !out.coverBytes) {
+    if (id === 'TIT2' && data.length > 1) out.title = decodeText(data[0], data.slice(1)).trim();
+    else if (id === 'TPE1' && data.length > 1) out.artist = decodeText(data[0], data.slice(1)).trim();
+    else if (id === 'TALB' && data.length > 1) out.album = decodeText(data[0], data.slice(1)).trim();
+    else if (id === 'USLT') out.lyrics = pickBetterLyrics(out.lyrics, parseUslt(data));
+    else if (id === 'SYLT') out.lyrics = pickBetterLyrics(out.lyrics, parseSylt(data));
+    else if (id === 'TXXX') {
+      const kv = parseTxxx(data);
+      if (kv && kv.value) {
+        const key = kv.desc.toUpperCase();
+        if (key === 'LYRICS' || key === 'UNSYNCEDLYRICS' || key === 'SYNCEDLYRICS' || key === 'SYNCED_LYRICS') {
+          out.lyrics = pickBetterLyrics(out.lyrics, kv.value);
+        }
+      }
+    } else if (id === 'APIC' && !out.coverBytes) {
       const pic = parseApic(data);
       if (pic && pic.bytes.length > 0) {
         out.coverBytes = pic.bytes;
@@ -141,7 +231,6 @@ function parseFlac(buf: Uint8Array): Partial<ParsedAudioTags> {
     pos += len;
 
     if (type === 4) {
-      // Vorbis comment
       let p = 0;
       const dv = new DataView(block.buffer, block.byteOffset, block.byteLength);
       if (p + 4 <= block.length) {
@@ -165,11 +254,12 @@ function parseFlac(buf: Uint8Array): Partial<ParsedAudioTags> {
           if (k === 'TITLE') out.title = v;
           else if (k === 'ARTIST') out.artist = v;
           else if (k === 'ALBUM') out.album = v;
-          else if (k === 'LYRICS' || k === 'UNSYNCEDLYRICS') out.lyrics = v;
+          else if (k === 'LYRICS' || k === 'UNSYNCEDLYRICS' || k === 'SYNCEDLYRICS' || k === 'SYNCED_LYRICS') {
+            out.lyrics = pickBetterLyrics(out.lyrics, v);
+          }
         }
       }
     } else if (type === 6 && !out.coverBytes) {
-      // PICTURE block
       const dv = new DataView(block.buffer, block.byteOffset, block.byteLength);
       if (block.length > 32) {
         let p = 4;
@@ -194,6 +284,49 @@ function parseFlac(buf: Uint8Array): Partial<ParsedAudioTags> {
   return out;
 }
 
+function atomType(b: Uint8Array, off: number): string {
+  return String.fromCharCode(b[off], b[off + 1], b[off + 2], b[off + 3]);
+}
+
+function parseMp4Ilst(buf: Uint8Array, start: number, end: number, out: Partial<ParsedAudioTags>): void {
+  let pos = start;
+  while (pos + 8 <= end) {
+    const size = readUint32BE(buf, pos);
+    const type = atomType(buf, pos + 4);
+    if (size < 8 || pos + size > end) break;
+    const innerEnd = pos + size;
+    if (type === 'moov' || type === 'udta' || type === 'ilst') {
+      parseMp4Ilst(buf, pos + 8, innerEnd, out);
+    } else if (type === 'meta' && pos + 12 <= innerEnd) {
+      parseMp4Ilst(buf, pos + 12, innerEnd, out);
+    } else if (type === '\xa9nam' || type === '\xa9ART' || type === '\xa9alb' || type === '\xa9lyr' || type === 'covr') {
+      let dPos = pos + 8;
+      while (dPos + 16 <= innerEnd) {
+        const dSize = readUint32BE(buf, dPos);
+        const dType = atomType(buf, dPos + 4);
+        if (dSize < 16 || dPos + dSize > innerEnd) break;
+        if (dType === 'data') {
+          const payload = buf.slice(dPos + 16, dPos + dSize);
+          if (type === 'covr') {
+            if (!out.coverBytes && payload.length > 0) {
+              out.coverBytes = payload;
+              out.coverMime = payload[0] === 0x89 ? 'image/png' : 'image/jpeg';
+            }
+          } else {
+            const val = new TextDecoder('utf-8', { fatal: false }).decode(payload).trim();
+            if (type === '\xa9nam' && val) out.title = val;
+            else if (type === '\xa9ART' && val) out.artist = val;
+            else if (type === '\xa9alb' && val) out.album = val;
+            else if (type === '\xa9lyr' && val) out.lyrics = pickBetterLyrics(out.lyrics, val);
+          }
+        }
+        dPos += dSize;
+      }
+    }
+    pos = innerEnd;
+  }
+}
+
 export async function readAudioTags(blob: Blob, filename: string): Promise<ParsedAudioTags> {
   try {
     const headSize = Math.min(blob.size, 2 * 1024 * 1024);
@@ -208,6 +341,14 @@ export async function readAudioTags(blob: Blob, filename: string): Promise<Parse
       parsed = parseId3v2(fullTagBuf);
     } else if (lower.endsWith('.flac') || (headBuf[0] === 0x66 && headBuf[1] === 0x4c)) {
       parsed = parseFlac(headBuf);
+    } else if (
+      lower.endsWith('.m4a') ||
+      lower.endsWith('.mp4') ||
+      (headBuf.length >= 8 && atomType(headBuf, 4) === 'ftyp')
+    ) {
+      const fullBuf =
+        blob.size <= 16 * 1024 * 1024 ? new Uint8Array(await blob.arrayBuffer()) : headBuf;
+      parseMp4Ilst(fullBuf, 0, fullBuf.length, parsed);
     }
 
     return {

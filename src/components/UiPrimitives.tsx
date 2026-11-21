@@ -311,7 +311,7 @@ export const Art: React.FC<{
   radius?: string;
 }> = ({ song, className = 'w-12 h-12', radius = 'rounded-xl' }) => {
   const { coverUrls, getTitle } = useMusic();
-  const src = song ? coverUrls[song.id] : undefined;
+  const src = song ? (coverUrls[song.id] || song.artworkUrl) : undefined;
   const [imgErr, setImgErr] = useState(false);
 
   useEffect(() => {

@@ -118,6 +118,26 @@ export const dbStore = {
       req.onerror = () => reject(req.error);
     });
   },
+  getAllLyricsMap: async (): Promise<Record<string, string>> => {
+    const db = await openDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('lyrics', 'readonly');
+      const req = tx.objectStore('lyrics').openCursor();
+      const map: Record<string, string> = {};
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (cursor) {
+          if (typeof cursor.key === 'string' && typeof cursor.value === 'string') {
+            map[cursor.key] = cursor.value;
+          }
+          cursor.continue();
+        } else {
+          resolve(map);
+        }
+      };
+      req.onerror = () => reject(req.error);
+    });
+  },
   deleteSongRecord: async (id: string) => {
     await Promise.all([
       idbDelete('songs', id),

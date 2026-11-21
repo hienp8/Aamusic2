@@ -7,6 +7,7 @@ import {
   FileAudio,
   Folder,
   FolderPlus,
+  Globe,
   Heart,
   ListMusic,
   ListPlus,
@@ -23,6 +24,7 @@ import {
   User,
   X,
 } from 'lucide-react';
+import { OnlineMusicPanel } from './OnlineMusicPanel';
 import { useMusic } from '../context/MusicContext';
 import { alphaIndex, fmtTime, sortKey } from '../lib/lrc';
 import type { LibrarySubTab, Song } from '../types';
@@ -42,6 +44,7 @@ import {
 
 const SUB_TABS: Array<{ label: string; icon: React.ReactNode }> = [
   { label: 'Bài hát', icon: <Music size={14} /> },
+  { label: 'Online', icon: <Globe size={14} /> },
   { label: 'Thư mục', icon: <Folder size={14} /> },
   { label: 'Yêu thích', icon: <Heart size={14} /> },
   { label: 'Playlist', icon: <ListMusic size={14} /> },
@@ -535,6 +538,8 @@ export const LibraryScreen: React.FC = () => {
     streams,
     lists,
     libraryMsg,
+    librarySub: sub,
+    setLibrarySub: setSub,
     editsVersion,
     setScreen,
     refreshLibrary,
@@ -547,7 +552,6 @@ export const LibraryScreen: React.FC = () => {
     setCreatingPlaylist,
   } = useMusic();
 
-  const [sub, setSub] = useState<LibrarySubTab>(0);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<{ kind: 'playlist' | 'folder' | 'album' | 'artist'; value: string } | null>(
     null
@@ -602,28 +606,30 @@ export const LibraryScreen: React.FC = () => {
         <p className="text-xs text-[#FF7A18] px-4 pb-1">{libraryMsg}</p>
       )}
 
-      {/* Search Input */}
-      <div className="px-4 py-2 shrink-0">
-        <div className="relative flex items-center">
-          <Search size={16} className="absolute left-4 text-[#8B93A1] pointer-events-none" />
-          <input
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Tìm bài hát, nghệ sĩ, album..."
-            className="w-full pl-11 pr-10 py-2.5 rounded-2xl bg-white/[0.05] border border-white/[0.08] focus:border-[#FF7A18] focus:outline-none text-sm text-white placeholder-[#8B93A1]"
-          />
-          {query && (
-            <button
-              type="button"
-              onClick={() => setQuery('')}
-              className="absolute right-3 text-[#8B93A1] hover:text-white cursor-pointer"
-            >
-              <X size={15} />
-            </button>
-          )}
+      {/* Local Search Input (hidden when Online tab handles its own search) */}
+      {(sub !== 1 || filter !== null) && (
+        <div className="px-4 py-2 shrink-0">
+          <div className="relative flex items-center">
+            <Search size={16} className="absolute left-4 text-[#8B93A1] pointer-events-none" />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Tìm bài hát, nghệ sĩ, album..."
+              className="w-full pl-11 pr-10 py-2.5 rounded-2xl bg-white/[0.05] border border-white/[0.08] focus:border-[#FF7A18] focus:outline-none text-sm text-white placeholder-[#8B93A1]"
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                className="absolute right-3 text-[#8B93A1] hover:text-white cursor-pointer"
+              >
+                <X size={15} />
+              </button>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Segmented Category Tabs */}
       <div className="px-4 pb-2 flex items-center gap-2 overflow-x-auto no-scrollbar shrink-0">
@@ -694,8 +700,10 @@ export const LibraryScreen: React.FC = () => {
         ) : sub === 0 ? (
           <SongList list={sorted.filter(match)} header={true} alpha={true} />
         ) : sub === 1 ? (
-          <FolderTab onOpenFolder={(dir) => setFilter({ kind: 'folder', value: dir })} />
+          <OnlineMusicPanel />
         ) : sub === 2 ? (
+          <FolderTab onOpenFolder={(dir) => setFilter({ kind: 'folder', value: dir })} />
+        ) : sub === 3 ? (
           (() => {
             const fav = favSongs().filter(match);
             return fav.length === 0 ? (
@@ -707,7 +715,7 @@ export const LibraryScreen: React.FC = () => {
               <SongList list={fav} header={true} />
             );
           })()
-        ) : sub === 3 ? (
+        ) : sub === 4 ? (
           <div className="flex-1 overflow-y-auto pb-40">
             <div className="p-4">
               <GradBtn onClick={() => setCreatingPlaylist(true)}>
@@ -741,9 +749,9 @@ export const LibraryScreen: React.FC = () => {
               ))
             )}
           </div>
-        ) : sub === 4 ? (
-          <GroupList groups={albumGroups} onOpen={(name) => setFilter({ kind: 'album', value: name })} />
         ) : sub === 5 ? (
+          <GroupList groups={albumGroups} onOpen={(name) => setFilter({ kind: 'album', value: name })} />
+        ) : sub === 6 ? (
           <GroupList groups={artistGroups} onOpen={(name) => setFilter({ kind: 'artist', value: name })} />
         ) : streams.length === 0 ? (
           <EmptyHint

@@ -1,6 +1,6 @@
 import type { LrcLine, Proposal, TagState } from '../types';
 
-const LRC_TAG_RE = /\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
+const LRC_TAG_RE = /\[(\d{1,3}):(\d{1,2})(?:[.:,](\d{1,3}))?\]/g;
 
 export function fmtTime(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));

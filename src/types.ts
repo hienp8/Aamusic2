@@ -3,8 +3,22 @@ export type RepeatMode = 'off' | 'all' | 'one';
 export type ScreenId = 0 | 1 | 2 | 3 | 4;
 // 0 = Đang phát, 1 = Thư viện, 2 = Âm thanh, 3 = Cài đặt, 4 = Hàng đợi
 
-export type LibrarySubTab = 0 | 1 | 2 | 3 | 4 | 5 | 6;
-// 0 = Bài hát, 1 = Thư mục, 2 = Yêu thích, 3 = Playlist, 4 = Album, 5 = Nghệ sĩ, 6 = Radio
+export type OnlineSource = 'ytmusic' | 'zingmp3' | 'nhaccuatui';
+
+export type LibrarySubTab = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
+// 0 = Bài hát, 1 = Online, 2 = Thư mục, 3 = Yêu thích, 4 = Playlist, 5 = Album, 6 = Nghệ sĩ, 7 = Radio
+
+export interface OnlineTrack {
+  id: string;
+  source: OnlineSource;
+  externalId: string;
+  title: string;
+  artist: string;
+  album: string;
+  durationMs: number;
+  artworkUrl: string;
+  streamUrl?: string;
+}
 
 export interface Song {
   id: string;
@@ -13,6 +27,9 @@ export interface Song {
   album: string;
   durationMs: number;
   streaming?: boolean;
+  source?: OnlineSource | 'local' | 'radio';
+  externalId?: string;
+  artworkUrl?: string;
   path: string;
   streamUrl?: string;
   nativeUri?: string;
