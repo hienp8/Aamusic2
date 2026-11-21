@@ -82,9 +82,17 @@ public class ScreenCapturePlugin extends Plugin {
     private volatile double capRw = 70;
     private volatile boolean includeRaw = true;
     private volatile int intervalMs = 950;
+    private volatile boolean autoLaunch = false;
+    private volatile boolean launchedTargetThisSession = false;
 
     private final Object frameLock = new Object();
     private Bitmap latestRawBitmap;
+
+    @Override
+    public void load() {
+        super.load();
+        AutoBridge.get().init(getContext());
+    }
 
     @Override
     protected void handleOnDestroy() {
@@ -117,6 +125,8 @@ public class ScreenCapturePlugin extends Plugin {
         if (iv != null) intervalMs = Math.max(450, Math.min(5000, iv));
         String pkg = call.getString("pkg");
         if (pkg != null) activePkg = pkg.trim();
+        Boolean al = call.getBoolean("autoLaunch");
+        if (al != null) autoLaunch = al;
     }
 
     @PluginMethod
@@ -168,10 +178,10 @@ public class ScreenCapturePlugin extends Plugin {
 
     private static int priorityRank(String label, String pkg) {
         String s = (label + " " + pkg).toLowerCase(Locale.ROOT);
-        if (s.contains("wyn")) return 0;
-        if (s.contains("vietmap")) return 1;
+        if (s.contains("speed") || s.contains("tốc độ") || s.contains("hud")) return 0;
+        if (s.contains("vietmap") || s.contains("gofa")) return 1;
         if (s.contains("maps")) return 2;
-        if (s.contains("navitel") || s.contains("waze")) return 3;
+        if (s.contains("navitel") || s.contains("waze") || s.contains("gps")) return 3;
         return 4;
     }
 
@@ -226,6 +236,7 @@ public class ScreenCapturePlugin extends Plugin {
             stopInternal(false);
             capturing = true;
             vdGotValidFrame = false;
+            launchedTargetThisSession = false;
             vdStartMs = System.currentTimeMillis();
 
             boolean vdCreated = setupVirtualDisplayForRoot(activePkg);
@@ -233,6 +244,10 @@ public class ScreenCapturePlugin extends Plugin {
                 activeMode = "root-vd";
             } else {
                 activeMode = "root-screencap";
+                if (autoLaunch && !activePkg.isEmpty()) {
+                    launchAppOnMainDisplay(activePkg);
+                    launchedTargetThisSession = true;
+                }
             }
 
             startLoop();
@@ -323,7 +338,13 @@ public class ScreenCapturePlugin extends Plugin {
                 capturing = true;
                 activeMode = "projection";
                 vdGotValidFrame = true;
+                launchedTargetThisSession = false;
                 startLoop();
+
+                if (autoLaunch && !activePkg.isEmpty()) {
+                    launchAppOnMainDisplay(activePkg);
+                    launchedTargetThisSession = true;
+                }
 
                 JSObject ret = new JSObject();
                 ret.put("started", true);
@@ -408,20 +429,31 @@ public class ScreenCapturePlugin extends Plugin {
             ensureReaderThread();
             imageReader = ImageReader.newInstance(vdWidth, vdHeight, PixelFormat.RGBA_8888, 2);
 
-            // IMPORTANT: Do NOT set VIRTUAL_DISPLAY_FLAG_SECURE or OWN_CONTENT_ONLY here.
-            // SECURE makes ImageReader return solid black frames, and OWN_CONTENT_ONLY prevents
-            // launching third-party navigation apps (Wyn/Maps) onto the virtual display.
-            int flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION;
-            virtualDisplay = dm.createVirtualDisplay(
-                    "AmusicWynVD",
-                    vdWidth,
-                    vdHeight,
-                    320,
-                    imageReader.getSurface(),
-                    flags,
-                    null,
-                    readerHandler
-            );
+            // Try PUBLIC | PRESENTATION first so third-party apps can render on virtual display when supported;
+            // fall back to PRESENTATION if ROM denies PUBLIC without system permission.
+            try {
+                virtualDisplay = dm.createVirtualDisplay(
+                        "AmusicHUD",
+                        vdWidth,
+                        vdHeight,
+                        320,
+                        imageReader.getSurface(),
+                        DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC | DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION,
+                        null,
+                        readerHandler
+                );
+            } catch (SecurityException se) {
+                virtualDisplay = dm.createVirtualDisplay(
+                        "AmusicHUD",
+                        vdWidth,
+                        vdHeight,
+                        320,
+                        imageReader.getSurface(),
+                        DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION,
+                        null,
+                        readerHandler
+                );
+            }
 
             if (virtualDisplay == null) return false;
             Display display = virtualDisplay.getDisplay();
@@ -433,9 +465,9 @@ public class ScreenCapturePlugin extends Plugin {
                 String launchComp = resolveMainComponent(pkg);
                 String cmd;
                 if (launchComp != null && !launchComp.isEmpty()) {
-                    cmd = "am start --user 0 --display " + displayId + " --windowingMode 1 -f 0x10000000 -n " + launchComp;
+                    cmd = "am start --user 0 --display " + displayId + " -f 0x10000000 -n " + launchComp;
                 } else {
-                    cmd = "monkey -p " + pkg + " -c android.intent.category.LAUNCHER 1";
+                    cmd = "am start --user 0 --display " + displayId + " -a android.intent.action.MAIN -c android.intent.category.LAUNCHER " + pkg;
                 }
                 RootRes r = runRootCmd(cmd, 5000);
                 if (!r.ok && launchComp != null) {
@@ -445,6 +477,41 @@ public class ScreenCapturePlugin extends Plugin {
             return true;
         } catch (Exception ignored) {
             return false;
+        }
+    }
+
+    private void launchAppOnMainDisplay(String pkg) {
+        if (pkg == null || pkg.isEmpty()) return;
+        try {
+            Intent launch = getContext().getPackageManager().getLaunchIntentForPackage(pkg);
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+                getContext().startActivity(launch);
+                return;
+            }
+        } catch (Exception ignored) {
+        }
+        String comp = resolveMainComponent(pkg);
+        if (comp != null && !comp.isEmpty()) {
+            runRootCmd("am start --user 0 --display 0 -f 0x10000000 -n " + comp, 4000);
+        }
+    }
+
+    private void releaseVirtualDisplayOnly() {
+        vdDisplayId = -1;
+        if (virtualDisplay != null) {
+            try {
+                virtualDisplay.release();
+            } catch (Exception ignored) {
+            }
+            virtualDisplay = null;
+        }
+        if (imageReader != null) {
+            try {
+                imageReader.close();
+            } catch (Exception ignored) {
+            }
+            imageReader = null;
         }
     }
 
@@ -484,14 +551,17 @@ public class ScreenCapturePlugin extends Plugin {
                             bmp = null;
                         }
                         if (!vdGotValidFrame && System.currentTimeMillis() - vdStartMs > 3000) {
+                            releaseVirtualDisplayOnly();
                             activeMode = "root-screencap";
+                            if (autoLaunch && !launchedTargetThisSession && activePkg != null && !activePkg.isEmpty()) {
+                                launchAppOnMainDisplay(activePkg);
+                                launchedTargetThisSession = true;
+                            }
                         }
                     }
                 }
 
                 if ("root-screencap".equals(activeMode)) {
-                    // Only capture main display via root when the target app is actually visible on screen,
-                    // so we never overwrite the Wyn HUD box with Amusic's own dark screen.
                     if (activePkg.isEmpty() || isAppVisibleOnMainDisplay(activePkg)) {
                         bmp = grabViaRootScreencap(-1);
                         if (bmp != null && !isMostlyBlack(bmp)) {
@@ -505,7 +575,7 @@ public class ScreenCapturePlugin extends Plugin {
                     } else {
                         JSObject info = new JSObject();
                         info.put("mode", "waiting-app");
-                        info.put("status", "Màn hình ảo bị ROM chặn hiển thị ẩn. Mở " + activePkg + " (hoặc chia đôi màn hình) để tự chụp.");
+                        info.put("status", "Màn hình ảo bị ROM chặn hiển thị ẩn. Mở " + activePkg + " trên điện thoại để tự chụp.");
                         notifyListeners("captureFrame", info);
                         return;
                     }
@@ -534,10 +604,12 @@ public class ScreenCapturePlugin extends Plugin {
 
     private boolean isAppVisibleOnMainDisplay(String pkg) {
         if (pkg == null || pkg.isEmpty()) return false;
+        RootRes focus = runRootCmd("dumpsys activity activities | grep -E 'ResumedActivity|topResumedActivity|mResumedActivity' | head -n 6", 1500);
+        if (focus.ok && focus.out.contains(pkg)) return true;
+        RootRes win = runRootCmd("dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' | head -n 6", 1500);
+        if (win.ok && win.out.contains(pkg)) return true;
         RootRes res = runRootCmd("dumpsys window visible-apps | grep -F " + pkg, 1500);
-        if (res.ok && res.out.contains(pkg)) return true;
-        RootRes focus = runRootCmd("dumpsys activity activities | grep -E 'ResumedActivity|topResumedActivity' | head -n 4", 1500);
-        return focus.ok && focus.out.contains(pkg);
+        return res.ok && res.out.contains(pkg);
     }
 
     private Bitmap grabFromImageReader() {

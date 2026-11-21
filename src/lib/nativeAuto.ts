@@ -47,6 +47,7 @@ export interface AndroidAutoPluginInterface {
       uri: string;
       artworkUrl?: string;
       source?: string;
+      externalId?: string;
     }>;
     favorites: string[];
     playlists: Record<string, string[]>;

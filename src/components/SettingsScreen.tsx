@@ -104,7 +104,7 @@ export const SettingsScreen: React.FC = () => {
     setLoadingApps(false);
   };
 
-  const setWynPreset = () => {
+  const setSpeedAppPreset = () => {
     updateSettings({
       capBand: true,
       capX: 26,
@@ -212,7 +212,7 @@ export const SettingsScreen: React.FC = () => {
         </CSection>
 
         <CSection
-          title="Hình Wyn trên Android Auto"
+          title="Hình app tốc độ trên Android Auto"
           icon={<MonitorSmartphone size={18} />}
         >
           <div className="flex items-center justify-between gap-2 text-xs rounded-xl bg-white/[0.04] border border-white/[0.07] px-3 py-2">
@@ -221,15 +221,15 @@ export const SettingsScreen: React.FC = () => {
               <span>
                 {aaConnected
                   ? 'Đã kết nối Android Auto'
-                  : 'Chưa kết nối Android Auto (Wyn sẽ không tự mở khi mở app)'}
+                  : 'Chưa kết nối Android Auto (App tốc độ sẽ không tự mở khi mở app)'}
               </span>
             </span>
           </div>
           <p className="text-xs text-[#8B93A1] leading-relaxed">
-            Chụp màn hình ứng dụng dẫn đường (Wyn, Maps, Vietmap...) rồi cắt thành 2 kiểu: ảnh vuông 1:1 (hiển thị Full) và dải chữ nhật ngang 2:1 (khi có thông báo tự thu nhỏ còn 1 nửa).
+            Chụp màn hình app tốc độ / dẫn đường (Maps, Vietmap, app tốc độ...) rồi cắt thành 2 kiểu: ảnh vuông 1:1 (hiển thị Full) và dải chữ nhật ngang 2:1 (khi có thông báo tự thu nhỏ còn 1 nửa).
           </p>
           <CheckRow
-            text="Chỉ tự mở Wyn & chụp khi kết nối Android Auto"
+            text="Chỉ tự mở app tốc độ & chụp khi kết nối Android Auto"
             checked={settings.capEnabled}
             onChange={(v) => updateSettings({ capEnabled: v })}
           />
@@ -251,7 +251,7 @@ export const SettingsScreen: React.FC = () => {
                 App:{' '}
                 {settings.capPkg
                   ? `${settings.capLabel || settings.capPkg} (${settings.capPkg})`
-                  : '(chưa chọn)'}
+                  : '(chưa chọn app tốc độ)'}
               </span>
             </div>
             {capRunning && (
@@ -270,7 +270,7 @@ export const SettingsScreen: React.FC = () => {
               <ShieldCheck size={15} />
               <span>Kiểm tra root</span>
             </SoftBtn>
-            <SoftBtn onClick={setWynPreset}>Mẫu Wyn</SoftBtn>
+            <SoftBtn onClick={setSpeedAppPreset}>Mẫu khung chuẩn</SoftBtn>
           </div>
 
           <CheckRow
@@ -643,7 +643,7 @@ export const SettingsScreen: React.FC = () => {
                         type="button"
                         onClick={() => {
                           updateSettings({ capPkg: app.pkg, capLabel: app.label });
-                          if ((app.label + app.pkg).toLowerCase().includes('wyn')) setWynPreset();
+                          if (!settings.capPkg) setSpeedAppPreset();
                           setPickingApp(false);
                         }}
                         className={`w-full text-left p-3 rounded-2xl border cursor-pointer transition-colors ${
@@ -665,7 +665,7 @@ export const SettingsScreen: React.FC = () => {
                 type="text"
                 value={customPkg}
                 onChange={(e) => setCustomPkg(e.target.value)}
-                placeholder="Hoặc nhập tên package (VD: com.wyn.navigation)"
+                placeholder="Hoặc nhập tên package (VD: com.vietmap.s2)"
                 className="flex-1 min-w-0 rounded-xl bg-white/[0.04] border border-white/[0.1] px-3 py-2 text-xs text-white focus:border-[#FF7A18] focus:outline-none"
               />
               <GradBtn

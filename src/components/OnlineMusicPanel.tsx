@@ -172,7 +172,7 @@ export const OnlineMusicPanel: React.FC = () => {
     try {
       const name = await downloadOnlineTrack(track);
       if (name) {
-        setStatusMsg(`Đã tải xong "${track.title}" (${name}) và lưu vào thư viện`);
+        setStatusMsg(`Đã tải xong "${track.title}" (${name}) vào thư mục Music`);
       }
     } catch (err) {
       setErrorMsg(

@@ -229,7 +229,7 @@ export const LockLyricsModal: React.FC = () => {
             onClick={() => setShowImage(false)}
           />
           <Pill
-            text="Hình Wyn"
+            text="App tốc độ"
             icon={<Monitor size={14} />}
             selected={showImage}
             onClick={() => setShowImage(true)}
@@ -270,7 +270,7 @@ export const LockLyricsModal: React.FC = () => {
                 <div className="flex-1 min-h-0 w-full flex items-center justify-center">
                   <img
                     src={bandPreviewMode && capBandUrl ? capBandUrl : capArtUrl}
-                    alt="Wyn HUD"
+                    alt="App tốc độ HUD"
                     className={`max-h-full max-w-full object-contain rounded-2xl border border-white/15 shadow-2xl ${
                       bandPreviewMode ? 'aspect-[2/1]' : 'aspect-square'
                     }`}

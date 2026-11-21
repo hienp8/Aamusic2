@@ -38,6 +38,7 @@ export class WebAudioEngine {
   public onTimeUpdate?: (posMs: number, durMs: number) => void;
   public onEnded?: () => void;
   public onPlayState?: (playing: boolean) => void;
+  public onError?: () => void;
 
   constructor() {
     this.localAudio = new Audio();
@@ -70,16 +71,20 @@ export class WebAudioEngine {
         if (this.usingStream !== isStream) return;
         this.onPlayState?.(false);
       });
+      el.addEventListener('error', () => {
+        if (this.usingStream !== isStream) return;
+        this.onError?.();
+      });
     };
 
     wireEvents(this.localAudio, false);
     wireEvents(this.streamAudio, true);
   }
 
-  private ensureAudioGraph() {
+  private async ensureAudioGraph() {
     if (this.ctx) {
       if (this.ctx.state === 'suspended') {
-        void this.ctx.resume();
+        await this.ctx.resume().catch(() => {});
       }
       return;
     }
@@ -224,7 +229,7 @@ export class WebAudioEngine {
       target.addEventListener('loadedmetadata', onLoaded);
     }
     if (autoPlay) {
-      if (!isStream) this.ensureAudioGraph();
+      if (!isStream) await this.ensureAudioGraph();
       try {
         await target.play();
       } catch {
@@ -235,7 +240,7 @@ export class WebAudioEngine {
 
   public async play() {
     const target = this.usingStream ? this.streamAudio : this.localAudio;
-    if (!this.usingStream) this.ensureAudioGraph();
+    if (!this.usingStream) await this.ensureAudioGraph();
     if (target.src) {
       try {
         await target.play();

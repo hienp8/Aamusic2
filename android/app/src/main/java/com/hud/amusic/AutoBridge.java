@@ -1,5 +1,7 @@
 package com.hud.amusic;
 
+import android.content.Context;
+import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 
@@ -13,6 +15,9 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 public final class AutoBridge {
+    private static final String PREFS_NAME = "amusic_auto_bridge";
+    private static final String KEY_LIB_JSON = "lib_json";
+    private static final String KEY_STATE_JSON = "state_json";
 
     public static class TrackEntry {
         public String id = "";
@@ -23,6 +28,7 @@ public final class AutoBridge {
         public String uri = "";
         public String artworkUrl = "";
         public String source = "local";
+        public String externalId = "";
     }
 
     public static class StateSnapshot {
@@ -43,6 +49,7 @@ public final class AutoBridge {
         public String notifExtra = "shuffle";
         public boolean capEnabled = false;
         public boolean capAlways = false;
+        public boolean fromFallback = false;
     }
 
     public interface Listener {
@@ -60,7 +67,11 @@ public final class AutoBridge {
     }
 
     private final CopyOnWriteArrayList<Listener> listeners = new CopyOnWriteArrayList<>();
+    private volatile Context appContext = null;
+    private volatile boolean initializedFromDisk = false;
     private volatile boolean jsReady = false;
+    private volatile boolean appInForeground = false;
+    private volatile long jsSyncSeq = 0L;
     private volatile boolean aaConnected = false;
     private volatile boolean carConnActive = false;
     private volatile boolean carBrowserActive = false;
@@ -81,6 +92,15 @@ public final class AutoBridge {
     private AutoBridge() {
     }
 
+    public synchronized void init(Context ctx) {
+        if (ctx != null && appContext == null) {
+            appContext = ctx.getApplicationContext();
+        }
+        if (initializedFromDisk || appContext == null) return;
+        initializedFromDisk = true;
+        restoreFromPrefs(appContext);
+    }
+
     public void addListener(Listener l) {
         if (l != null) listeners.addIfAbsent(l);
     }
@@ -95,6 +115,18 @@ public final class AutoBridge {
 
     public void setJsReady(boolean ready) {
         this.jsReady = ready;
+    }
+
+    public boolean isAppInForeground() {
+        return appInForeground;
+    }
+
+    public void setAppInForeground(boolean fg) {
+        this.appInForeground = fg;
+    }
+
+    public long getJsSyncSeq() {
+        return jsSyncSeq;
     }
 
     public boolean isAaConnected() {
@@ -136,8 +168,14 @@ public final class AutoBridge {
     }
 
     public void updatePlayback(StateSnapshot next) {
+        if (!next.fromFallback) {
+            jsSyncSeq++;
+        }
         synchronized (stateLock) {
             state = next;
+        }
+        if (appContext != null && !next.songId.isEmpty()) {
+            persistState(appContext, next);
         }
         for (Listener l : listeners) {
             try {
@@ -167,11 +205,33 @@ public final class AutoBridge {
             s.notifExtra = state.notifExtra;
             s.capEnabled = state.capEnabled;
             s.capAlways = state.capAlways;
+            s.fromFallback = state.fromFallback;
             return s;
         }
     }
 
     public void setLibrary(JSONArray tracksArr, JSONArray favArr, JSONObject playlistsObj) {
+        List<TrackEntry> parsed = parseTracks(tracksArr);
+        List<String> favs = parseStringList(favArr);
+        Map<String, List<String>> pls = parsePlaylists(playlistsObj);
+
+        synchronized (libraryLock) {
+            this.tracks = parsed;
+            this.favoriteIds = favs;
+            this.playlists = pls;
+        }
+        if (appContext != null) {
+            persistLibrary(appContext, tracksArr, favArr, playlistsObj);
+        }
+        for (Listener l : listeners) {
+            try {
+                l.onLibraryUpdated();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private static List<TrackEntry> parseTracks(JSONArray tracksArr) {
         List<TrackEntry> parsed = new ArrayList<>();
         if (tracksArr != null) {
             for (int i = 0; i < tracksArr.length(); i++) {
@@ -186,16 +246,25 @@ public final class AutoBridge {
                 e.uri = o.optString("uri", "");
                 e.artworkUrl = o.optString("artworkUrl", "");
                 e.source = o.optString("source", "local");
+                e.externalId = o.optString("externalId", "");
                 if (!e.id.isEmpty()) parsed.add(e);
             }
         }
-        List<String> favs = new ArrayList<>();
-        if (favArr != null) {
-            for (int i = 0; i < favArr.length(); i++) {
-                String id = favArr.optString(i, "");
-                if (!id.isEmpty()) favs.add(id);
+        return parsed;
+    }
+
+    private static List<String> parseStringList(JSONArray arr) {
+        List<String> out = new ArrayList<>();
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                String id = arr.optString(i, "");
+                if (!id.isEmpty()) out.add(id);
             }
         }
+        return out;
+    }
+
+    private static Map<String, List<String>> parsePlaylists(JSONObject playlistsObj) {
         Map<String, List<String>> pls = new HashMap<>();
         if (playlistsObj != null) {
             JSONArray names = playlistsObj.names();
@@ -213,16 +282,84 @@ public final class AutoBridge {
                 }
             }
         }
-        synchronized (libraryLock) {
-            this.tracks = parsed;
-            this.favoriteIds = favs;
-            this.playlists = pls;
+        return pls;
+    }
+
+    private void persistLibrary(Context ctx, JSONArray tracksArr, JSONArray favArr, JSONObject playlistsObj) {
+        try {
+            JSONObject root = new JSONObject();
+            root.put("tracks", tracksArr != null ? tracksArr : new JSONArray());
+            root.put("favorites", favArr != null ? favArr : new JSONArray());
+            root.put("playlists", playlistsObj != null ? playlistsObj : new JSONObject());
+            SharedPreferences sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            sp.edit().putString(KEY_LIB_JSON, root.toString()).apply();
+        } catch (Exception ignored) {
         }
-        for (Listener l : listeners) {
-            try {
-                l.onLibraryUpdated();
-            } catch (Exception ignored) {
+    }
+
+    private void persistState(Context ctx, StateSnapshot s) {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("songId", s.songId);
+            o.put("title", s.title);
+            o.put("artist", s.artist);
+            o.put("album", s.album);
+            o.put("coverUri", s.coverUri);
+            o.put("artworkUrl", s.artworkUrl);
+            o.put("durationMs", s.durationMs);
+            o.put("isFav", s.isFav);
+            o.put("shuffle", s.shuffle);
+            o.put("repeatMode", s.repeatMode);
+            o.put("lockLyrics", s.lockLyrics);
+            o.put("notifExtra", s.notifExtra);
+            o.put("capEnabled", s.capEnabled);
+            o.put("capAlways", s.capAlways);
+            SharedPreferences sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            sp.edit().putString(KEY_STATE_JSON, o.toString()).apply();
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void restoreFromPrefs(Context ctx) {
+        try {
+            SharedPreferences sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            String libStr = sp.getString(KEY_LIB_JSON, "");
+            if (libStr != null && !libStr.isEmpty()) {
+                JSONObject root = new JSONObject(libStr);
+                List<TrackEntry> parsed = parseTracks(root.optJSONArray("tracks"));
+                List<String> favs = parseStringList(root.optJSONArray("favorites"));
+                Map<String, List<String>> pls = parsePlaylists(root.optJSONObject("playlists"));
+                synchronized (libraryLock) {
+                    if (this.tracks.isEmpty() && !parsed.isEmpty()) {
+                        this.tracks = parsed;
+                        this.favoriteIds = favs;
+                        this.playlists = pls;
+                    }
+                }
             }
+            String stStr = sp.getString(KEY_STATE_JSON, "");
+            if (stStr != null && !stStr.isEmpty()) {
+                JSONObject o = new JSONObject(stStr);
+                synchronized (stateLock) {
+                    if (state.songId.isEmpty()) {
+                        state.songId = o.optString("songId", "");
+                        state.title = o.optString("title", "");
+                        state.artist = o.optString("artist", "");
+                        state.album = o.optString("album", "");
+                        state.coverUri = o.optString("coverUri", "");
+                        state.artworkUrl = o.optString("artworkUrl", "");
+                        state.durationMs = o.optLong("durationMs", 0L);
+                        state.isFav = o.optBoolean("isFav", false);
+                        state.shuffle = o.optBoolean("shuffle", false);
+                        state.repeatMode = o.optString("repeatMode", "off");
+                        state.lockLyrics = o.optBoolean("lockLyrics", true);
+                        state.notifExtra = o.optString("notifExtra", "shuffle");
+                        state.capEnabled = o.optBoolean("capEnabled", false);
+                        state.capAlways = o.optBoolean("capAlways", false);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
         }
     }
 
@@ -281,6 +418,13 @@ public final class AutoBridge {
                 l.onWynArtUpdated();
             } catch (Exception ignored) {
             }
+        }
+    }
+
+    public boolean hasWynArt() {
+        synchronized (artLock) {
+            return (wynSquareJpeg != null && wynSquareJpeg.length > 0)
+                    || (wynBandJpeg != null && wynBandJpeg.length > 0);
         }
     }
 

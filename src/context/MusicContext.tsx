@@ -26,7 +26,7 @@ import {
   downloadOnlineWebBlob,
   resolveOnlineTrack,
 } from '../lib/onlineMusic';
-import { ensureStarterLibrary } from '../lib/starterTracks';
+import { cleanupDemoTracks } from '../lib/starterTracks';
 
 interface MusicContextValue {
   // Navigation & overlays
@@ -273,6 +273,8 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [libraryMsg, setLibraryMsg] = useState('');
   const nativeServerUrlRef = useRef('');
   const pickingFolderRef = useRef(false);
+  const aaActionHandlerRef = useRef<((ev: { action: string; mediaId?: string; seekPosMs?: number }) => void) | null>(null);
+  const autoCapKeyRef = useRef('');
 
   const [settings, setSettings] = useState<AppSettings>(() => prefsStore.getSettings());
   const [eqState, setEqState] = useState<EqSettingsData>(() => prefsStore.getEq());
@@ -620,7 +622,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   useEffect(() => {
     let active = true;
     (async () => {
-      await ensureStarterLibrary();
+      await cleanupDemoTracks();
       const rawLoaded = await dbStore.getAllSongs();
       if (!active) return;
       const { uniqueSongs: loaded, duplicateIds } = dedupeSongList(rawLoaded);
@@ -1503,10 +1505,27 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const toSaveSongs: Song[] = [];
     const newLyricsMap: Record<string, string> = {};
 
-    // Probe native Android audio files that do not yet have cached lyrics
+    // Probe native Android audio files missing cover, synced lyrics, or core metadata
     const nativeTargets = isNativeAndroid()
-      ? list.filter((s) => Boolean(s.nativeUri) && !(lyricsMap[s.id]?.trim()))
+      ? list.filter((s) => {
+          if (!s.nativeUri) return false;
+          const curLyr = lyricsMap[s.id] ?? '';
+          const needCover = !coversMap[s.id] && !s.hasNativeCover;
+          const needLyrics = Lrc.kind(curLyr) < 2;
+          const needMeta = !s.title.trim() || !s.artist.trim() || !s.album.trim();
+          return needCover || needLyrics || needMeta;
+        })
       : [];
+
+    // Also probe local IndexedDB blobs that might be missing cover/lyrics/metadata
+    const blobTargets = list.filter((s) => {
+      if (s.nativeUri || !s.hasLocalBlob) return false;
+      const curLyr = lyricsMap[s.id] ?? '';
+      return !coversMap[s.id] || Lrc.kind(curLyr) < 2 || !s.title.trim() || !s.artist.trim() || !s.album.trim();
+    });
+
+    const totalProbes = nativeTargets.length + blobTargets.length;
+    let doneProbes = 0;
 
     if (nativeTargets.length > 0) {
       const BATCH = 35;
@@ -1522,15 +1541,17 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             const hit = s.nativeUri ? byUri.get(s.nativeUri) : undefined;
             if (!hit) continue;
             probedById.set(s.id, hit);
-            if (hit.lyrics?.trim()) {
-              lyricsMap[s.id] = hit.lyrics.trim();
-              newLyricsMap[s.id] = hit.lyrics.trim();
+            const hitLyr = hit.lyrics?.trim() ?? '';
+            if (hitLyr && Lrc.kind(hitLyr) >= Lrc.kind(lyricsMap[s.id] ?? '')) {
+              lyricsMap[s.id] = hitLyr;
+              newLyricsMap[s.id] = hitLyr;
             }
-            const nextTitle = s.title || hit.title;
-            const nextArtist = s.artist || hit.artist;
-            const nextAlbum = s.album || hit.album;
+            const nextTitle = s.title.trim() || hit.title;
+            const nextArtist = s.artist.trim() || hit.artist;
+            const nextAlbum = s.album.trim() || hit.album;
+            const nextHasCover = Boolean(hit.hasCover || s.hasNativeCover);
             if (
-              hit.hasCover !== Boolean(s.hasNativeCover) ||
+              nextHasCover !== Boolean(s.hasNativeCover) ||
               nextTitle !== s.title ||
               nextArtist !== s.artist ||
               nextAlbum !== s.album
@@ -1540,14 +1561,58 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 title: nextTitle,
                 artist: nextArtist,
                 album: nextAlbum,
-                hasNativeCover: hit.hasCover,
+                hasNativeCover: nextHasCover,
               });
             }
           }
         } catch {
           // ignore batch inspect errors and continue with DB metadata
         }
-        setScanProgress(Math.min(list.length, off + chunk.length));
+        doneProbes += chunk.length;
+        if (totalProbes > 0) {
+          setScanProgress(Math.min(list.length, Math.round((doneProbes / totalProbes) * list.length * 0.9)));
+        }
+      }
+    }
+
+    for (const s of blobTargets) {
+      if (cancelScanRef.current) break;
+      try {
+        const blob = await dbStore.getAudioBlob(s.id);
+        if (blob) {
+          const parsed = await readAudioTags(blob, s.path || s.title);
+          let hasCov = Boolean(coversMap[s.id]);
+          if (!hasCov && parsed.coverBytes && parsed.coverBytes.length > 0) {
+            const covBlob = new Blob([parsed.coverBytes as BlobPart], { type: parsed.coverMime });
+            await dbStore.saveCoverBlob(s.id, covBlob);
+            coversMap[s.id] = covBlob;
+            hasCov = true;
+          }
+          const hitLyr = parsed.lyrics.trim();
+          if (hitLyr && Lrc.kind(hitLyr) >= Lrc.kind(lyricsMap[s.id] ?? '')) {
+            lyricsMap[s.id] = hitLyr;
+            newLyricsMap[s.id] = hitLyr;
+          }
+          const nextTitle = s.title.trim() || parsed.title;
+          const nextArtist = s.artist.trim() || parsed.artist;
+          const nextAlbum = s.album.trim() || parsed.album;
+          probedById.set(s.id, {
+            title: nextTitle,
+            artist: nextArtist,
+            album: nextAlbum,
+            hasCover: hasCov,
+            lyrics: lyricsMap[s.id] ?? '',
+          });
+          if (nextTitle !== s.title || nextArtist !== s.artist || nextAlbum !== s.album) {
+            toSaveSongs.push({ ...s, title: nextTitle, artist: nextArtist, album: nextAlbum });
+          }
+        }
+      } catch {
+        // ignore blob tag read failure
+      }
+      doneProbes++;
+      if (totalProbes > 0 && doneProbes % 10 === 0) {
+        setScanProgress(Math.min(list.length, Math.round((doneProbes / totalProbes) * list.length * 0.9)));
       }
     }
 
@@ -1555,7 +1620,9 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       await dbStore.saveSongsBatch(toSaveSongs, newLyricsMap);
       if (toSaveSongs.length > 0) {
         const updatedMap = new Map(toSaveSongs.map((s) => [s.id, s]));
+        const nextAll = allSongs.map((s) => updatedMap.get(s.id) ?? s);
         setAllSongs((prev) => prev.map((s) => updatedMap.get(s.id) ?? s));
+        await loadAllCovers(nextAll);
       }
     }
 
@@ -1566,7 +1633,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const probe = probedById.get(s.id);
       const cov = coversMap[s.id];
       const lyr = lyricsMap[s.id] ?? probe?.lyrics ?? '';
-      const hasCover = Boolean(cov || (probe ? probe.hasCover : s.hasNativeCover));
+      const hasCover = Boolean(cov || (probe ? probe.hasCover : s.hasNativeCover) || s.artworkUrl);
       out.push({
         id: s.id,
         path: s.path,
@@ -1586,7 +1653,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const bad = out.filter((st) => st.ok && missingTagsOf(st).length > 0).length;
     setScanMessage(`Đã quét ${out.length} file, ${bad} file còn thiếu thông tin.`);
     prefsStore.saveScan(out, proposals);
-  }, [scanning, suggesting, applyingScan, songs, edits, proposals]);
+  }, [scanning, suggesting, applyingScan, songs, allSongs, edits, proposals, loadAllCovers]);
 
   const suggestAll = useCallback(async () => {
     if (scanning || suggesting || applyingScan) return;
@@ -1773,8 +1840,8 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, []);
 
   const buildCaptureConfig = useCallback(
-    (s: AppSettings): CaptureConfigInput => ({
-      pkg: s.capPkg || 'com.wyn.navigation',
+    (s: AppSettings, autoLaunch = false): CaptureConfigInput => ({
+      pkg: s.capPkg || '',
       capBand: s.capBand,
       capPrivate: s.capPrivate,
       capX: s.capX,
@@ -1785,6 +1852,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       capRw: s.capRw,
       includeRaw: true,
       intervalMs: 900,
+      autoLaunch,
     }),
     []
   );
@@ -1844,6 +1912,8 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (ev.squareDataUrl) setCapArtUrl(ev.squareDataUrl);
       if (ev.bandDataUrl) setCapBandUrl(ev.bandDataUrl);
       if (ev.status) setCapDiag(ev.status);
+      if (ev.ok === true) setCapRunning(true);
+      else if (ev.ok === false && ev.mode === 'stopped') setCapRunning(false);
       if (ev.squareWidthPx && ev.bandWidthPx && ev.bandHeightPx) {
         setCapPixelInfo(
           `Vuông 1:1: ${ev.squareWidthPx}×${ev.squareWidthPx}px · Ngang 2:1 (1/2): ${ev.bandWidthPx}×${ev.bandHeightPx}px`
@@ -1857,9 +1927,9 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const loadInstalledApps = useCallback(async (): Promise<InstalledAppInfo[]> => {
     const defaults: InstalledAppInfo[] = [
-      { pkg: 'com.wyn.navigation', label: 'Wyn Navigation' },
       { pkg: 'com.google.android.apps.maps', label: 'Google Maps' },
       { pkg: 'com.vietmap.s2', label: 'Vietmap Live' },
+      { pkg: 'com.navitel', label: 'Navitel Navigator' },
     ];
     if (!isNativeAndroid()) {
       setInstalledApps(defaults);
@@ -1893,22 +1963,49 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, []);
 
-  const startNativeCapture = useCallback(async () => {
-    if (!isNativeAndroid()) return;
-    try {
-      const res = await ScreenCapture.startCapture(buildCaptureConfig(settings));
-      setCapRunning(Boolean(res.started));
-      if (res.message) setCapDiag(res.message);
-    } catch (err) {
-      setCapRunning(false);
-      setCapDiag(`Lỗi chụp hình HUD: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }, [settings, buildCaptureConfig]);
+  const startNativeCapture = useCallback(
+    async (autoLaunch = false) => {
+      if (!isNativeAndroid()) return;
+      try {
+        const cfg = buildCaptureConfig(settings, autoLaunch);
+        const res = await ScreenCapture.startCapture(cfg);
+        if (res.started) {
+          setCapRunning(true);
+          if (res.message) setCapDiag(res.message);
+          return;
+        }
+        if (res.needProjection) {
+          if (res.message) setCapDiag(res.message);
+          try {
+            const projRes = await ScreenCapture.requestProjectionCapture(cfg);
+            setCapRunning(Boolean(projRes.started));
+            if (projRes.message) setCapDiag(projRes.message);
+            return;
+          } catch (projErr) {
+            const pMsg = projErr instanceof Error ? projErr.message : String(projErr);
+            setCapRunning(false);
+            setCapDiag(
+              pMsg.includes('CANCELLED')
+                ? 'Đã huỷ cấp quyền quay màn hình (cần cho máy chưa Root).'
+                : `Không thể cấp quyền quay màn hình: ${pMsg}`
+            );
+            return;
+          }
+        }
+        setCapRunning(false);
+        if (res.message) setCapDiag(res.message);
+      } catch (err) {
+        setCapRunning(false);
+        setCapDiag(`Lỗi chụp hình HUD: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [settings, buildCaptureConfig]
+  );
 
   const startProjectionCapture = useCallback(async () => {
     if (!isNativeAndroid()) return;
     try {
-      const res = await ScreenCapture.requestProjectionCapture(buildCaptureConfig(settings));
+      const res = await ScreenCapture.requestProjectionCapture(buildCaptureConfig(settings, false));
       setCapRunning(Boolean(res.started));
       if (res.message) setCapDiag(res.message);
     } catch (err) {
@@ -1966,6 +2063,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     lists.favorites,
     shuffle,
     repeatMode,
+    aaConnected,
     settings.lockLyrics,
     settings.notifExtra,
     settings.capEnabled,
@@ -1978,7 +2076,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // Sync browseable song library / favorites / playlists to MusicService for Android Auto browse tree
   useEffect(() => {
     if (!isNativeAndroid()) return;
-    const tracksPayload = songs.slice(0, 400).map((s) => ({
+    const tracksPayload = songs.slice(0, 1500).map((s) => ({
       id: s.id,
       title: getTitle(s),
       artist: getArtist(s),
@@ -1987,8 +2085,9 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       uri: s.nativeUri || s.streamUrl || '',
       artworkUrl: s.artworkUrl || '',
       source: s.source || 'local',
+      externalId: s.externalId || '',
     }));
-    const keyToId = new Map(songs.map((s) => [songKey(s), s.id]));
+    const keyToId = new Map([...allSongs, ...streams].map((s) => [songKey(s), s.id]));
     const favIds = lists.favorites.map((k) => keyToId.get(k) || k);
     const playlistsIds: Record<string, string[]> = {};
     for (const [plName, keys] of Object.entries(lists.playlists)) {
@@ -1999,72 +2098,81 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       favorites: favIds,
       playlists: playlistsIds,
     }).catch(() => {});
-  }, [songs, lists.favorites, lists.playlists, editsVersion, getTitle, getArtist, getAlbum]);
+  }, [songs, allSongs, streams, lists.favorites, lists.playlists, editsVersion, getTitle, getArtist, getAlbum]);
 
-  // Receive transport controls from Android Auto / Lockscreen Notification
+  // Keep latest handler ref so Android Auto commands are never missed during listener re-subscription
+  aaActionHandlerRef.current = (ev) => {
+    if (ev.action === 'play') {
+      void engineRef.current?.play();
+    } else if (ev.action === 'pause') {
+      engineRef.current?.pause();
+    } else if (ev.action === 'togglePlay') {
+      togglePlay();
+    } else if (ev.action === 'next') {
+      playNextTrack();
+    } else if (ev.action === 'prev') {
+      playPrevTrack();
+    } else if (ev.action === 'seek' && typeof ev.seekPosMs === 'number' && ev.seekPosMs >= 0) {
+      seekTo(ev.seekPosMs);
+    } else if (ev.action === 'fav' && current) {
+      setLists((prev) => {
+        const k = songKey(current);
+        const has = prev.favorites.includes(k);
+        return { ...prev, favorites: has ? prev.favorites.filter((x) => x !== k) : [...prev.favorites, k] };
+      });
+    } else if (ev.action === 'shuffle') {
+      toggleShuffle();
+    } else if (ev.action === 'repeat') {
+      cycleRepeat();
+    } else if (ev.action === 'playMediaId' && ev.mediaId) {
+      const cleanId = ev.mediaId.startsWith('song:') ? ev.mediaId.slice(5) : ev.mediaId;
+      const idxInQueue = queue.findIndex((s) => s.id === cleanId || s.nativeUri === cleanId || s.path === cleanId);
+      if (idxInQueue >= 0) {
+        void startTrackAt(queue, idxInQueue, 0, true);
+      } else {
+        const idxInLib = songs.findIndex((s) => s.id === cleanId || s.nativeUri === cleanId || s.path === cleanId);
+        if (idxInLib >= 0) {
+          playList(songs, idxInLib);
+        } else {
+          const hit =
+            allSongs.find((s) => s.id === cleanId || s.nativeUri === cleanId || s.path === cleanId) ||
+            streams.find((s) => s.id === cleanId);
+          if (hit) {
+            playList([hit, ...songs.filter((x) => x.id !== hit.id)], 0);
+          }
+        }
+      }
+    }
+  };
+
+  // Receive transport controls from Android Auto / Lockscreen Notification (single stable subscription)
   useEffect(() => {
     if (!isNativeAndroid()) return;
     const subPromise = AndroidAuto.addListener('aaAction', (ev) => {
-      if (ev.action === 'play') {
-        void engineRef.current?.play();
-      } else if (ev.action === 'pause') {
-        engineRef.current?.pause();
-      } else if (ev.action === 'togglePlay') {
-        togglePlay();
-      } else if (ev.action === 'next') {
-        playNextTrack();
-      } else if (ev.action === 'prev') {
-        playPrevTrack();
-      } else if (ev.action === 'seek' && typeof ev.seekPosMs === 'number' && ev.seekPosMs >= 0) {
-        seekTo(ev.seekPosMs);
-      } else if (ev.action === 'fav' && current) {
-        setLists((prev) => {
-          const k = songKey(current);
-          const has = prev.favorites.includes(k);
-          return { ...prev, favorites: has ? prev.favorites.filter((x) => x !== k) : [...prev.favorites, k] };
-        });
-      } else if (ev.action === 'shuffle') {
-        toggleShuffle();
-      } else if (ev.action === 'repeat') {
-        cycleRepeat();
-      } else if (ev.action === 'playMediaId' && ev.mediaId) {
-        const cleanId = ev.mediaId.startsWith('song:') ? ev.mediaId.slice(5) : ev.mediaId;
-        const idxInQueue = queue.findIndex((s) => s.id === cleanId);
-        if (idxInQueue >= 0) {
-          void startTrackAt(queue, idxInQueue, 0, true);
-        } else {
-          const idxInLib = songs.findIndex((s) => s.id === cleanId);
-          if (idxInLib >= 0) playList(songs, idxInLib);
-        }
-      }
+      aaActionHandlerRef.current?.(ev);
     });
     return () => {
       void subPromise.then((h) => h.remove());
     };
-  }, [
-    togglePlay,
-    playNextTrack,
-    playPrevTrack,
-    seekTo,
-    toggleShuffle,
-    cycleRepeat,
-    current,
-    queue,
-    songs,
-    startTrackAt,
-    playList,
-  ]);
+  }, []);
 
-  // ONLY auto-launch Wyn & capture when actually connected to Android Auto (unless user enabled capAlways)
+  // ONLY auto-launch speed app & capture when actually connected to Android Auto (unless user enabled capAlways)
   useEffect(() => {
     if (!isNativeAndroid()) return;
-    const shouldRun = Boolean(settings.capPkg && (settings.capAlways || (settings.capEnabled && aaConnected)));
-    if (shouldRun && !capRunning) {
-      void startNativeCapture();
-    } else if (!shouldRun && capRunning) {
-      void ScreenCapture.stopCapture();
-      setCapRunning(false);
-      setCapDiag(settings.capEnabled ? 'Chụp hình HUD: chờ kết nối Android Auto' : 'Chụp hình HUD: đã tắt');
+    const shouldRun = Boolean(settings.capAlways || (settings.capEnabled && aaConnected));
+    if (shouldRun) {
+      const key = `${settings.capPkg || 'screen'}|${settings.capAlways ? 1 : 0}|${aaConnected ? 1 : 0}`;
+      if (!capRunning && autoCapKeyRef.current !== key) {
+        autoCapKeyRef.current = key;
+        void startNativeCapture(aaConnected);
+      }
+    } else {
+      autoCapKeyRef.current = '';
+      if (capRunning) {
+        void ScreenCapture.stopCapture();
+        setCapRunning(false);
+        setCapDiag(settings.capEnabled ? 'Chụp hình HUD: chờ kết nối Android Auto' : 'Chụp hình HUD: đã tắt');
+      }
     }
   }, [settings.capEnabled, settings.capAlways, settings.capPkg, aaConnected, capRunning, startNativeCapture]);
 
@@ -2246,9 +2354,9 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             durationMs: track.durationMs,
             source: 'local',
             artworkUrl: track.artworkUrl,
-            path: dl.path || `/Music/Amusic/${dl.name}`,
+            path: dl.path || `/Music/${dl.name}`,
             nativeUri: dl.uri,
-            hasNativeCover: false,
+            hasNativeCover: Boolean(dl.hasCover),
             mtime: Date.now(),
           };
           if (dl.lrcText?.trim()) {
@@ -2265,7 +2373,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           setAllSongs(refreshed);
           await loadAllCovers(refreshed);
           setDownloadedIds((prev) => ({ ...prev, [track.id]: true }));
-          setLibraryMsg(`Đã tải "${track.title}" về máy (${dl.name})`);
+          setLibraryMsg(`Đã tải "${track.title}" vào thư mục Music (${dl.name})`);
           return dl.name;
         } else {
           const { blob, filename } = await downloadOnlineWebBlob(track, resolved);
@@ -2294,7 +2402,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             artist: track.artist,
             album: track.album || 'Amusic Online',
             durationMs: track.durationMs,
-            path: `/Downloads/${filename}`,
+            path: `/Music/${filename}`,
             hasLocalBlob: true,
             mtime: Date.now(),
           };

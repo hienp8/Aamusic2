@@ -4,6 +4,8 @@ import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
@@ -203,7 +205,35 @@ public class OnlineMusicPlugin extends Plugin {
                 if (cleanBase.isEmpty()) cleanBase = "amusic_" + System.currentTimeMillis();
                 String fileName = cleanBase + "." + ext;
 
-                Uri savedUri = saveAudioFile(fileName, mime, audioBytes, title, artist, album, cleanBase, finalLyrics);
+                byte[] coverBytes = null;
+                String coverMime = "image/jpeg";
+                if (artworkUrl != null && artworkUrl.startsWith("http")) {
+                    byte[] rawCover = downloadUrlBytes(artworkUrl, UA_DESKTOP, source);
+                    if (rawCover != null && rawCover.length >= 64) {
+                        if (isPngBytes(rawCover)) {
+                            coverBytes = rawCover;
+                            coverMime = "image/png";
+                        } else if (isJpegBytes(rawCover)) {
+                            coverBytes = rawCover;
+                            coverMime = "image/jpeg";
+                        } else {
+                            // Convert WebP or other image formats to standard JPEG for ID3/MP4 compatibility
+                            byte[] jpg = transcodeToJpeg(rawCover);
+                            if (jpg != null && jpg.length >= 64) {
+                                coverBytes = jpg;
+                                coverMime = "image/jpeg";
+                            }
+                        }
+                    }
+                }
+
+                if ("mp3".equals(ext)) {
+                    audioBytes = embedMp3Id3Tags(audioBytes, title, artist, album, finalLyrics, coverBytes, coverMime);
+                } else if ("m4a".equals(ext)) {
+                    audioBytes = embedMp4Tags(audioBytes, title, artist, album, finalLyrics, coverBytes, coverMime);
+                }
+
+                Uri savedUri = saveAudioFile(fileName, mime, audioBytes, title, artist, album);
                 if (savedUri == null) {
                     call.reject("SAVE_FAILED");
                     return;
@@ -212,10 +242,11 @@ public class OnlineMusicPlugin extends Plugin {
                 JSObject ret = new JSObject();
                 ret.put("uri", savedUri.toString());
                 ret.put("name", fileName);
-                ret.put("path", "/Music/Amusic/" + fileName);
+                ret.put("path", "/Music/" + fileName);
                 ret.put("mimeType", mime);
                 ret.put("lrcText", finalLyrics == null ? "" : finalLyrics);
                 ret.put("artworkUrl", artworkUrl == null ? "" : artworkUrl);
+                ret.put("hasCover", coverBytes != null && coverBytes.length > 0);
                 call.resolve(ret);
             } catch (Exception e) {
                 call.reject("DOWNLOAD_ERR: " + e.getMessage());
@@ -229,52 +260,12 @@ public class OnlineMusicPlugin extends Plugin {
             byte[] audioBytes,
             String title,
             String artist,
-            String album,
-            String cleanBase,
-            String lyricsText
+            String album
     ) {
         Context ctx = getContext();
         ContentResolver cr = ctx.getContentResolver();
 
-        // 1) If user has a SAF music folder picked, save directly there (+ .lrc sidecar)
-        SharedPreferences prefs = ctx.getSharedPreferences("amusic_local_prefs", Context.MODE_PRIVATE);
-        Set<String> trees = prefs.getStringSet("tree_uris", new HashSet<>());
-        if (trees != null && !trees.isEmpty()) {
-            for (String tStr : trees) {
-                try {
-                    Uri treeUri = Uri.parse(tStr);
-                    String rootDocId = DocumentsContract.getTreeDocumentId(treeUri);
-                    Uri parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId);
-                    Uri fileUri = DocumentsContract.createDocument(cr, parentDocUri, mime, fileName);
-                    if (fileUri != null) {
-                        try (OutputStream os = cr.openOutputStream(fileUri)) {
-                            if (os != null) {
-                                os.write(audioBytes);
-                                os.flush();
-                            }
-                        }
-                        if (lyricsText != null && !lyricsText.trim().isEmpty()) {
-                            try {
-                                Uri lrcUri = DocumentsContract.createDocument(cr, parentDocUri, "text/plain", cleanBase + ".lrc");
-                                if (lrcUri != null) {
-                                    try (OutputStream los = cr.openOutputStream(lrcUri)) {
-                                        if (los != null) {
-                                            los.write(lyricsText.getBytes(StandardCharsets.UTF_8));
-                                            los.flush();
-                                        }
-                                    }
-                                }
-                            } catch (Exception ignored) {
-                            }
-                        }
-                        return fileUri;
-                    }
-                } catch (Exception ignored) {
-                }
-            }
-        }
-
-        // 2) Save via MediaStore Audio (Music/Amusic) on Android 10+
+        // 1) Save directly to the device Music folder via MediaStore Audio on Android 10+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             try {
                 ContentValues cv = new ContentValues();
@@ -283,7 +274,7 @@ public class OnlineMusicPlugin extends Plugin {
                 cv.put(MediaStore.Audio.Media.TITLE, title);
                 cv.put(MediaStore.Audio.Media.ARTIST, artist);
                 cv.put(MediaStore.Audio.Media.ALBUM, album);
-                cv.put(MediaStore.Audio.Media.RELATIVE_PATH, Environment.DIRECTORY_MUSIC + "/Amusic");
+                cv.put(MediaStore.Audio.Media.RELATIVE_PATH, Environment.DIRECTORY_MUSIC);
                 cv.put(MediaStore.Audio.Media.IS_MUSIC, 1);
                 cv.put(MediaStore.Audio.Media.IS_PENDING, 1);
 
@@ -304,26 +295,434 @@ public class OnlineMusicPlugin extends Plugin {
             }
         }
 
-        // 3) Legacy public Music/Amusic file write
+        // 2) Direct public Music folder write (Android 9 and below, or if legacy storage permission granted)
         try {
-            File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "Amusic");
+            File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC);
             if (!dir.exists()) dir.mkdirs();
             File f = new File(dir, fileName);
             try (FileOutputStream fos = new FileOutputStream(f)) {
                 fos.write(audioBytes);
                 fos.flush();
             }
-            if (lyricsText != null && !lyricsText.trim().isEmpty()) {
-                try (FileOutputStream lfos = new FileOutputStream(new File(dir, cleanBase + ".lrc"))) {
-                    lfos.write(lyricsText.getBytes(StandardCharsets.UTF_8));
-                    lfos.flush();
+            return Uri.fromFile(f);
+        } catch (Exception ignored) {
+        }
+
+        // 3) Fallback: save into user-selected SAF folder if direct Music access failed
+        SharedPreferences prefs = ctx.getSharedPreferences("amusic_local_prefs", Context.MODE_PRIVATE);
+        Set<String> trees = prefs.getStringSet("tree_uris", new HashSet<>());
+        if (trees != null && !trees.isEmpty()) {
+            for (String tStr : trees) {
+                try {
+                    Uri treeUri = Uri.parse(tStr);
+                    String rootDocId = DocumentsContract.getTreeDocumentId(treeUri);
+                    Uri parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId);
+                    Uri fileUri = DocumentsContract.createDocument(cr, parentDocUri, mime, fileName);
+                    if (fileUri != null) {
+                        try (OutputStream os = cr.openOutputStream(fileUri)) {
+                            if (os != null) {
+                                os.write(audioBytes);
+                                os.flush();
+                            }
+                        }
+                        return fileUri;
+                    }
                 } catch (Exception ignored) {
                 }
             }
-            return Uri.fromFile(f);
+        }
+        return null;
+    }
+
+    // ==================== EMBEDDED TAG WRITERS (ID3v2.3 & MP4/M4A) ====================
+
+    private static boolean isJpegBytes(byte[] b) {
+        return b.length >= 3 && (b[0] & 0xFF) == 0xFF && (b[1] & 0xFF) == 0xD8 && (b[2] & 0xFF) == 0xFF;
+    }
+
+    private static boolean isPngBytes(byte[] b) {
+        return b.length >= 4 && (b[0] & 0xFF) == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G';
+    }
+
+    private static byte[] transcodeToJpeg(byte[] raw) {
+        try {
+            Bitmap bmp = BitmapFactory.decodeByteArray(raw, 0, raw.length);
+            if (bmp == null) return null;
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            bmp.compress(Bitmap.CompressFormat.JPEG, 90, bos);
+            bmp.recycle();
+            return bos.toByteArray();
         } catch (Exception e) {
             return null;
         }
+    }
+
+    private static byte[] embedMp3Id3Tags(
+            byte[] audioBytes,
+            String title,
+            String artist,
+            String album,
+            String lyrics,
+            byte[] cover,
+            String coverMime
+    ) {
+        try {
+            int audioOffset = 0;
+            if (audioBytes.length >= 10 && audioBytes[0] == 'I' && audioBytes[1] == 'D' && audioBytes[2] == '3') {
+                int tagSize = ((audioBytes[6] & 0x7F) << 21)
+                        | ((audioBytes[7] & 0x7F) << 14)
+                        | ((audioBytes[8] & 0x7F) << 7)
+                        | (audioBytes[9] & 0x7F);
+                int footer = (audioBytes[5] & 0x10) != 0 ? 10 : 0;
+                int skip = 10 + tagSize + footer;
+                if (skip > 10 && skip <= audioBytes.length) {
+                    audioOffset = skip;
+                }
+            }
+
+            ByteArrayOutputStream frames = new ByteArrayOutputStream();
+            writeId3TextFrame(frames, "TIT2", title);
+            writeId3TextFrame(frames, "TPE1", artist);
+            writeId3TextFrame(frames, "TALB", album);
+            writeId3UsltFrame(frames, lyrics);
+            writeId3ApicFrame(frames, cover, coverMime);
+
+            byte[] frameBytes = frames.toByteArray();
+            if (frameBytes.length == 0) return audioBytes;
+
+            int bodyLen = frameBytes.length;
+            byte[] header = new byte[10];
+            header[0] = 'I';
+            header[1] = 'D';
+            header[2] = '3';
+            header[3] = 3; // ID3v2.3
+            header[4] = 0;
+            header[5] = 0;
+            header[6] = (byte) ((bodyLen >> 21) & 0x7F);
+            header[7] = (byte) ((bodyLen >> 14) & 0x7F);
+            header[8] = (byte) ((bodyLen >> 7) & 0x7F);
+            header[9] = (byte) (bodyLen & 0x7F);
+
+            int audioLen = audioBytes.length - audioOffset;
+            byte[] out = new byte[10 + bodyLen + audioLen];
+            System.arraycopy(header, 0, out, 0, 10);
+            System.arraycopy(frameBytes, 0, out, 10, bodyLen);
+            System.arraycopy(audioBytes, audioOffset, out, 10 + bodyLen, audioLen);
+            return out;
+        } catch (Exception e) {
+            return audioBytes;
+        }
+    }
+
+    private static void writeId3TextFrame(ByteArrayOutputStream out, String id, String value) throws Exception {
+        if (value == null || value.trim().isEmpty()) return;
+        byte[] textBytes = value.trim().getBytes(StandardCharsets.UTF_16LE);
+        int payloadLen = 1 + 2 + textBytes.length; // enc(1) + BOM(2) + text
+        out.write(id.getBytes(StandardCharsets.US_ASCII));
+        writeInt32BE(out, payloadLen);
+        out.write(0);
+        out.write(0);
+        out.write(1); // UTF-16 with BOM
+        out.write(0xFF);
+        out.write(0xFE);
+        out.write(textBytes);
+    }
+
+    private static void writeId3UsltFrame(ByteArrayOutputStream out, String lyrics) throws Exception {
+        if (lyrics == null || lyrics.trim().isEmpty()) return;
+        byte[] textBytes = lyrics.trim().getBytes(StandardCharsets.UTF_16LE);
+        int payloadLen = 1 + 3 + 2 + 2 + textBytes.length; // enc(1) + lang(3) + desc_null(2) + BOM(2) + text
+        out.write("USLT".getBytes(StandardCharsets.US_ASCII));
+        writeInt32BE(out, payloadLen);
+        out.write(0);
+        out.write(0);
+        out.write(1); // UTF-16 with BOM
+        out.write('e');
+        out.write('n');
+        out.write('g');
+        out.write(0);
+        out.write(0);
+        out.write(0xFF);
+        out.write(0xFE);
+        out.write(textBytes);
+    }
+
+    private static void writeId3ApicFrame(ByteArrayOutputStream out, byte[] cover, String mime) throws Exception {
+        if (cover == null || cover.length == 0) return;
+        byte[] mimeBytes = (mime != null && !mime.isEmpty() ? mime : "image/jpeg").getBytes(StandardCharsets.US_ASCII);
+        int payloadLen = 1 + mimeBytes.length + 1 + 1 + 1 + cover.length;
+        out.write("APIC".getBytes(StandardCharsets.US_ASCII));
+        writeInt32BE(out, payloadLen);
+        out.write(0);
+        out.write(0);
+        out.write(0); // ISO-8859-1 for mime/desc
+        out.write(mimeBytes);
+        out.write(0);
+        out.write(3); // Front cover
+        out.write(0); // Empty description
+        out.write(cover);
+    }
+
+    private static void writeInt32BE(ByteArrayOutputStream out, int v) {
+        out.write((v >>> 24) & 0xFF);
+        out.write((v >>> 16) & 0xFF);
+        out.write((v >>> 8) & 0xFF);
+        out.write(v & 0xFF);
+    }
+
+    private static byte[] embedMp4Tags(
+            byte[] src,
+            String title,
+            String artist,
+            String album,
+            String lyrics,
+            byte[] cover,
+            String coverMime
+    ) {
+        try {
+            ByteArrayOutputStream ilstItems = new ByteArrayOutputStream();
+            writeMp4TextItem(ilstItems, "\u00a9nam", title);
+            writeMp4TextItem(ilstItems, "\u00a9ART", artist);
+            writeMp4TextItem(ilstItems, "\u00a9alb", album);
+            writeMp4TextItem(ilstItems, "\u00a9lyr", lyrics);
+            writeMp4CoverItem(ilstItems, cover, coverMime);
+            byte[] ilstContent = ilstItems.toByteArray();
+            if (ilstContent.length == 0) return src;
+
+            // Find top-level moov and sidx/mdat/moof layout
+            int moovStart = -1;
+            int moovEnd = -1;
+            boolean hasDataAfterMoov = false;
+            List<int[]> sidxBeforeMoov = new ArrayList<>();
+
+            int pos = 0;
+            while (pos + 8 <= src.length) {
+                long boxSize = readUint32BE(src, pos);
+                String type = new String(src, pos + 4, 4, StandardCharsets.ISO_8859_1);
+                if (boxSize == 1 || boxSize == 0) return src; // avoid 64-bit / unbounded top-level boxes
+                if (boxSize < 8 || pos + boxSize > src.length) break;
+                int end = (int) (pos + boxSize);
+                if ("moov".equals(type) && moovStart < 0) {
+                    moovStart = pos;
+                    moovEnd = end;
+                } else if ("sidx".equals(type) && moovStart < 0) {
+                    sidxBeforeMoov.add(new int[]{pos, end});
+                } else if (("mdat".equals(type) || "moof".equals(type)) && moovStart >= 0) {
+                    hasDataAfterMoov = true;
+                }
+                pos = end;
+            }
+            if (moovStart < 0 || moovEnd <= moovStart + 8) return src;
+
+            // Preserve all non-udta children of moov, and any non-meta children inside existing udta
+            ByteArrayOutputStream moovOthers = new ByteArrayOutputStream();
+            ByteArrayOutputStream udtaOthers = new ByteArrayOutputStream();
+            int cPos = moovStart + 8;
+            while (cPos + 8 <= moovEnd) {
+                long cSize = readUint32BE(src, cPos);
+                String cType = new String(src, cPos + 4, 4, StandardCharsets.ISO_8859_1);
+                if (cSize < 8 || cPos + cSize > moovEnd) break;
+                int cEnd = (int) (cPos + cSize);
+                if ("udta".equals(cType)) {
+                    int uPos = cPos + 8;
+                    while (uPos + 8 <= cEnd) {
+                        long uSize = readUint32BE(src, uPos);
+                        String uType = new String(src, uPos + 4, 4, StandardCharsets.ISO_8859_1);
+                        if (uSize < 8 || uPos + uSize > cEnd) break;
+                        int uEnd = (int) (uPos + uSize);
+                        if (!"meta".equals(uType)) {
+                            udtaOthers.write(src, uPos, uEnd - uPos);
+                        }
+                        uPos = uEnd;
+                    }
+                } else {
+                    moovOthers.write(src, cPos, cEnd - cPos);
+                }
+                cPos = cEnd;
+            }
+
+            byte[] ilstBox = wrapMp4Box("ilst", ilstContent);
+            byte[] hdlrBox = makeMp4HdlrBox();
+            ByteArrayOutputStream metaPayload = new ByteArrayOutputStream();
+            metaPayload.write(new byte[]{0, 0, 0, 0}); // version + flags
+            metaPayload.write(hdlrBox);
+            metaPayload.write(ilstBox);
+            byte[] metaBox = wrapMp4Box("meta", metaPayload.toByteArray());
+
+            ByteArrayOutputStream udtaPayload = new ByteArrayOutputStream();
+            udtaPayload.write(udtaOthers.toByteArray());
+            udtaPayload.write(metaBox);
+            byte[] udtaBox = wrapMp4Box("udta", udtaPayload.toByteArray());
+
+            ByteArrayOutputStream newMoovPayload = new ByteArrayOutputStream();
+            newMoovPayload.write(moovOthers.toByteArray());
+            newMoovPayload.write(udtaBox);
+            byte[] newMoov = wrapMp4Box("moov", newMoovPayload.toByteArray());
+
+            int oldMoovSize = moovEnd - moovStart;
+            int newMoovSize = newMoov.length;
+            int delta = newMoovSize - oldMoovSize;
+
+            if (delta != 0 && hasDataAfterMoov) {
+                shiftMoovChunkOffsets(newMoov, 8, newMoov.length, moovEnd, delta);
+            }
+
+            int tailLen = src.length - moovEnd;
+            byte[] out = new byte[moovStart + newMoovSize + tailLen];
+            System.arraycopy(src, 0, out, 0, moovStart);
+            System.arraycopy(newMoov, 0, out, moovStart, newMoovSize);
+            System.arraycopy(src, moovEnd, out, moovStart + newMoovSize, tailLen);
+
+            if (delta != 0) {
+                for (int[] sidx : sidxBeforeMoov) {
+                    int sStart = sidx[0];
+                    int sEnd = sidx[1];
+                    if (sStart + 28 <= sEnd) {
+                        int ver = out[sStart + 8] & 0xFF;
+                        if (ver == 0 && sStart + 28 <= sEnd) {
+                            long fo = readUint32BE(out, sStart + 24);
+                            writeUint32BE(out, sStart + 24, fo + delta);
+                        } else if (ver == 1 && sStart + 36 <= sEnd) {
+                            long fo = readUint64BE(out, sStart + 28);
+                            writeUint64BE(out, sStart + 28, fo + delta);
+                        }
+                    }
+                }
+                if (hasDataAfterMoov) {
+                    shiftMoofBaseOffsets(out, moovStart + newMoovSize, out.length, moovEnd, delta);
+                }
+            }
+            return out;
+        } catch (Exception e) {
+            return src;
+        }
+    }
+
+    private static void writeMp4TextItem(ByteArrayOutputStream ilst, String atomName, String value) throws Exception {
+        if (value == null || value.trim().isEmpty()) return;
+        byte[] txt = value.trim().getBytes(StandardCharsets.UTF_8);
+        ByteArrayOutputStream dataPayload = new ByteArrayOutputStream();
+        dataPayload.write(new byte[]{0, 0, 0, 1}); // type = UTF-8 text
+        dataPayload.write(new byte[]{0, 0, 0, 0}); // reserved
+        dataPayload.write(txt);
+        byte[] dataBox = wrapMp4Box("data", dataPayload.toByteArray());
+        ilst.write(wrapMp4Box(atomName, dataBox));
+    }
+
+    private static void writeMp4CoverItem(ByteArrayOutputStream ilst, byte[] cover, String mime) throws Exception {
+        if (cover == null || cover.length == 0) return;
+        byte typeCode = "image/png".equals(mime) ? (byte) 14 : (byte) 13;
+        ByteArrayOutputStream dataPayload = new ByteArrayOutputStream();
+        dataPayload.write(new byte[]{0, 0, 0, typeCode});
+        dataPayload.write(new byte[]{0, 0, 0, 0});
+        dataPayload.write(cover);
+        byte[] dataBox = wrapMp4Box("data", dataPayload.toByteArray());
+        ilst.write(wrapMp4Box("covr", dataBox));
+    }
+
+    private static byte[] wrapMp4Box(String type, byte[] payload) {
+        int size = 8 + payload.length;
+        byte[] box = new byte[size];
+        writeUint32BE(box, 0, size);
+        byte[] t = type.getBytes(StandardCharsets.ISO_8859_1);
+        System.arraycopy(t, 0, box, 4, Math.min(4, t.length));
+        System.arraycopy(payload, 0, box, 8, payload.length);
+        return box;
+    }
+
+    private static byte[] makeMp4HdlrBox() {
+        byte[] b = new byte[33];
+        writeUint32BE(b, 0, 33);
+        b[4] = 'h'; b[5] = 'd'; b[6] = 'l'; b[7] = 'r';
+        b[16] = 'm'; b[17] = 'd'; b[18] = 'i'; b[19] = 'r';
+        b[20] = 'a'; b[21] = 'p'; b[22] = 'p'; b[23] = 'l';
+        return b;
+    }
+
+    private static void shiftMoovChunkOffsets(byte[] buf, int start, int end, int oldMoovEnd, int delta) {
+        int pos = start;
+        while (pos + 8 <= end) {
+            long size = readUint32BE(buf, pos);
+            String type = new String(buf, pos + 4, 4, StandardCharsets.ISO_8859_1);
+            if (size < 8 || pos + size > end) break;
+            int childEnd = (int) (pos + size);
+            if ("trak".equals(type) || "mdia".equals(type) || "minf".equals(type) || "stbl".equals(type)) {
+                shiftMoovChunkOffsets(buf, pos + 8, childEnd, oldMoovEnd, delta);
+            } else if ("stco".equals(type) && pos + 16 <= childEnd) {
+                int count = (int) readUint32BE(buf, pos + 12);
+                for (int i = 0; i < count; i++) {
+                    int off = pos + 16 + i * 4;
+                    if (off + 4 > childEnd) break;
+                    long v = readUint32BE(buf, off);
+                    if (v >= oldMoovEnd) writeUint32BE(buf, off, v + delta);
+                }
+            } else if ("co64".equals(type) && pos + 16 <= childEnd) {
+                int count = (int) readUint32BE(buf, pos + 12);
+                for (int i = 0; i < count; i++) {
+                    int off = pos + 16 + i * 8;
+                    if (off + 8 > childEnd) break;
+                    long v = readUint64BE(buf, off);
+                    if (v >= oldMoovEnd) writeUint64BE(buf, off, v + delta);
+                }
+            }
+            pos = childEnd;
+        }
+    }
+
+    private static void shiftMoofBaseOffsets(byte[] buf, int start, int end, int oldMoovEnd, int delta) {
+        int pos = start;
+        while (pos + 8 <= end) {
+            long size = readUint32BE(buf, pos);
+            String type = new String(buf, pos + 4, 4, StandardCharsets.ISO_8859_1);
+            if (size < 8 || pos + size > end) break;
+            int childEnd = (int) (pos + size);
+            if ("moof".equals(type) || "traf".equals(type)) {
+                shiftMoofBaseOffsets(buf, pos + 8, childEnd, oldMoovEnd, delta);
+            } else if ("tfhd".equals(type) && pos + 16 <= childEnd) {
+                int tfFlags = ((buf[pos + 9] & 0xFF) << 16) | ((buf[pos + 10] & 0xFF) << 8) | (buf[pos + 11] & 0xFF);
+                if ((tfFlags & 0x01) != 0 && pos + 24 <= childEnd) {
+                    long baseOff = readUint64BE(buf, pos + 16);
+                    if (baseOff >= oldMoovEnd) writeUint64BE(buf, pos + 16, baseOff + delta);
+                }
+            }
+            pos = childEnd;
+        }
+    }
+
+    private static long readUint32BE(byte[] b, int off) {
+        return ((b[off] & 0xFFL) << 24)
+                | ((b[off + 1] & 0xFFL) << 16)
+                | ((b[off + 2] & 0xFFL) << 8)
+                | (b[off + 3] & 0xFFL);
+    }
+
+    private static void writeUint32BE(byte[] b, int off, long val) {
+        b[off] = (byte) ((val >>> 24) & 0xFF);
+        b[off + 1] = (byte) ((val >>> 16) & 0xFF);
+        b[off + 2] = (byte) ((val >>> 8) & 0xFF);
+        b[off + 3] = (byte) (val & 0xFF);
+    }
+
+    private static long readUint64BE(byte[] b, int off) {
+        return ((b[off] & 0xFFL) << 56)
+                | ((b[off + 1] & 0xFFL) << 48)
+                | ((b[off + 2] & 0xFFL) << 40)
+                | ((b[off + 3] & 0xFFL) << 32)
+                | ((b[off + 4] & 0xFFL) << 24)
+                | ((b[off + 5] & 0xFFL) << 16)
+                | ((b[off + 6] & 0xFFL) << 8)
+                | (b[off + 7] & 0xFFL);
+    }
+
+    private static void writeUint64BE(byte[] b, int off, long val) {
+        b[off] = (byte) ((val >>> 56) & 0xFF);
+        b[off + 1] = (byte) ((val >>> 48) & 0xFF);
+        b[off + 2] = (byte) ((val >>> 40) & 0xFF);
+        b[off + 3] = (byte) ((val >>> 32) & 0xFF);
+        b[off + 4] = (byte) ((val >>> 24) & 0xFF);
+        b[off + 5] = (byte) ((val >>> 16) & 0xFF);
+        b[off + 6] = (byte) ((val >>> 8) & 0xFF);
+        b[off + 7] = (byte) (val & 0xFF);
     }
 
     // ==================== YOUTUBE MUSIC ====================
@@ -868,6 +1267,24 @@ public class OnlineMusicPlugin extends Plugin {
         if ("zingmp3".equals(source)) return resolveZingMp3(id, title, artist);
         if ("nhaccuatui".equals(source)) return resolveNhacCuaTui(id, title, artist);
         return null;
+    }
+
+    public static String resolveStreamUrlBlocking(String source, String id, String title, String artist) {
+        try {
+            OnlineMusicPlugin helper = new OnlineMusicPlugin();
+            JSObject res = helper.resolveTrackInternal(
+                    source == null ? "" : source,
+                    id == null ? "" : id,
+                    title == null ? "" : title,
+                    artist == null ? "" : artist
+            );
+            if (res != null) {
+                String u = res.getString("streamUrl", "");
+                if (u != null && !u.isEmpty()) return u;
+            }
+        } catch (Exception ignored) {
+        }
+        return "";
     }
 
     private JSObject fallbackAudioSearch(String title, String artist) {

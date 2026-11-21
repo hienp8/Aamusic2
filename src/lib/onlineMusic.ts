@@ -16,6 +16,7 @@ export interface OnlineDownloadNativeResult {
   mimeType: string;
   lrcText: string;
   artworkUrl: string;
+  hasCover?: boolean;
 }
 
 interface OnlineMusicPluginInterface {

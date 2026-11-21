@@ -17,6 +17,7 @@ export interface CaptureConfigInput {
   capRw?: number;
   includeRaw?: boolean;
   intervalMs?: number;
+  autoLaunch?: boolean;
 }
 
 export interface CaptureFrameEvent {

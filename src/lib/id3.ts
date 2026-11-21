@@ -149,6 +149,28 @@ function pickBetterLyrics(cur: string | undefined, next: string): string | undef
   return cur;
 }
 
+function isValidFrameIdAt(b: Uint8Array, pos: number, len = 4): boolean {
+  if (pos + len > b.length) return false;
+  if (b[pos] === 0 && b[pos + 1] === 0 && b[pos + 2] === 0) return true;
+  for (let i = 0; i < len; i++) {
+    const c = b[pos + i];
+    const ok = (c >= 0x41 && c <= 0x5a) || (c >= 0x30 && c <= 0x39);
+    if (!ok) return false;
+  }
+  return true;
+}
+
+function parseV22Pic(data: Uint8Array): { mime: string; bytes: Uint8Array } | null {
+  if (data.length < 7) return null;
+  const enc = data[0];
+  const fmt = String.fromCharCode(data[1], data[2], data[3]).toUpperCase();
+  const mime = fmt === 'PNG' ? 'image/png' : 'image/jpeg';
+  // data[4] is picture type; descriptor starts at 5
+  const start = findNullTerminator(data, 5, enc);
+  if (start >= data.length) return null;
+  return { mime, bytes: data.slice(start) };
+}
+
 function parseId3v2(buf: Uint8Array): Partial<ParsedAudioTags> {
   if (buf.length < 10 || buf[0] !== 0x49 || buf[1] !== 0x44 || buf[2] !== 0x33) {
     return {};
@@ -157,13 +179,37 @@ function parseId3v2(buf: Uint8Array): Partial<ParsedAudioTags> {
   const flags = buf[5];
   const tagSize = readSynchsafe(buf, 6);
   let body: Uint8Array = buf.slice(10, Math.min(buf.length, 10 + tagSize));
-  if (ver === 3 && (flags & 0x80) !== 0) {
+  if ((ver === 2 || ver === 3 || ver === 4) && (flags & 0x80) !== 0) {
     body = undoUnsync(body);
   }
   const end = body.length;
   let pos = 0;
 
-  // Extended header
+  const out: Partial<ParsedAudioTags> = {};
+  if (ver === 2) {
+    while (pos + 6 <= end) {
+      if (body[pos] === 0) break;
+      const id = String.fromCharCode(body[pos], body[pos + 1], body[pos + 2]);
+      const size = (body[pos + 3] << 16) | (body[pos + 4] << 8) | body[pos + 5];
+      if (size <= 0 || pos + 6 + size > end) break;
+      const data = body.slice(pos + 6, pos + 6 + size);
+      pos += 6 + size;
+      if (id === 'TT2' && data.length > 1 && !out.title) out.title = decodeText(data[0], data.slice(1)).trim();
+      else if (id === 'TP1' && data.length > 1 && !out.artist) out.artist = decodeText(data[0], data.slice(1)).trim();
+      else if (id === 'TAL' && data.length > 1 && !out.album) out.album = decodeText(data[0], data.slice(1)).trim();
+      else if (id === 'ULT') out.lyrics = pickBetterLyrics(out.lyrics, parseUslt(data));
+      else if (id === 'PIC' && !out.coverBytes) {
+        const pic = parseV22Pic(data);
+        if (pic && pic.bytes.length > 0) {
+          out.coverBytes = pic.bytes;
+          out.coverMime = pic.mime;
+        }
+      }
+    }
+    return out;
+  }
+
+  // Extended header (v2.3 / v2.4)
   if (flags & 0x40) {
     if (ver === 4 && pos + 4 <= end) {
       pos += readSynchsafe(body, pos);
@@ -172,16 +218,25 @@ function parseId3v2(buf: Uint8Array): Partial<ParsedAudioTags> {
     }
   }
 
-  const out: Partial<ParsedAudioTags> = {};
   while (pos + 10 <= end) {
     if (body[pos] === 0) break;
     const id = String.fromCharCode(body[pos], body[pos + 1], body[pos + 2], body[pos + 3]);
     const validSynchsafe = ((body[pos + 4] | body[pos + 5] | body[pos + 6] | body[pos + 7]) & 0x80) === 0;
-    let size = ver === 4 && validSynchsafe ? readSynchsafe(body, pos + 4) : readUint32BE(body, pos + 4);
+    const synchSize = readSynchsafe(body, pos + 4);
+    const beSize = readUint32BE(body, pos + 4);
+    let size = ver === 4 && validSynchsafe ? synchSize : beSize;
     const frameFlags = (body[pos + 8] << 8) | body[pos + 9];
-    if (ver === 4 && (size <= 0 || pos + 10 + size > end)) {
-      const beSize = readUint32BE(body, pos + 4);
-      if (beSize > 0 && pos + 10 + beSize <= end) size = beSize;
+    if (ver === 4) {
+      if (size <= 0 || pos + 10 + size > end) {
+        if (beSize > 0 && pos + 10 + beSize <= end) size = beSize;
+      } else if (validSynchsafe && synchSize !== beSize) {
+        const synchOk = pos + 10 + synchSize === end || isValidFrameIdAt(body, pos + 10 + synchSize);
+        const beOk =
+          beSize > 0 &&
+          pos + 10 + beSize <= end &&
+          (pos + 10 + beSize === end || isValidFrameIdAt(body, pos + 10 + beSize));
+        if (!synchOk && beOk) size = beSize;
+      }
     }
     if (size <= 0 || pos + 10 + size > end) break;
     let data: Uint8Array = body.slice(pos + 10, pos + 10 + size);
@@ -195,11 +250,23 @@ function parseId3v2(buf: Uint8Array): Partial<ParsedAudioTags> {
     else if (id === 'TALB' && data.length > 1) out.album = decodeText(data[0], data.slice(1)).trim();
     else if (id === 'USLT') out.lyrics = pickBetterLyrics(out.lyrics, parseUslt(data));
     else if (id === 'SYLT') out.lyrics = pickBetterLyrics(out.lyrics, parseSylt(data));
-    else if (id === 'TXXX') {
+    else if (id === 'COMM') {
+      const txt = parseUslt(data).trim();
+      if (/\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\]/.test(txt) || (txt.split('\n').length >= 6 && txt.length >= 80)) {
+        out.lyrics = pickBetterLyrics(out.lyrics, txt);
+      }
+    } else if (id === 'TXXX') {
       const kv = parseTxxx(data);
       if (kv && kv.value) {
         const key = kv.desc.toUpperCase();
-        if (key === 'LYRICS' || key === 'UNSYNCEDLYRICS' || key === 'SYNCEDLYRICS' || key === 'SYNCED_LYRICS') {
+        if (
+          key === 'LYRICS' ||
+          key === 'UNSYNCEDLYRICS' ||
+          key === 'SYNCEDLYRICS' ||
+          key === 'SYNCED_LYRICS' ||
+          key === 'LRC' ||
+          key === 'LYRICS_TEXT'
+        ) {
           out.lyrics = pickBetterLyrics(out.lyrics, kv.value);
         }
       }
@@ -349,6 +416,21 @@ export async function readAudioTags(blob: Blob, filename: string): Promise<Parse
       const fullBuf =
         blob.size <= 16 * 1024 * 1024 ? new Uint8Array(await blob.arrayBuffer()) : headBuf;
       parseMp4Ilst(fullBuf, 0, fullBuf.length, parsed);
+    }
+
+    if ((!parsed.title || !parsed.artist || !parsed.album) && blob.size >= 128) {
+      try {
+        const tail = new Uint8Array(await blob.slice(blob.size - 128, blob.size).arrayBuffer());
+        if (tail.length === 128 && tail[0] === 0x54 && tail[1] === 0x41 && tail[2] === 0x47) {
+          const td = new TextDecoder('iso-8859-1');
+          const clean = (s: number, e: number) => td.decode(tail.slice(s, e)).replace(/[\0 ]+$/, '').trim();
+          if (!parsed.title) parsed.title = clean(3, 33);
+          if (!parsed.artist) parsed.artist = clean(33, 63);
+          if (!parsed.album) parsed.album = clean(63, 93);
+        }
+      } catch {
+        // ignore ID3v1 tail read failure
+      }
     }
 
     return {

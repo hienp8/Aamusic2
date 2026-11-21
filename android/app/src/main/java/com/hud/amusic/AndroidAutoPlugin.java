@@ -1,6 +1,7 @@
 package com.hud.amusic;
 
 import android.content.Intent;
+import android.os.Build;
 import android.util.Base64;
 
 import com.getcapacitor.JSObject;
@@ -18,7 +19,9 @@ public class AndroidAutoPlugin extends Plugin implements AutoBridge.Listener {
     @Override
     public void load() {
         super.load();
+        AutoBridge.get().init(getContext());
         AutoBridge.get().setJsReady(true);
+        AutoBridge.get().setAppInForeground(true);
         AutoBridge.get().addListener(this);
         try {
             Intent svc = new Intent(getContext(), MusicService.class);
@@ -28,7 +31,21 @@ public class AndroidAutoPlugin extends Plugin implements AutoBridge.Listener {
     }
 
     @Override
+    protected void handleOnResume() {
+        super.handleOnResume();
+        AutoBridge.get().setJsReady(true);
+        AutoBridge.get().setAppInForeground(true);
+    }
+
+    @Override
+    protected void handleOnPause() {
+        AutoBridge.get().setAppInForeground(false);
+        super.handleOnPause();
+    }
+
+    @Override
     protected void handleOnDestroy() {
+        AutoBridge.get().setAppInForeground(false);
         AutoBridge.get().setJsReady(false);
         AutoBridge.get().removeListener(this);
         super.handleOnDestroy();
@@ -70,6 +87,7 @@ public class AndroidAutoPlugin extends Plugin implements AutoBridge.Listener {
         snap.capEnabled = capEn != null && capEn;
         Boolean capAlw = call.getBoolean("capAlways");
         snap.capAlways = capAlw != null && capAlw;
+        snap.fromFallback = false;
 
         AutoBridge.get().updatePlayback(snap);
         call.resolve();
@@ -104,7 +122,11 @@ public class AndroidAutoPlugin extends Plugin implements AutoBridge.Listener {
         try {
             Intent svc = new Intent(getContext(), MusicService.class);
             svc.setAction(MusicService.ACTION_STOP_SERVICE);
-            getContext().startService(svc);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                getContext().startService(svc);
+            } else {
+                getContext().startService(svc);
+            }
         } catch (Exception ignored) {
         }
         call.resolve();
