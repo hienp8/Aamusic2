@@ -544,6 +544,9 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
                     }
                 }
             }
+            // Bản final để dùng trong lambda (tránh lỗi "must be final or effectively final")
+            final boolean isOnlineCtxFinal = isOnlineCtx;
+
             long waitMs = jsFg ? (isOnlineCtx ? 3200L : 1400L) : (isOnlineCtx ? 2600L : 850L);
             Runnable verify = () -> {
                 pendingVerifyTask = null;
@@ -553,7 +556,7 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
                     if (!jsUpdated) {
                         handleFallbackAction(action, mediaId, seekPosMs);
                     }
-                } else if (!cur.isPlaying && (!isOnlineCtx || !jsUpdated)) {
+                } else if (!cur.isPlaying && (!isOnlineCtxFinal || !jsUpdated)) {
                     handleFallbackAction(action, mediaId, seekPosMs);
                 }
             };
