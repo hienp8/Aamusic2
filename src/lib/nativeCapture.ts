@@ -46,6 +46,7 @@ export interface ScreenCapturePluginInterface {
     mode: string;
   }>;
   openAccessibilitySettings(): Promise<{ opened: boolean }>;
+  openAppInfoSettings(): Promise<{ opened: boolean }>;
   startCapture(opts: CaptureConfigInput): Promise<{
     started: boolean;
     needProjection?: boolean;

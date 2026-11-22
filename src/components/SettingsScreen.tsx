@@ -24,6 +24,7 @@ import {
 import { useMusic } from '../context/MusicContext';
 import { ScreenCapture } from '../lib/nativeCapture';
 import { isNativeAndroid } from '../lib/nativeMusic';
+import type { DownloadQuality } from '../types';
 import {
   CSection,
   CheckRow,
@@ -309,11 +310,17 @@ export const SettingsScreen: React.FC = () => {
                 <span>{a11yEnabled ? 'Trợ năng: Đã bật' : 'Bật Trợ năng (không cần hỏi lại)'}</span>
               </SoftBtn>
             )}
+            {isNativeAndroid() && a11ySupported && !a11yEnabled && (
+              <SoftBtn onClick={() => void ScreenCapture.openAppInfoSettings()}>
+                <ShieldCheck size={15} className="text-[#FF7A18]" />
+                <span>Mở Thông tin ứng dụng</span>
+              </SoftBtn>
+            )}
             <SoftBtn onClick={setSpeedAppPreset}>Mẫu khung chuẩn</SoftBtn>
           </div>
           {isNativeAndroid() && a11ySupported && !a11yEnabled && (
             <p className="text-[11px] text-[#8B93A1] leading-relaxed">
-              Mẹo (Android 11+ chưa Root): Bật Trợ năng cho Amusic để tự đọc màn hình app tốc độ ngay khi kết nối Android Auto mà không hiện hộp thoại xác nhận &quot;Chụp, ghi hoặc chiếu màn hình&quot;.
+              Nếu mục Trợ năng cho Amusic bị mờ trên Android 13+/One UI: bấm &quot;Mở Thông tin ứng dụng&quot; &gt; menu ⋮ góc trên &gt; &quot;Cho phép cài đặt bị hạn chế&quot;, rồi quay lại bật Trợ năng để chụp màn hình tự động mà không hiện hộp thoại xác nhận.
             </p>
           )}
 
@@ -399,13 +406,13 @@ export const SettingsScreen: React.FC = () => {
           )}
 
           <div className="flex flex-wrap items-center gap-2 pt-1">
-            <GradBtn onClick={() => void startNativeCapture(false, true)}>
+            <GradBtn onClick={() => void startNativeCapture(false, false)}>
               <Play size={14} />
               <span>Bắt đầu chụp</span>
             </GradBtn>
             <SoftBtn onClick={() => void startProjectionCapture()}>
               <Camera size={15} />
-              <span>Chụp màn hình (Không Root)</span>
+              <span>Chụp thủ công (Hộp thoại Android)</span>
             </SoftBtn>
             <SoftBtn onClick={() => triggerMockCapture()}>
               <MonitorSmartphone size={15} />
@@ -602,6 +609,33 @@ export const SettingsScreen: React.FC = () => {
             <span>
               Trình duyệt hỗ trợ đọc &amp; ghi tag ID3v2 vào file MP3 (lưu trong IndexedDB hoặc tải về)
             </span>
+          </div>
+
+          <p className="font-semibold text-sm text-white pt-2">Chất lượng tải nhạc online (chỉ âm thanh)</p>
+          <div className="flex flex-wrap items-center gap-2">
+            {(
+              [
+                { id: '320', label: '320kbps' },
+                { id: '128', label: '128kbps' },
+                { id: 'best', label: 'Cao nhất (M4A/MP3)' },
+              ] as Array<{ id: DownloadQuality; label: string }>
+            ).map((qOpt) => {
+              const active = (settings.dlQuality || '320') === qOpt.id;
+              return (
+                <button
+                  key={qOpt.id}
+                  type="button"
+                  onClick={() => updateSettings({ dlQuality: qOpt.id })}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[#FF7A18]/20 border-[#FF7A18]/50 text-[#FF7A18]'
+                      : 'bg-white/[0.04] border-white/[0.08] text-white/80 hover:text-white'
+                  }`}
+                >
+                  {qOpt.label}
+                </button>
+              );
+            })}
           </div>
 
           <p className="font-semibold text-sm text-white pt-2">Lời bài hát</p>

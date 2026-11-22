@@ -303,17 +303,25 @@ async function probeStreamUrl(url: string, ua: string, referer?: string): Promis
   try {
     const headers: Record<string, string> = {
       'User-Agent': ua,
+      Accept: '*/*',
       Range: 'bytes=0-1023',
     };
     if (referer) headers.Referer = referer;
     const r = await fetch(url, { headers, signal: AbortSignal.timeout(5000) });
     if (!r.ok && r.status !== 206) return false;
     const ct = (r.headers.get('content-type') || '').toLowerCase();
-    if (ct.startsWith('text/html')) return false;
+    if (ct.startsWith('text/html') || ct.includes('mpegurl')) return false;
     try {
-      await r.body?.cancel();
+      const reader = r.body?.getReader();
+      if (reader) {
+        const { value } = await reader.read();
+        await reader.cancel().catch(() => {});
+        if (!value || value.length === 0) return false;
+        const head = Buffer.from(value.subarray(0, 16)).toString('ascii').trim();
+        if (head.startsWith('<') || head.startsWith('#EXTM3U')) return false;
+      }
     } catch {
-      // ignore
+      // ignore body inspect cancel error
     }
     return true;
   } catch {
@@ -326,14 +334,14 @@ function pickAudioByQuality<T extends { bitrate?: number; mimeType?: string }>(
   quality: string
 ): T[] {
   const sorted = [...list].sort((a, b) => {
+    const ma = a.mimeType?.includes('audio/mp4') || a.mimeType?.includes('audio/mpeg') ? 1 : 0;
+    const mb = b.mimeType?.includes('audio/mp4') || b.mimeType?.includes('audio/mpeg') ? 1 : 0;
+    if (ma !== mb) return mb - ma;
     const ba = a.bitrate ?? 0;
     const bb = b.bitrate ?? 0;
     if (quality === '128') {
       return Math.abs(ba - 128000) - Math.abs(bb - 128000);
     }
-    const ma = a.mimeType?.includes('audio/mp4') ? 1 : 0;
-    const mb = b.mimeType?.includes('audio/mp4') ? 1 : 0;
-    if (ma !== mb) return mb - ma;
     return bb - ba;
   });
   return sorted;
@@ -342,7 +350,7 @@ function pickAudioByQuality<T extends { bitrate?: number; mimeType?: string }>(
 async function resolveYouTubeMusic(videoId: string, title: string, artist: string, quality = '320') {
   let streamUrl = '';
   let mimeType = 'audio/mp4';
-  let userAgent = IOS_UA;
+  let userAgent = ANDROID_VR_UA;
   let lyricsText = '';
 
   const ytClients: Array<{
@@ -351,21 +359,6 @@ async function resolveYouTubeMusic(videoId: string, title: string, artist: strin
     origin: string;
     client: Record<string, unknown>;
   }> = [
-    {
-      endpoint: 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
-      ua: IOS_UA,
-      origin: 'https://www.youtube.com',
-      client: {
-        clientName: 'IOS',
-        clientVersion: '19.29.1',
-        deviceMake: 'Apple',
-        deviceModel: 'iPhone16,2',
-        osName: 'iPhone',
-        osVersion: '17.5.1.21F90',
-        hl: 'vi',
-        gl: 'VN',
-      },
-    },
     {
       endpoint: 'https://music.youtube.com/youtubei/v1/player?prettyPrint=false',
       ua: ANDROID_VR_UA,
@@ -392,6 +385,21 @@ async function resolveYouTubeMusic(videoId: string, title: string, artist: strin
         osName: 'Android',
         osVersion: '14',
         androidSdkVersion: 34,
+        hl: 'vi',
+        gl: 'VN',
+      },
+    },
+    {
+      endpoint: 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+      ua: IOS_UA,
+      origin: 'https://www.youtube.com',
+      client: {
+        clientName: 'IOS',
+        clientVersion: '19.29.1',
+        deviceMake: 'Apple',
+        deviceModel: 'iPhone16,2',
+        osName: 'iPhone',
+        osVersion: '17.5.1.21F90',
         hl: 'vi',
         gl: 'VN',
       },
@@ -427,7 +435,7 @@ async function resolveYouTubeMusic(videoId: string, title: string, artist: strin
         (f) => typeof f.mimeType === 'string' && f.mimeType.startsWith('audio/') && typeof f.url === 'string' && f.url
       );
       const ordered = pickAudioByQuality(formats, quality);
-      for (const cand of ordered.slice(0, 3)) {
+      for (const cand of ordered.slice(0, 4)) {
         if (!cand.url) continue;
         if (await probeStreamUrl(cand.url, cfg.ua)) {
           streamUrl = cand.url;

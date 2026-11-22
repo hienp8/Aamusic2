@@ -214,7 +214,15 @@ function isDirtyMeta(s: string): boolean {
   const t = s.trim();
   if (!t) return false;
   if (t.includes('\ufffd') || t.toLowerCase() === '<unknown>') return true;
-  if (t.includes('??') || /\?[A-Za-z\u00C0-\u1EF9]{1,3}/.test(t) || /[¿¬»«£¤¥¦§¨©ª±µ¶·¸¹º¼½¾]/.test(t)) {
+  if (/[\u0000-\u001F\u007F]/.test(t)) return true;
+  if (/[\u2200-\u27BF\uE000-\uF8FF]/.test(t)) return true;
+  if (/^[\\+%<>]/.test(t) || /[<>]$/.test(t)) return true;
+  if (
+    t.includes('??') ||
+    /\?[A-Za-z\u00C0-\u1EF9]{1,3}/.test(t) ||
+    /%[A-Za-z\u00C0-\u1EF9]/.test(t) ||
+    /[¿¬»«£¤¥¦§¨©ª±µ¶·¸¹º¼½¾]/.test(t)
+  ) {
     return true;
   }
   return false;
@@ -329,6 +337,8 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [playbackError, setPlaybackError] = useState('');
   const clearPlaybackError = useCallback(() => setPlaybackError(''), []);
   const onlineRetryRef = useRef<{ id: string; stage: number }>({ id: '', stage: 0 });
+  const localRetryIdRef = useRef('');
+  const playSeqRef = useRef(0);
   const currentRef = useRef<Song | null>(null);
   const positionMsRef = useRef(0);
   positionMsRef.current = positionMs;
@@ -601,12 +611,16 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const startTrackAt = useCallback(
     async (list: Song[], idx: number, startPosMs = 0, autoPlay = true) => {
       if (idx < 0 || idx >= list.length) return;
+      const reqId = ++playSeqRef.current;
       const target = list[idx];
       setCurrentQueueIndex(idx);
       setPositionMs(startPosMs);
       setDurationMs(target.durationMs || 0);
       setPlaybackError('');
       onlineRetryRef.current = { id: target.id, stage: 0 };
+      localRetryIdRef.current = '';
+      engineRef.current?.setLocalDirectFallback(false);
+
       if (target.streaming) {
         if (target.source && target.source !== 'radio' && target.source !== 'local' && target.externalId) {
           let playUrl = target.streamUrl || '';
@@ -627,10 +641,12 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 },
                 settings.dlQuality
               );
+              if (reqId !== playSeqRef.current) return;
               playUrl = resolved.streamUrl;
               ua = resolved.userAgent;
               lyrText = resolved.lyricsText || '';
             } catch (err) {
+              if (reqId !== playSeqRef.current) return;
               playUrl = '';
               if (autoPlay) {
                 setPlaybackError(err instanceof Error ? err.message : 'Không tìm được link phát cho bài hát này');
@@ -639,12 +655,16 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           }
           if (lyrText.trim()) {
             await dbStore.saveLyricsText(target.id, lyrText);
-            await refreshLyricsForCurrent(target);
+            if (reqId === playSeqRef.current) {
+              await refreshLyricsForCurrent(target);
+            }
           }
+          if (reqId !== playSeqRef.current) return;
           if (playUrl) {
             const alreadyProxied =
               playUrl.startsWith('/api/online/proxy') || playUrl.includes('/online-proxy?');
             const finalUrl = alreadyProxied ? playUrl : await buildPlayableStreamUrl(playUrl, ua);
+            if (reqId !== playSeqRef.current) return;
             await engineRef.current?.loadSource(finalUrl, true, startPosMs, autoPlay, true);
             return;
           }
@@ -658,15 +678,21 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       } else {
         const blob = await dbStore.getAudioBlob(target.id);
+        if (reqId !== playSeqRef.current) return;
         if (blob) {
           const url = URL.createObjectURL(blob);
           await engineRef.current?.loadSource(url, false, startPosMs, autoPlay);
         } else if (target.nativeUri && isNativeAndroid()) {
           const srv = await ensureNativeServerUrl();
+          if (reqId !== playSeqRef.current) return;
           if (srv) {
             const url = `${srv}/stream?uri=${encodeURIComponent(target.nativeUri)}`;
             await engineRef.current?.loadSource(url, false, startPosMs, autoPlay);
+          } else if (autoPlay) {
+            setPlaybackError('Không kết nối được bộ phát nhạc nội bộ. Hãy thử chọn lại thư mục nhạc.');
           }
+        } else if (autoPlay) {
+          setPlaybackError('Không tìm thấy file âm thanh cho bài hát này.');
         }
       }
     },
@@ -779,13 +805,19 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
     eng.onError = () => {
       const cur = currentRef.current;
+      if (!cur) return;
+
       if (
-        cur?.streaming &&
+        cur.streaming &&
         (cur.source === 'ytmusic' || cur.source === 'zingmp3' || cur.source === 'nhaccuatui') &&
         cur.externalId
       ) {
         const onlineSrc = cur.source;
-        if (onlineRetryRef.current.id === cur.id && onlineRetryRef.current.stage === 0) {
+        if (onlineRetryRef.current.id !== cur.id) {
+          onlineRetryRef.current = { id: cur.id, stage: 0 };
+        }
+
+        if (onlineRetryRef.current.stage === 0) {
           onlineRetryRef.current.stage = 1;
           void (async () => {
             try {
@@ -802,18 +834,114 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 },
                 settings.dlQuality
               );
+              if (currentRef.current?.id !== cur.id) return;
               const freshUrl = await buildPlayableStreamUrl(resolved.streamUrl, resolved.userAgent);
+              if (currentRef.current?.id !== cur.id) return;
               await eng.loadSource(freshUrl, true, positionMsRef.current, true, true);
+              return;
             } catch {
+              // Advance to Stage 2 cross-source search mirror fallback
+            }
+
+            if (currentRef.current?.id !== cur.id) return;
+            onlineRetryRef.current.stage = 2;
+            try {
+              const q = `${cur.title} ${cur.artist}`.trim();
+              const hits = await searchOnlineTracks('all', q);
+              const altHits = hits
+                .filter((h) => h.id !== cur.id)
+                .sort((a, b) => (a.source === onlineSrc ? 1 : 0) - (b.source === onlineSrc ? 1 : 0))
+                .slice(0, 4);
+              for (const alt of altHits) {
+                try {
+                  const resAlt = await resolveOnlineTrack(alt, settings.dlQuality);
+                  if (currentRef.current?.id !== cur.id) return;
+                  const altUrl = await buildPlayableStreamUrl(resAlt.streamUrl, resAlt.userAgent);
+                  if (currentRef.current?.id !== cur.id) return;
+                  await eng.loadSource(altUrl, true, 0, true, true);
+                  return;
+                } catch {
+                  // try next candidate
+                }
+              }
+            } catch {
+              // ignore search error
+            }
+            if (currentRef.current?.id === cur.id) {
               setPlaybackError('Không phát được bài hát online này. Hãy thử chuyển nguồn hoặc bài khác.');
             }
           })();
           return;
         }
+
+        if (onlineRetryRef.current.stage === 1) {
+          onlineRetryRef.current.stage = 2;
+          void (async () => {
+            try {
+              const q = `${cur.title} ${cur.artist}`.trim();
+              const hits = await searchOnlineTracks('all', q);
+              const altHits = hits
+                .filter((h) => h.id !== cur.id)
+                .sort((a, b) => (a.source === onlineSrc ? 1 : 0) - (b.source === onlineSrc ? 1 : 0))
+                .slice(0, 4);
+              for (const alt of altHits) {
+                try {
+                  const resAlt = await resolveOnlineTrack(alt, settings.dlQuality);
+                  if (currentRef.current?.id !== cur.id) return;
+                  const altUrl = await buildPlayableStreamUrl(resAlt.streamUrl, resAlt.userAgent);
+                  if (currentRef.current?.id !== cur.id) return;
+                  await eng.loadSource(altUrl, true, 0, true, true);
+                  return;
+                } catch {
+                  // try next candidate
+                }
+              }
+            } catch {
+              // ignore
+            }
+            if (currentRef.current?.id === cur.id) {
+              setPlaybackError('Không phát được bài hát online này (lỗi nguồn phát hoặc định dạng).');
+            }
+          })();
+          return;
+        }
+
         setPlaybackError('Không phát được bài hát online này (lỗi nguồn phát hoặc định dạng).');
+        return;
+      }
+
+      // Local track fallback (refresh loopback HTTP server URL and bypass AudioContext WebAudio graph if WebView CORS/codec stalled)
+      if (!cur.streaming) {
+        if (localRetryIdRef.current !== cur.id) {
+          localRetryIdRef.current = cur.id;
+          void (async () => {
+            if (cur.nativeUri && isNativeAndroid()) {
+              nativeServerUrlRef.current = '';
+              const srv = await ensureNativeServerUrl();
+              if (srv && currentRef.current?.id === cur.id) {
+                eng.setLocalDirectFallback(true);
+                const url = `${srv}/stream?uri=${encodeURIComponent(cur.nativeUri)}`;
+                await eng.loadSource(url, false, positionMsRef.current, true);
+                return;
+              }
+            } else if (cur.hasLocalBlob) {
+              const blob = await dbStore.getAudioBlob(cur.id);
+              if (blob && currentRef.current?.id === cur.id) {
+                eng.setLocalDirectFallback(true);
+                await eng.loadSource(URL.createObjectURL(blob), false, positionMsRef.current, true);
+                return;
+              }
+            }
+            if (currentRef.current?.id === cur.id) {
+              setPlaybackError('Không thể phát file nhạc này từ thiết bị.');
+            }
+          })();
+          return;
+        }
+        setPlaybackError('Không thể phát file nhạc này (định dạng hoặc tệp bị lỗi).');
       }
     };
-  }, [seeking, playNextTrack, settings.dlQuality]);
+  }, [seeking, playNextTrack, settings.dlQuality, ensureNativeServerUrl]);
 
   // Register Android / Web Back navigation handler
   useEffect(() => {
@@ -1125,6 +1253,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const pickClean = (a?: string, b?: string, fb = '') => {
           if (a && !isDirtyMeta(a)) return a;
           if (b && !isDirtyMeta(b)) return b;
+          if (fb && !isDirtyMeta(fb)) return fb;
           return a || b || fb;
         };
         const song: Song = {
@@ -1760,22 +1889,9 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const toSaveSongs: Song[] = [];
     const newLyricsMap: Record<string, string> = {};
 
-    // Probe native Android audio files missing cover, synced lyrics, or core/dirty metadata
+    // Probe ALL native Android audio files so fixed tag/lyric parser repairs previously misread cache
     const nativeTargets = isNativeAndroid()
-      ? list.filter((s) => {
-          if (!s.nativeUri) return false;
-          const curLyr = lyricsMap[s.id] ?? '';
-          const needCover = !coversMap[s.id] && !s.hasNativeCover;
-          const needLyrics = Lrc.kind(curLyr) < 2;
-          const needMeta =
-            !s.title.trim() ||
-            !s.artist.trim() ||
-            !s.album.trim() ||
-            isDirtyMeta(s.title) ||
-            isDirtyMeta(s.artist) ||
-            isDirtyMeta(s.album);
-          return needCover || needLyrics || needMeta;
-        })
+      ? list.filter((s) => Boolean(s.nativeUri))
       : [];
 
     // Also probe local IndexedDB blobs that might be missing cover/lyrics/metadata
@@ -1789,7 +1905,8 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         !s.artist.trim() ||
         !s.album.trim() ||
         isDirtyMeta(s.title) ||
-        isDirtyMeta(s.artist)
+        isDirtyMeta(s.artist) ||
+        isDirtyMeta(s.album)
       );
     });
 
@@ -1809,16 +1926,29 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           for (const s of chunk) {
             const hit = s.nativeUri ? byUri.get(s.nativeUri) : undefined;
             if (!hit) continue;
-            probedById.set(s.id, hit);
+            const guessed = guessFromPath(s.path);
+            const cleanField = (cand: string | undefined, prev: string, fb: string) => {
+              if (cand && !isDirtyMeta(cand)) return cand;
+              if (prev && !isDirtyMeta(prev)) return prev;
+              if (fb && !isDirtyMeta(fb)) return fb;
+              return '';
+            };
             const hitLyr = hit.lyrics?.trim() ?? '';
             if (hitLyr && Lrc.kind(hitLyr) >= Lrc.kind(lyricsMap[s.id] ?? '')) {
               lyricsMap[s.id] = hitLyr;
               newLyricsMap[s.id] = hitLyr;
             }
-            const nextTitle = !s.title.trim() || isDirtyMeta(s.title) ? hit.title || s.title : s.title;
-            const nextArtist = !s.artist.trim() || isDirtyMeta(s.artist) ? hit.artist || s.artist : s.artist;
-            const nextAlbum = !s.album.trim() || isDirtyMeta(s.album) ? hit.album || s.album : s.album;
+            const nextTitle = cleanField(hit.title, s.title, guessed.title) || s.title;
+            const nextArtist = cleanField(hit.artist, s.artist, guessed.artist);
+            const nextAlbum = cleanField(hit.album, s.album, '');
             const nextHasCover = Boolean(hit.hasCover || s.hasNativeCover);
+            probedById.set(s.id, {
+              title: nextTitle,
+              artist: nextArtist,
+              album: nextAlbum,
+              hasCover: nextHasCover,
+              lyrics: lyricsMap[s.id] ?? '',
+            });
             if (
               nextHasCover !== Boolean(s.hasNativeCover) ||
               nextTitle !== s.title ||
@@ -1944,9 +2074,18 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const song = songById(st.id);
       if (song) {
         const guessed = guessFromPath(st.path);
-        const baseTitle = st.title.trim() || guessed.title;
-        const baseArtist = st.artist.trim() || guessed.artist;
-        const needMeta = !st.title.trim() || !st.artist.trim() || !st.album.trim() || !st.hasCover;
+        const rawTitle = st.title.trim() && !isDirtyMeta(st.title) ? st.title.trim() : guessed.title;
+        const rawArtist = st.artist.trim() && !isDirtyMeta(st.artist) ? st.artist.trim() : guessed.artist;
+        const baseTitle = isDirtyMeta(rawTitle) ? '' : rawTitle;
+        const baseArtist = isDirtyMeta(rawArtist) ? '' : rawArtist;
+        const needMeta =
+          !st.title.trim() ||
+          !st.artist.trim() ||
+          !st.album.trim() ||
+          !st.hasCover ||
+          isDirtyMeta(st.title) ||
+          isDirtyMeta(st.artist) ||
+          isDirtyMeta(st.album);
 
         let hit = null;
         if (needMeta && baseTitle) {
@@ -1955,21 +2094,21 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
         let newTitle = !st.title.trim() || isDirtyMeta(st.title) ? (hit?.title || baseTitle || null) : null;
         let newArtist = !st.artist.trim() || isDirtyMeta(st.artist) ? (hit?.artist || baseArtist || null) : null;
-        const newAlbum = !st.album.trim() ? (hit?.album || null) : null;
+        const newAlbum = !st.album.trim() || isDirtyMeta(st.album) ? (hit?.album || null) : null;
         const artUrl = !st.hasCover ? (hit?.artUrl ?? null) : null;
 
-        const candT = newTitle || baseTitle;
-        const candA = newArtist || baseArtist;
-        if (hasHan(candT) || hasHan(candA)) {
+        const candT = newTitle && !isDirtyMeta(newTitle) ? newTitle : baseTitle;
+        const candA = newArtist && !isDirtyMeta(newArtist) ? newArtist : baseArtist;
+        if ((candT && hasHan(candT)) || (candA && hasHan(candA))) {
           const loc = await Net.localizeZhTrackMeta(candT, candA);
-          if (loc.tagTitle && loc.tagTitle !== st.title) newTitle = loc.tagTitle;
-          if (loc.tagArtist && loc.tagArtist !== st.artist) newArtist = loc.tagArtist;
+          if (loc.tagTitle && loc.tagTitle !== st.title && !isDirtyMeta(loc.tagTitle)) newTitle = loc.tagTitle;
+          if (loc.tagArtist && loc.tagArtist !== st.artist && !isDirtyMeta(loc.tagArtist)) newArtist = loc.tagArtist;
         }
 
         let lyr = null;
         if (st.lyricKind !== 2) {
-          const t = newTitle || baseTitle;
-          const a = newArtist || baseArtist;
+          const t = (newTitle && !isDirtyMeta(newTitle) ? newTitle : '') || baseTitle;
+          const a = (newArtist && !isDirtyMeta(newArtist) ? newArtist : '') || baseArtist;
           if (t) {
             const r = await Net.lyricsAll(t, a, newAlbum || st.album, Math.round(song.durationMs / 1000), settings.webSrc);
             if (r && (r.synced || st.lyricKind === 0)) lyr = r;
@@ -2608,9 +2747,12 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const playOnlineTrack = useCallback(
     async (track: OnlineTrack, suggestions: OnlineTrack[] = []) => {
+      const reqId = ++playSeqRef.current;
       setPlaybackError('');
       setScreen(0);
       onlineRetryRef.current = { id: track.id, stage: 0 };
+      localRetryIdRef.current = '';
+      engineRef.current?.setLocalDirectFallback(false);
 
       const extraSongs: Song[] = [];
       const seenIds = new Set<string>([track.id]);
@@ -2623,6 +2765,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       try {
         const { song, resolvedUrl } = await onlineTrackToSong(track);
+        if (reqId !== playSeqRef.current) return;
         const playableSong: Song = { ...song, streamUrl: resolvedUrl };
         const initialQueue = [playableSong, ...extraSongs];
         setQueue(initialQueue);
@@ -2631,6 +2774,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setPositionMs(0);
         setDurationMs(playableSong.durationMs || 0);
         await engineRef.current?.loadSource(resolvedUrl, true, 0, true, true);
+        if (reqId !== playSeqRef.current) return;
         await refreshLyricsForCurrent(playableSong);
 
         if (extraSongs.length < 3) {

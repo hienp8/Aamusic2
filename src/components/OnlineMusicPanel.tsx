@@ -14,16 +14,10 @@ import {
 import { useMusic } from '../context/MusicContext';
 import { fmtTime } from '../lib/lrc';
 import { searchOnlineTracks } from '../lib/onlineMusic';
-import type { DownloadQuality, OnlineSource, OnlineTrack } from '../types';
+import type { OnlineSource, OnlineTrack } from '../types';
 import { GradBtn, PlayingBars } from './UiPrimitives';
 
 type SourceFilter = OnlineSource | 'all';
-
-const QUALITY_OPTIONS: Array<{ id: DownloadQuality; label: string }> = [
-  { id: '320', label: '320kbps' },
-  { id: '128', label: '128kbps' },
-  { id: 'best', label: 'Cao nhất (M4A/MP3)' },
-];
 
 const SOURCE_OPTIONS: Array<{ id: SourceFilter; label: string }> = [
   { id: 'all', label: 'Tất cả' },
@@ -84,8 +78,6 @@ export const OnlineMusicPanel: React.FC = () => {
   const {
     current,
     isPlaying,
-    settings,
-    updateSettings,
     downloadingIds,
     downloadedIds,
     playOnlineTrack,
@@ -240,30 +232,6 @@ export const OnlineMusicPanel: React.FC = () => {
                 }`}
               >
                 {opt.label}
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Audio Download Quality Selector (audio-only) */}
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-          <span className="text-[11px] text-[#8B93A1] whitespace-nowrap shrink-0 mr-0.5">
-            Chất lượng nhạc tải:
-          </span>
-          {QUALITY_OPTIONS.map((qOpt) => {
-            const active = (settings.dlQuality || '320') === qOpt.id;
-            return (
-              <button
-                key={qOpt.id}
-                type="button"
-                onClick={() => updateSettings({ dlQuality: qOpt.id })}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap shrink-0 border transition-colors cursor-pointer ${
-                  active
-                    ? 'bg-[#FF7A18]/20 border-[#FF7A18]/50 text-[#FF7A18]'
-                    : 'bg-white/[0.04] border-white/[0.08] text-[#B0B6C0] hover:text-white'
-                }`}
-              >
-                {qOpt.label}
               </button>
             );
           })}

@@ -15,6 +15,7 @@ import android.media.Image;
 import android.media.ImageReader;
 import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -255,6 +256,23 @@ public class ScreenCapturePlugin extends Plugin {
     }
 
     @PluginMethod
+    public void openAppInfoSettings(PluginCall call) {
+        try {
+            Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+            intent.setData(Uri.parse("package:" + getContext().getPackageName()));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            JSObject ret = new JSObject();
+            ret.put("opened", true);
+            call.resolve(ret);
+        } catch (Exception e) {
+            JSObject ret = new JSObject();
+            ret.put("opened", false);
+            call.resolve(ret);
+        }
+    }
+
+    @PluginMethod
     public void startCapture(PluginCall call) {
         readConfigFromCall(call);
         workerPool.execute(() -> {
@@ -305,6 +323,18 @@ public class ScreenCapturePlugin extends Plugin {
                 return;
             }
 
+            boolean accSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R;
+            boolean accEnabled = AmusicCaptureAccessibilityService.isServiceEnabled(getContext());
+            if (accSupported && accEnabled && !AmusicCaptureAccessibilityService.isReady()) {
+                for (int w = 0; w < 6 && !AmusicCaptureAccessibilityService.isReady(); w++) {
+                    try {
+                        Thread.sleep(100);
+                    } catch (InterruptedException ignored) {
+                        break;
+                    }
+                }
+            }
+
             if (AmusicCaptureAccessibilityService.isReady()) {
                 stopInternal(false);
                 capturing = true;
@@ -322,21 +352,25 @@ public class ScreenCapturePlugin extends Plugin {
                 ret.put("started", true);
                 ret.put("mode", "accessibility");
                 ret.put("accessibilityEnabled", true);
-                ret.put("message", "Đang tự động chụp " + (activePkg.isEmpty() ? "ứng dụng tốc độ" : activePkg) + " (Trợ năng - Không cần xác nhận)");
+                ret.put("message", "Đang tự động chụp " + (activePkg.isEmpty() ? "ứng dụng tốc độ" : activePkg) + " (Trợ năng - Không hỏi xác nhận)");
                 call.resolve(ret);
                 return;
             }
 
-            boolean accSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R;
-            boolean accEnabled = AmusicCaptureAccessibilityService.isServiceEnabled(getContext());
             JSObject ret = new JSObject();
             ret.put("started", false);
             ret.put("needAccessibility", accSupported && !accEnabled);
             ret.put("accessibilityEnabled", accEnabled);
-            ret.put("needProjection", true);
-            ret.put("message", accSupported
-                    ? "Bật Trợ năng (Amusic Chụp HUD) 1 lần trong Cài đặt để chụp tự động không cần hộp thoại xác nhận."
-                    : "Thiết bị chưa cấp quyền root cho Amusic. Bấm \"Chụp thủ công (Hộp thoại)\" để cấp quyền quay màn hình Android.");
+            ret.put("needProjection", !accSupported);
+            String msg;
+            if (accSupported && accEnabled) {
+                msg = "Trợ năng đã bật nhưng hệ thống vừa ngắt kết nối. Vào Cài đặt > Trợ năng tắt rồi bật lại \"Amusic Chụp HUD\" để chụp không cần xác nhận.";
+            } else if (accSupported) {
+                msg = "Chưa bật Trợ năng \"Amusic Chụp HUD\". Bật Trợ năng 1 lần để tự chụp mà không bao giờ hiện hộp thoại xác nhận.";
+            } else {
+                msg = "Thiết bị chưa cấp quyền Root (và Android < 11 không hỗ trợ Trợ năng chụp màn hình). Dùng nút \"Chụp thủ công (Hộp thoại Android)\" nếu muốn chụp theo phiên.";
+            }
+            ret.put("message", msg);
             call.resolve(ret);
         });
     }
@@ -684,7 +718,7 @@ public class ScreenCapturePlugin extends Plugin {
                         return;
                     }
                     long now = System.currentTimeMillis();
-                    if (now - lastAccCaptureMs < 1050L) {
+                    if (now - lastAccCaptureMs < 1150L) {
                         return;
                     }
                     lastAccCaptureMs = now;

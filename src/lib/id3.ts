@@ -134,7 +134,14 @@ function decodeText(encoding: number, bytes: Uint8Array): string {
       } else if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
         decoded = new TextDecoder('utf-16be').decode(bytes.slice(2)).replace(/\0+$/, '');
       } else {
-        decoded = new TextDecoder('utf-16le').decode(bytes).replace(/\0+$/, '');
+        let evenZeros = 0;
+        let oddZeros = 0;
+        for (let i = 0; i + 1 < bytes.length; i += 2) {
+          if (bytes[i] === 0 && bytes[i + 1] !== 0) evenZeros++;
+          if (bytes[i + 1] === 0 && bytes[i] !== 0) oddZeros++;
+        }
+        const encName = evenZeros > oddZeros ? 'utf-16be' : 'utf-16le';
+        decoded = new TextDecoder(encName).decode(bytes).replace(/\0+$/, '');
       }
       return recoverMojibake(decoded);
     }
@@ -420,12 +427,11 @@ function parseFlac(buf: Uint8Array): Partial<ParsedAudioTags> {
       if (p + 4 <= block.length) {
         const count = dv.getUint32(p, true);
         p += 4;
-        const td = new TextDecoder('utf-8');
         for (let i = 0; i < count && p + 4 <= block.length; i++) {
           const cLen = dv.getUint32(p, true);
           p += 4;
           if (p + cLen > block.length) break;
-          const entry = td.decode(block.slice(p, p + cLen));
+          const entry = decodeBytesSmart(block.slice(p, p + cLen));
           p += cLen;
           const eq = entry.indexOf('=');
           if (eq <= 0) continue;

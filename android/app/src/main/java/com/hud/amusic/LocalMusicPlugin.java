@@ -30,6 +30,7 @@ import org.json.JSONObject;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
 import java.io.File;
@@ -38,6 +39,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.io.SequenceInputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -108,8 +110,14 @@ public class LocalMusicPlugin extends Plugin {
     }
 
     private synchronized void startLocalHttpServer() {
-        if (serverRunning && serverPort > 0) return;
+        if (serverRunning && serverPort > 0 && serverSocket != null && !serverSocket.isClosed()) return;
         try {
+            if (serverSocket != null) {
+                try {
+                    serverSocket.close();
+                } catch (IOException ignored) {
+                }
+            }
             serverSocket = new ServerSocket(0, 64, InetAddress.getByName("127.0.0.1"));
             serverPort = serverSocket.getLocalPort();
             serverRunning = true;
@@ -132,9 +140,10 @@ public class LocalMusicPlugin extends Plugin {
     }
 
     private void handleHttpClient(Socket socket) {
-        try (Socket s = socket;
-             BufferedReader reader = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.US_ASCII));
-             OutputStream out = s.getOutputStream()) {
+        try (Socket s = socket) {
+            s.setSoTimeout(30000);
+            BufferedReader reader = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.US_ASCII));
+            OutputStream out = s.getOutputStream();
 
             String requestLine = reader.readLine();
             if (requestLine == null || requestLine.isEmpty()) return;
@@ -238,6 +247,7 @@ public class LocalMusicPlugin extends Plugin {
                 conn.setReadTimeout(20000);
                 conn.setRequestMethod("HEAD".equals(method) ? "HEAD" : "GET");
                 conn.setRequestProperty("User-Agent", ua);
+                conn.setRequestProperty("Accept", "*/*");
                 if (host.contains("nct.vn") || host.contains("nhaccuatui")) {
                     conn.setRequestProperty("Referer", "https://www.nhaccuatui.com/");
                 } else if (host.contains("zmdcdn") || host.contains("zingmp3")) {
@@ -260,11 +270,21 @@ public class LocalMusicPlugin extends Plugin {
                     curUrl = new java.net.URL(parsed, loc).toString();
                     continue;
                 }
+                if (code < 200 || code >= 400) {
+                    writeStatus(out, code == 403 ? "403 Forbidden" : (code == 404 ? "404 Not Found" : "502 Bad Gateway"));
+                    return;
+                }
                 String ct = conn.getContentType();
-                if (ct == null || ct.isEmpty()) ct = "audio/mpeg";
+                if (ct == null || ct.isEmpty() || ct.toLowerCase(Locale.ROOT).startsWith("text/html")) {
+                    if (ct != null && ct.toLowerCase(Locale.ROOT).startsWith("text/html")) {
+                        writeStatus(out, "502 Bad Gateway");
+                        return;
+                    }
+                    ct = "audio/mpeg";
+                }
                 long contentLen = conn.getContentLengthLong();
                 String contentRange = conn.getHeaderField("Content-Range");
-                String statusStr = code == 206 ? "206 Partial Content" : (code >= 200 && code < 300 ? "200 OK" : (code + " Upstream"));
+                String statusStr = code == 206 ? "206 Partial Content" : "200 OK";
                 StringBuilder hdr = new StringBuilder();
                 hdr.append("HTTP/1.1 ").append(statusStr).append("\r\n");
                 hdr.append("Content-Type: ").append(ct).append("\r\n");
@@ -279,7 +299,7 @@ public class LocalMusicPlugin extends Plugin {
                 hdr.append("Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges, Content-Type\r\n");
                 hdr.append("Connection: close\r\n\r\n");
                 out.write(hdr.toString().getBytes(StandardCharsets.US_ASCII));
-                if (!"HEAD".equals(method) && code >= 200 && code < 400) {
+                if (!"HEAD".equals(method)) {
                     try (InputStream is = conn.getInputStream()) {
                         byte[] buf = new byte[16384];
                         int r;
@@ -302,11 +322,42 @@ public class LocalMusicPlugin extends Plugin {
         }
     }
 
+    private static String inferAudioMime(ContentResolver cr, Uri uri, String rawMime) {
+        String m = rawMime == null ? "" : rawMime.trim().toLowerCase(Locale.ROOT);
+        if (m.startsWith("audio/") && !m.equals("audio/octet-stream") && !m.equals("audio/*")) {
+            return rawMime;
+        }
+        String name = "";
+        try (Cursor c = cr.query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) name = safeTrim(c.getString(idx));
+            }
+        } catch (Exception ignored) {
+        }
+        String target = (!name.isEmpty() ? name : String.valueOf(uri)).toLowerCase(Locale.ROOT);
+        if (target.endsWith(".flac")) return "audio/flac";
+        if (target.endsWith(".m4a") || target.endsWith(".mp4")) return "audio/mp4";
+        if (target.endsWith(".ogg") || target.endsWith(".oga")) return "audio/ogg";
+        if (target.endsWith(".opus")) return "audio/opus";
+        if (target.endsWith(".wav")) return "audio/wav";
+        if (target.endsWith(".aac")) return "audio/aac";
+        if (target.endsWith(".wma")) return "audio/x-ms-wma";
+        return "audio/mpeg";
+    }
+
     private void serveAudioStream(OutputStream out, String method, Uri uri, String rangeHeader) throws IOException {
         ContentResolver cr = getContext().getContentResolver();
         long totalLen = querySize(cr, uri);
-        String mime = cr.getType(uri);
-        if (mime == null || mime.isEmpty()) mime = "audio/mpeg";
+        if (totalLen <= 0) {
+            try (ParcelFileDescriptor statPfd = cr.openFileDescriptor(uri, "r")) {
+                if (statPfd != null && statPfd.getStatSize() > 0) {
+                    totalLen = statPfd.getStatSize();
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        String mime = inferAudioMime(cr, uri, cr.getType(uri));
 
         if (totalLen <= 0) {
             byte[] allBytes = readAllBytes(cr, uri);
@@ -329,6 +380,7 @@ public class LocalMusicPlugin extends Plugin {
                 hdr.append("Content-Range: bytes ").append(start).append("-").append(end).append("/").append(totalLen).append("\r\n");
             }
             hdr.append("Access-Control-Allow-Origin: *\r\n");
+            hdr.append("Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges, Content-Type\r\n");
             hdr.append("Connection: close\r\n\r\n");
             out.write(hdr.toString().getBytes(StandardCharsets.US_ASCII));
             if (!"HEAD".equals(method)) {
@@ -353,29 +405,52 @@ public class LocalMusicPlugin extends Plugin {
             hdr.append("Content-Range: bytes ").append(start).append("-").append(end).append("/").append(totalLen).append("\r\n");
         }
         hdr.append("Access-Control-Allow-Origin: *\r\n");
+        hdr.append("Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges, Content-Type\r\n");
         hdr.append("Connection: close\r\n\r\n");
         out.write(hdr.toString().getBytes(StandardCharsets.US_ASCII));
 
         if (!"HEAD".equals(method)) {
-            try (InputStream is = cr.openInputStream(uri)) {
-                if (is != null) {
-                    long toSkip = start;
-                    while (toSkip > 0) {
-                        long skipped = is.skip(toSkip);
-                        if (skipped <= 0) {
-                            if (is.read() == -1) break;
-                            toSkip--;
-                        } else {
-                            toSkip -= skipped;
+            boolean servedViaPfd = false;
+            try (ParcelFileDescriptor pfd = cr.openFileDescriptor(uri, "r")) {
+                if (pfd != null) {
+                    try (FileInputStream fis = new FileInputStream(pfd.getFileDescriptor())) {
+                        FileChannel ch = fis.getChannel();
+                        if (start > 0) ch.position(start);
+                        byte[] buf = new byte[32768];
+                        ByteBuffer bb = ByteBuffer.wrap(buf);
+                        long remaining = len;
+                        while (remaining > 0) {
+                            bb.clear();
+                            bb.limit((int) Math.min(buf.length, remaining));
+                            int read = ch.read(bb);
+                            if (read <= 0) break;
+                            out.write(buf, 0, read);
+                            remaining -= read;
                         }
+                        servedViaPfd = true;
                     }
-                    byte[] buf = new byte[16384];
-                    long remaining = len;
-                    while (remaining > 0) {
-                        int read = is.read(buf, 0, (int) Math.min(buf.length, remaining));
-                        if (read == -1) break;
-                        out.write(buf, 0, read);
-                        remaining -= read;
+                }
+            } catch (Exception ignored) {
+            }
+
+            if (!servedViaPfd) {
+                try (InputStream is = cr.openInputStream(uri)) {
+                    if (is != null) {
+                        long toSkip = start;
+                        byte[] skipBuf = new byte[8192];
+                        while (toSkip > 0) {
+                            int r = is.read(skipBuf, 0, (int) Math.min(skipBuf.length, toSkip));
+                            if (r == -1) break;
+                            toSkip -= r;
+                        }
+                        byte[] buf = new byte[32768];
+                        long remaining = len;
+                        while (remaining > 0) {
+                            int read = is.read(buf, 0, (int) Math.min(buf.length, remaining));
+                            if (read == -1) break;
+                            out.write(buf, 0, read);
+                            remaining -= read;
+                        }
                     }
                 }
             }
@@ -737,8 +812,10 @@ public class LocalMusicPlugin extends Plugin {
                     Uri trackUri = Uri.parse(uriStr);
                     HeaderTagMeta meta = inspectHeaderTags(cr, trackUri, name);
 
-                    // Always fall back to Android MediaMetadataRetriever if cover or basic tags were missed
-                    if (!meta.hasCover || meta.title.isEmpty() || meta.artist.isEmpty() || meta.album.isEmpty()) {
+                    // Fall back to Android MediaMetadataRetriever if cover or basic tags were missed
+                    if (!meta.hasCover || meta.title.isEmpty() || isDirtyText(meta.title)
+                            || meta.artist.isEmpty() || isDirtyText(meta.artist)
+                            || meta.album.isEmpty() || isDirtyText(meta.album)) {
                         try {
                             if (mmr == null) mmr = new MediaMetadataRetriever();
                             mmr.setDataSource(ctx, trackUri);
@@ -770,6 +847,20 @@ public class LocalMusicPlugin extends Plugin {
                             }
                         }
                     }
+
+                    if (isDirtyText(meta.title) || isDirtyText(meta.artist)) {
+                        String stem = baseNameRaw(name);
+                        int sep = stem.indexOf(" - ");
+                        if (sep > 0) {
+                            String fnTitle = stem.substring(0, sep).trim();
+                            String fnArtist = stem.substring(sep + 3).trim();
+                            if (isDirtyText(meta.title) && !fnTitle.isEmpty()) meta.title = fnTitle;
+                            if (isDirtyText(meta.artist) && !fnArtist.isEmpty()) meta.artist = fnArtist;
+                        } else if (isDirtyText(meta.title) && !stem.isEmpty()) {
+                            meta.title = stem;
+                        }
+                    }
+                    if (isDirtyText(meta.album)) meta.album = "";
 
                     // Check sibling / tree sidecar .lrc if embedded lyrics are absent or unsynced
                     if (meta.lyrics.isEmpty() || !LRC_SYNC_RE.matcher(meta.lyrics).find()) {
@@ -1076,15 +1167,19 @@ public class LocalMusicPlugin extends Plugin {
     private static boolean isDirtyText(String s) {
         if (s == null) return true;
         String t = s.trim();
-        if (t.isEmpty()) return true;
+        if (t.isEmpty() || "<unknown>".equalsIgnoreCase(t)) return true;
         if (t.indexOf('\uFFFD') >= 0) return true;
         if (DIRTY_Q_ISOLATED.matcher(t).find()) return true;
+        if (t.startsWith("\\") || t.contains("\\f") || t.contains("\\u") || t.endsWith("<") || t.endsWith(">")) return true;
+        if (t.matches("^[+%\\\\].*")) return true;
         int latinExt = 0;
         for (int i = 0; i < t.length(); i++) {
             char c = t.charAt(i);
+            if (c < 0x20) return true;
+            if ((c >= 0x2200 && c <= 0x27BF) || (c >= 0xE000 && c <= 0xF8FF)) return true;
             if (c >= 0x80 && c <= 0xFF) latinExt++;
         }
-        return latinExt > 0 && latinExt * 2 >= t.length() && t.matches(".*[¿¡×÷ØøÞþðÐ].*");
+        return latinExt > 0 && (latinExt * 2 >= t.length() || t.matches(".*[¿¡×÷ØøÞþðÐ¤¦§¨©ª¬®¯±µ¶·¸¹º¼½¾].*"));
     }
 
     private static String findSiblingLrcText(Context ctx, ContentResolver cr, Uri trackUri, String nameHint) {
@@ -1160,9 +1255,15 @@ public class LocalMusicPlugin extends Plugin {
                 int n = readUpTo(bis, head12, 0, 12);
                 if (n >= 4) {
                     if (head12[0] == 'I' && head12[1] == 'D' && head12[2] == '3' && n >= 10) {
-                        parseId3Stream(head12, bis, out);
+                        InputStream id3BodyStream = n > 10
+                                ? new SequenceInputStream(new ByteArrayInputStream(head12, 10, n - 10), bis)
+                                : bis;
+                        parseId3Stream(head12, id3BodyStream, out);
                     } else if (head12[0] == 'f' && head12[1] == 'L' && head12[2] == 'a' && head12[3] == 'C') {
-                        parseFlacStream(bis, out);
+                        InputStream flacStream = n > 4
+                                ? new SequenceInputStream(new ByteArrayInputStream(head12, 4, n - 4), bis)
+                                : bis;
+                        parseFlacStream(flacStream, out);
                     } else if (head12[0] == 'O' && head12[1] == 'g' && head12[2] == 'g' && head12[3] == 'S') {
                         parseOggStream(head12, n, bis, out);
                     } else if (n >= 8 && head12[4] == 'f' && head12[5] == 't' && head12[6] == 'y' && head12[7] == 'p') {
@@ -1364,7 +1465,7 @@ public class LocalMusicPlugin extends Plugin {
                 int toSkip = ver == 4 ? Math.max(4, extSize) : (4 + Math.max(0, extSize));
                 if (toSkip < body.length) startPos = toSkip;
             }
-            parseId3FramesFromBytes(body, startPos, ver, ver == 4, out);
+            parseId3FramesFromBytes(body, startPos, ver, ver == 4, globalUnsync, out);
             return;
         }
 
@@ -1451,7 +1552,7 @@ public class LocalMusicPlugin extends Plugin {
         return true;
     }
 
-    private static void parseId3FramesFromBytes(byte[] body, int startPos, int ver, boolean frameUnsyncCheck, HeaderTagMeta out) {
+    private static void parseId3FramesFromBytes(byte[] body, int startPos, int ver, boolean frameUnsyncCheck, boolean globalUnsync, HeaderTagMeta out) {
         int pos = startPos;
         int end = body.length;
         int frameHdrLen = ver == 2 ? 6 : 10;
@@ -1503,7 +1604,7 @@ public class LocalMusicPlugin extends Plugin {
 
             byte[] data = new byte[fSize];
             System.arraycopy(body, dataStart, data, 0, fSize);
-            if (frameUnsyncCheck && (fFlags & 0x02) != 0) {
+            if (frameUnsyncCheck && ((fFlags & 0x02) != 0 || globalUnsync)) {
                 data = undoUnsync(data);
             }
             handleId3Frame(id, data, out);
@@ -1636,7 +1737,13 @@ public class LocalMusicPlugin extends Plugin {
                 cs = StandardCharsets.UTF_16BE;
                 off += 2;
             } else {
-                cs = StandardCharsets.UTF_16LE;
+                int evenZeros = 0;
+                int oddZeros = 0;
+                for (int i = start; i + 1 < end; i += 2) {
+                    if (buf[i] == 0 && buf[i + 1] != 0) evenZeros++;
+                    if (buf[i + 1] == 0 && buf[i] != 0) oddZeros++;
+                }
+                cs = evenZeros > oddZeros ? StandardCharsets.UTF_16BE : StandardCharsets.UTF_16LE;
             }
         } else if (enc == 2) {
             cs = StandardCharsets.UTF_16BE;
@@ -1708,7 +1815,7 @@ public class LocalMusicPlugin extends Plugin {
             int cLen = readUint32LEInt(block, p);
             p += 4;
             if (cLen <= 0 || p + cLen > limit) break;
-            String entry = new String(block, p, cLen, StandardCharsets.UTF_8);
+            String entry = decodeSmartBytes(block, p, p + cLen);
             p += cLen;
             int eq = entry.indexOf('=');
             if (eq <= 0) continue;

@@ -859,7 +859,7 @@ public class OnlineMusicPlugin extends Plugin {
         HttpURLConnection conn = null;
         try {
             String curUrl = urlStr;
-            for (int hop = 0; hop < 4; hop++) {
+            for (int hop = 0; hop < 5; hop++) {
                 URL parsed = new URL(curUrl);
                 conn = (HttpURLConnection) parsed.openConnection();
                 conn.setInstanceFollowRedirects(false);
@@ -867,6 +867,7 @@ public class OnlineMusicPlugin extends Plugin {
                 conn.setReadTimeout(6000);
                 conn.setRequestMethod("GET");
                 conn.setRequestProperty("User-Agent", ua != null && !ua.isEmpty() ? ua : UA_DESKTOP);
+                conn.setRequestProperty("Accept", "*/*");
                 conn.setRequestProperty("Range", "bytes=0-1023");
                 if ("nhaccuatui".equals(source)) conn.setRequestProperty("Referer", "https://www.nhaccuatui.com/");
                 else if ("zingmp3".equals(source)) conn.setRequestProperty("Referer", "https://zingmp3.vn/");
@@ -883,7 +884,15 @@ public class OnlineMusicPlugin extends Plugin {
                 }
                 if (code != 200 && code != 206) return false;
                 String ct = conn.getContentType();
-                if (ct != null && ct.toLowerCase(Locale.ROOT).contains("text/html")) return false;
+                String lowerCt = ct == null ? "" : ct.toLowerCase(Locale.ROOT);
+                if (lowerCt.contains("text/html") || lowerCt.contains("mpegurl")) return false;
+                try (InputStream is = conn.getInputStream()) {
+                    byte[] sample = new byte[64];
+                    int r = is.read(sample);
+                    if (r <= 0) return false;
+                    String head = new String(sample, 0, Math.min(r, 16), StandardCharsets.US_ASCII).trim();
+                    if (head.startsWith("<") || head.startsWith("#EXTM3U")) return false;
+                }
                 return true;
             }
             return false;
@@ -927,12 +936,12 @@ public class OnlineMusicPlugin extends Plugin {
             musicClient.put("hl", "vi");
             musicClient.put("gl", "VN");
 
-            JSONObject[] clients = new JSONObject[]{iosClient, vrClient, musicClient};
-            String[] uas = new String[]{UA_IOS, UA_ANDROID_VR, UA_ANDROID_MUSIC};
+            JSONObject[] clients = new JSONObject[]{vrClient, musicClient, iosClient};
+            String[] uas = new String[]{UA_ANDROID_VR, UA_ANDROID_MUSIC, UA_IOS};
             String[] endpoints = new String[]{
-                    "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
                     "https://music.youtube.com/youtubei/v1/player?prettyPrint=false",
-                    "https://music.youtube.com/youtubei/v1/player?prettyPrint=false"
+                    "https://music.youtube.com/youtubei/v1/player?prettyPrint=false",
+                    "https://www.youtube.com/youtubei/v1/player?prettyPrint=false"
             };
 
             for (int cIdx = 0; cIdx < clients.length && out.getString("streamUrl", "").isEmpty(); cIdx++) {
@@ -962,10 +971,10 @@ public class OnlineMusicPlugin extends Plugin {
                         String mt = f.optString("mimeType", "");
                         String url = f.optString("url", "");
                         if (!mt.startsWith("audio/") || url.isEmpty()) continue;
-                        cands.add(new AudioCand(url, mt.split(";")[0].trim(), f.optInt("bitrate", 0), mt.contains("audio/mp4")));
+                        cands.add(new AudioCand(url, mt.split(";")[0].trim(), f.optInt("bitrate", 0), mt.contains("audio/mp4") || mt.contains("audio/mpeg")));
                     }
                     sortAudioCandidates(cands, quality);
-                    for (int i = 0; i < Math.min(3, cands.size()); i++) {
+                    for (int i = 0; i < Math.min(4, cands.size()); i++) {
                         AudioCand cand = cands.get(i);
                         if (probeStreamUrl(cand.url, uas[cIdx], "ytmusic")) {
                             out.put("streamUrl", cand.url);
@@ -1204,8 +1213,12 @@ public class OnlineMusicPlugin extends Plugin {
                     String chosen = "128".equals(quality)
                             ? (ok128 ? s128 : (ok320 ? s320 : ""))
                             : (ok320 ? s320 : (ok128 ? s128 : ""));
-                    if (chosen.startsWith("http")) {
+                    if (chosen.startsWith("http") && probeStreamUrl(chosen, UA_DESKTOP, "zingmp3")) {
                         out.put("streamUrl", chosen);
+                        out.put("mimeType", "audio/mpeg");
+                        out.put("userAgent", UA_DESKTOP);
+                    } else if (!chosen.equals(s128) && ok128 && probeStreamUrl(s128, UA_DESKTOP, "zingmp3")) {
+                        out.put("streamUrl", s128);
                         out.put("mimeType", "audio/mpeg");
                         out.put("userAgent", UA_DESKTOP);
                     }
@@ -1354,7 +1367,7 @@ public class OnlineMusicPlugin extends Plugin {
                             }
                         }
                     }
-                    if (!stream.isEmpty()) {
+                    if (!stream.isEmpty() && probeStreamUrl(stream, UA_DESKTOP, "nhaccuatui")) {
                         out.put("streamUrl", stream);
                         out.put("mimeType", "audio/mpeg");
                         out.put("userAgent", UA_DESKTOP);
@@ -1368,6 +1381,17 @@ public class OnlineMusicPlugin extends Plugin {
                 }
             }
         } catch (Exception ignored) {
+        }
+        if (out.getString("streamUrl", "").isEmpty() && !title.isEmpty()) {
+            JSObject fb = fallbackAudioSearch(title, artist, quality);
+            if (fb != null) {
+                out.put("streamUrl", fb.getString("streamUrl", ""));
+                out.put("mimeType", fb.getString("mimeType", "audio/mpeg"));
+                out.put("userAgent", fb.getString("userAgent", UA_DESKTOP));
+                if (out.getString("lyricsText", "").isEmpty()) {
+                    out.put("lyricsText", fb.getString("lyricsText", ""));
+                }
+            }
         }
         if (out.getString("lyricsText", "").isEmpty() && !title.isEmpty()) {
             String lrc = fetchLrcLib(title, artist);
