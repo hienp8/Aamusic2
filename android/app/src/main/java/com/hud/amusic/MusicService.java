@@ -529,7 +529,21 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
         boolean needsPlaybackVerify = "playMediaId".equals(action) || "play".equals(action)
                 || "togglePlay".equals(action) || "next".equals(action) || "prev".equals(action);
         if (needsPlaybackVerify && mainHandler != null) {
-            long waitMs = jsFg ? 1300L : 700L;
+            boolean isOnlineCtx = false;
+            AutoBridge.StateSnapshot beforeSnap = AutoBridge.get().getPlaybackCopy();
+            String checkId = "playMediaId".equals(action)
+                    ? (mediaId.startsWith("song:") ? mediaId.substring(5) : mediaId)
+                    : safe(beforeSnap.songId);
+            if (!checkId.isEmpty()) {
+                for (AutoBridge.TrackEntry t : getEffectiveTracks()) {
+                    if (checkId.equals(t.id)) {
+                        isOnlineCtx = (t.externalId != null && !t.externalId.isEmpty())
+                                || (t.uri != null && t.uri.startsWith("http"));
+                        break;
+                    }
+                }
+            }
+            long waitMs = jsFg ? (isOnlineCtx ? 3200L : 1400L) : (isOnlineCtx ? 2600L : 850L);
             Runnable verify = () -> {
                 pendingVerifyTask = null;
                 AutoBridge.StateSnapshot cur = AutoBridge.get().getPlaybackCopy();
@@ -538,7 +552,7 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
                     if (!jsUpdated) {
                         handleFallbackAction(action, mediaId, seekPosMs);
                     }
-                } else if (!cur.isPlaying) {
+                } else if (!cur.isPlaying && (!isOnlineCtx || !jsUpdated)) {
                     handleFallbackAction(action, mediaId, seekPosMs);
                 }
             };
@@ -632,8 +646,13 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
     private synchronized void playFallbackTrack(AutoBridge.TrackEntry t) {
         if (t == null) return;
         String playUri = safe(t.uri);
-        if (playUri.isEmpty() && t.externalId != null && !t.externalId.isEmpty()) {
-            playUri = OnlineMusicPlugin.resolveStreamUrlBlocking(t.source, t.externalId, t.title, t.artist);
+        String streamUa = "";
+        if ((playUri.isEmpty() || playUri.contains("/online-proxy")) && t.externalId != null && !t.externalId.isEmpty()) {
+            String[] resolved = OnlineMusicPlugin.resolveStreamForService(t.source, t.externalId, t.title, t.artist);
+            if (!resolved[0].isEmpty()) {
+                playUri = resolved[0];
+                streamUa = resolved[1];
+            }
         }
         if (playUri.isEmpty()) {
             lastErrorMessage = "Bài hát chưa có nguồn phát khả dụng";
@@ -652,7 +671,18 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
                     .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                     .build());
             if (playUri.startsWith("http://") || playUri.startsWith("https://")) {
-                mp.setDataSource(playUri);
+                Map<String, String> hdrs = new HashMap<>();
+                if (!streamUa.isEmpty()) hdrs.put("User-Agent", streamUa);
+                String lower = playUri.toLowerCase(Locale.ROOT);
+                if (lower.contains("googlevideo") || lower.contains("youtube")) {
+                    hdrs.put("Referer", "https://www.youtube.com/");
+                    hdrs.put("Origin", "https://www.youtube.com");
+                } else if (lower.contains("zmdcdn") || lower.contains("zingmp3")) {
+                    hdrs.put("Referer", "https://zingmp3.vn/");
+                } else if (lower.contains("nct.vn") || lower.contains("nhaccuatui")) {
+                    hdrs.put("Referer", "https://www.nhaccuatui.com/");
+                }
+                mp.setDataSource(getApplicationContext(), Uri.parse(playUri), hdrs);
             } else {
                 mp.setDataSource(getApplicationContext(), Uri.parse(playUri));
             }

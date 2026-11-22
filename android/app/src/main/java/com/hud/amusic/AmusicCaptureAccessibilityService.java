@@ -59,7 +59,20 @@ public class AmusicCaptureAccessibilityService extends AccessibilityService {
     }
 
     public static String getLastWindowPackage() {
-        return lastWindowPackage;
+        String p = lastWindowPackage;
+        if ((p == null || p.isEmpty()) && sInstance != null) {
+            try {
+                android.view.accessibility.AccessibilityNodeInfo root = sInstance.getRootInActiveWindow();
+                if (root != null && root.getPackageName() != null) {
+                    p = root.getPackageName().toString().trim();
+                    if (!"com.android.systemui".equals(p)) {
+                        lastWindowPackage = p;
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return p == null ? "" : p;
     }
 
     public static boolean isReady() {

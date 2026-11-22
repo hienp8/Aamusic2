@@ -214,14 +214,15 @@ function isDirtyMeta(s: string): boolean {
   const t = s.trim();
   if (!t) return false;
   if (t.includes('\ufffd') || t.toLowerCase() === '<unknown>') return true;
-  if (/[\u0000-\u001F\u007F]/.test(t)) return true;
+  if (/[\u0000-\u001F\u007F-\u009F]/.test(t)) return true;
   if (/[\u2200-\u27BF\uE000-\uF8FF]/.test(t)) return true;
-  if (/^[\\+%<>]/.test(t) || /[<>]$/.test(t)) return true;
+  if (/^[+%\\<>]/.test(t) || /[<>]$/.test(t)) return true;
+  if (/(?:[A-Z]{2}[\u00E0-\u00FF]|[a-z][A-Z](?:\s|$).*[\u0080-\u00FF]|\+[\u4E00-\u9FFF])/.test(t)) return true;
   if (
     t.includes('??') ||
     /\?[A-Za-z\u00C0-\u1EF9]{1,3}/.test(t) ||
     /%[A-Za-z\u00C0-\u1EF9]/.test(t) ||
-    /[¿¬»«£¤¥¦§¨©ª±µ¶·¸¹º¼½¾]/.test(t)
+    /[¿¡¬»«£¤¥¦§¨©ª±µ¶·¸¹º¼½¾×÷ØøÞþðÐ]/.test(t)
   ) {
     return true;
   }
@@ -421,7 +422,10 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const getTitle = useCallback(
     (s: Song) => {
       const e = edits[s.id];
-      return e?.title?.trim() ? e.title : s.title;
+      if (e?.title?.trim() && !isDirtyMeta(e.title)) return e.title;
+      if (s.title.trim() && !isDirtyMeta(s.title)) return s.title;
+      const g = guessFromPath(s.path);
+      return g.title || s.path.split('/').pop()?.replace(/\.[^.]+$/, '') || 'Không rõ tên';
     },
     [edits, editsVersion]
   );
@@ -429,8 +433,10 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const getArtist = useCallback(
     (s: Song) => {
       const e = edits[s.id];
-      const base = e?.artist?.trim() ? e.artist : s.artist;
-      return base.trim() ? base : 'Không rõ nghệ sĩ';
+      if (e?.artist?.trim() && !isDirtyMeta(e.artist)) return e.artist;
+      if (s.artist.trim() && !isDirtyMeta(s.artist)) return s.artist;
+      const g = guessFromPath(s.path);
+      return g.artist && !isDirtyMeta(g.artist) ? g.artist : 'Không rõ nghệ sĩ';
     },
     [edits, editsVersion]
   );
@@ -438,8 +444,9 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const getAlbum = useCallback(
     (s: Song) => {
       const e = edits[s.id];
-      const base = e?.album?.trim() ? e.album : s.album;
-      return base.trim() ? base : 'Không rõ album';
+      if (e?.album?.trim() && !isDirtyMeta(e.album)) return e.album;
+      if (s.album.trim() && !isDirtyMeta(s.album)) return s.album;
+      return 'Không rõ album';
     },
     [edits, editsVersion]
   );
@@ -706,9 +713,44 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       await cleanupDemoTracks();
       const rawLoaded = await dbStore.getAllSongs();
       if (!active) return;
-      const { uniqueSongs: loaded, duplicateIds } = dedupeSongList(rawLoaded);
+      const { uniqueSongs: deduped, duplicateIds } = dedupeSongList(rawLoaded);
       if (duplicateIds.length > 0) {
         await dbStore.deleteSongsBatch(duplicateIds);
+      }
+      // Clean any corrupted cached tag edits or dirty song metadata from older scans
+      const storedEdits = prefsStore.getEdits();
+      let editsChanged = false;
+      const cleanEdits: Record<string, TagEditEntry> = {};
+      for (const [id, ent] of Object.entries(storedEdits)) {
+        const nextEnt: TagEditEntry = {
+          title: ent.title && !isDirtyMeta(ent.title) ? ent.title : '',
+          artist: ent.artist && !isDirtyMeta(ent.artist) ? ent.artist : '',
+          album: ent.album && !isDirtyMeta(ent.album) ? ent.album : '',
+        };
+        if (nextEnt.title !== ent.title || nextEnt.artist !== ent.artist || nextEnt.album !== ent.album) {
+          editsChanged = true;
+        }
+        if (nextEnt.title || nextEnt.artist || nextEnt.album) cleanEdits[id] = nextEnt;
+      }
+      if (editsChanged) {
+        prefsStore.saveEdits(cleanEdits);
+        setEdits(cleanEdits);
+      }
+      const repaired: Song[] = [];
+      const loaded = deduped.map((s) => {
+        if (!isDirtyMeta(s.title) && !isDirtyMeta(s.artist) && !isDirtyMeta(s.album)) return s;
+        const g = guessFromPath(s.path);
+        const cleanSong: Song = {
+          ...s,
+          title: s.title.trim() && !isDirtyMeta(s.title) ? s.title : (g.title || s.path.split('/').pop()?.replace(/\.[^.]+$/, '') || s.title),
+          artist: s.artist.trim() && !isDirtyMeta(s.artist) ? s.artist : g.artist,
+          album: s.album.trim() && !isDirtyMeta(s.album) ? s.album : '',
+        };
+        repaired.push(cleanSong);
+        return cleanSong;
+      });
+      if (repaired.length > 0) {
+        await dbStore.saveSongsBatch(repaired, {});
       }
       if (!active) return;
       setAllSongs(loaded);
@@ -1992,9 +2034,16 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             lyricsMap[s.id] = hitLyr;
             newLyricsMap[s.id] = hitLyr;
           }
-          const nextTitle = !s.title.trim() || isDirtyMeta(s.title) ? parsed.title || s.title : s.title;
-          const nextArtist = !s.artist.trim() || isDirtyMeta(s.artist) ? parsed.artist || s.artist : s.artist;
-          const nextAlbum = !s.album.trim() || isDirtyMeta(s.album) ? parsed.album || s.album : s.album;
+          const guessed = guessFromPath(s.path);
+          const pickClean = (a: string, b: string, fb: string) => {
+            if (a.trim() && !isDirtyMeta(a)) return a.trim();
+            if (b.trim() && !isDirtyMeta(b)) return b.trim();
+            if (fb.trim() && !isDirtyMeta(fb)) return fb.trim();
+            return '';
+          };
+          const nextTitle = pickClean(s.title, parsed.title, guessed.title) || s.title;
+          const nextArtist = pickClean(s.artist, parsed.artist, guessed.artist);
+          const nextAlbum = pickClean(s.album, parsed.album, '');
           probedById.set(s.id, {
             title: nextTitle,
             artist: nextArtist,
@@ -2023,6 +2072,9 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setAllSongs((prev) => prev.map((s) => updatedMap.get(s.id) ?? s));
         await loadAllCovers(nextAll);
       }
+      if (currentRef.current && newLyricsMap[currentRef.current.id]) {
+        void refreshLyricsForCurrent(currentRef.current);
+      }
     }
 
     const out: TagState[] = [];
@@ -2033,12 +2085,16 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const cov = coversMap[s.id];
       const lyr = lyricsMap[s.id] ?? probe?.lyrics ?? '';
       const hasCover = Boolean(cov || (probe ? probe.hasCover : s.hasNativeCover) || s.artworkUrl);
+      const e = edits[s.id];
+      const safeTitle = (e?.title?.trim() && !isDirtyMeta(e.title) ? e.title.trim() : '') || probe?.title || (isDirtyMeta(s.title) ? guessFromPath(s.path).title : s.title);
+      const safeArtist = (e?.artist?.trim() && !isDirtyMeta(e.artist) ? e.artist.trim() : '') || probe?.artist || (isDirtyMeta(s.artist) ? guessFromPath(s.path).artist : s.artist);
+      const safeAlbum = (e?.album?.trim() && !isDirtyMeta(e.album) ? e.album.trim() : '') || probe?.album || (isDirtyMeta(s.album) ? '' : s.album);
       out.push({
         id: s.id,
         path: s.path,
-        title: edits[s.id]?.title?.trim() || probe?.title || s.title,
-        artist: edits[s.id]?.artist?.trim() || probe?.artist || s.artist,
-        album: edits[s.id]?.album?.trim() || probe?.album || s.album,
+        title: safeTitle,
+        artist: safeArtist,
+        album: safeAlbum,
         hasCover,
         lyricKind: Lrc.kind(lyr),
         ok: true,
@@ -2099,7 +2155,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
         const candT = newTitle && !isDirtyMeta(newTitle) ? newTitle : baseTitle;
         const candA = newArtist && !isDirtyMeta(newArtist) ? newArtist : baseArtist;
-        if ((candT && hasHan(candT)) || (candA && hasHan(candA))) {
+        if (((candT && hasHan(candT) && !isDirtyMeta(candT)) || (candA && hasHan(candA) && !isDirtyMeta(candA)))) {
           const loc = await Net.localizeZhTrackMeta(candT, candA);
           if (loc.tagTitle && loc.tagTitle !== st.title && !isDirtyMeta(loc.tagTitle)) newTitle = loc.tagTitle;
           if (loc.tagArtist && loc.tagArtist !== st.artist && !isDirtyMeta(loc.tagArtist)) newArtist = loc.tagArtist;

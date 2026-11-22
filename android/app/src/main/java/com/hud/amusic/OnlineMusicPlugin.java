@@ -868,11 +868,13 @@ public class OnlineMusicPlugin extends Plugin {
                 conn.setRequestMethod("GET");
                 conn.setRequestProperty("User-Agent", ua != null && !ua.isEmpty() ? ua : UA_DESKTOP);
                 conn.setRequestProperty("Accept", "*/*");
+                conn.setRequestProperty("Accept-Encoding", "identity");
                 conn.setRequestProperty("Range", "bytes=0-1023");
                 if ("nhaccuatui".equals(source)) conn.setRequestProperty("Referer", "https://www.nhaccuatui.com/");
                 else if ("zingmp3".equals(source)) conn.setRequestProperty("Referer", "https://zingmp3.vn/");
                 else if (parsed.getHost() != null && (parsed.getHost().contains("googlevideo") || parsed.getHost().contains("youtube"))) {
                     conn.setRequestProperty("Referer", "https://www.youtube.com/");
+                    conn.setRequestProperty("Origin", "https://www.youtube.com");
                 }
                 int code = conn.getResponseCode();
                 if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
@@ -1053,8 +1055,8 @@ public class OnlineMusicPlugin extends Plugin {
             }
             if (out.getString("streamUrl", "").isEmpty()) {
                 List<JSObject> zHits = searchZingMp3(qStr);
-                if (!zHits.isEmpty()) {
-                    String zId = zHits.get(0).getString("externalId", "");
+                for (int zi = 0; zi < Math.min(3, zHits.size()) && out.getString("streamUrl", "").isEmpty(); zi++) {
+                    String zId = zHits.get(zi).getString("externalId", "");
                     if (!zId.isEmpty()) {
                         JSObject zRes = resolveZingMp3(zId, "", "", quality);
                         String chosen = zRes.getString("streamUrl", "");
@@ -1410,7 +1412,7 @@ public class OnlineMusicPlugin extends Plugin {
         return null;
     }
 
-    public static String resolveStreamUrlBlocking(String source, String id, String title, String artist) {
+    public static String[] resolveStreamForService(String source, String id, String title, String artist) {
         try {
             OnlineMusicPlugin helper = new OnlineMusicPlugin();
             JSObject res = helper.resolveTrackInternal(
@@ -1422,11 +1424,16 @@ public class OnlineMusicPlugin extends Plugin {
             );
             if (res != null) {
                 String u = res.getString("streamUrl", "");
-                if (u != null && !u.isEmpty()) return u;
+                String ua = res.getString("userAgent", UA_DESKTOP);
+                if (u != null && !u.isEmpty()) return new String[]{u, ua == null ? UA_DESKTOP : ua};
             }
         } catch (Exception ignored) {
         }
-        return "";
+        return new String[]{"", UA_DESKTOP};
+    }
+
+    public static String resolveStreamUrlBlocking(String source, String id, String title, String artist) {
+        return resolveStreamForService(source, id, title, artist)[0];
     }
 
     private JSObject fallbackAudioSearch(String title, String artist, String quality) {

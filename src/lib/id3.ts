@@ -48,9 +48,31 @@ function tryDecodeStrict(encoding: string, bytes: Uint8Array): string | null {
   }
 }
 
-function decodeBytesSmart(rawBytes: Uint8Array): string {
+function decodeBytesSmart(rawBytes: Uint8Array, isLyrics = false): string {
   const bytes = trimTrailingNul(rawBytes);
   if (bytes.length === 0) return '';
+  if (bytes.length >= 2 && ((bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff))) {
+    const encName = bytes[0] === 0xfe ? 'utf-16be' : 'utf-16le';
+    const raw16 = new TextDecoder(encName).decode(bytes.slice(2));
+    const cleaned = isLyrics ? raw16.replace(/\0/g, '').replace(/\ufeff/g, '') : raw16.split('\0')[0];
+    return recoverMojibake(cleaned.trim());
+  }
+  if (bytes.length >= 4) {
+    let evenZero = 0;
+    let oddZero = 0;
+    const pairs = Math.floor(bytes.length / 2);
+    for (let i = 0; i + 1 < bytes.length; i += 2) {
+      if (bytes[i] === 0 && bytes[i + 1] !== 0) evenZero++;
+      if (bytes[i + 1] === 0 && bytes[i] !== 0) oddZero++;
+    }
+    if ((evenZero >= Math.max(2, Math.floor(pairs / 2)) && oddZero === 0) ||
+        (oddZero >= Math.max(2, Math.floor(pairs / 2)) && evenZero === 0)) {
+      const encName = evenZero > oddZero ? 'utf-16be' : 'utf-16le';
+      const raw16 = new TextDecoder(encName).decode(bytes);
+      const cleaned = isLyrics ? raw16.replace(/\0/g, '').replace(/\ufeff/g, '') : raw16.split('\0')[0];
+      return recoverMojibake(cleaned.trim());
+    }
+  }
   let hasHigh = false;
   for (let i = 0; i < bytes.length; i++) {
     if (bytes[i] >= 0x80) {
@@ -58,24 +80,25 @@ function decodeBytesSmart(rawBytes: Uint8Array): string {
       break;
     }
   }
+  const cleanStr = (s: string) => (isLyrics ? s.replace(/\0/g, '').replace(/\ufeff/g, '').trim() : s.split('\0')[0].trim());
   if (!hasHigh) {
-    return new TextDecoder('ascii').decode(bytes);
+    return cleanStr(new TextDecoder('ascii').decode(bytes));
   }
 
   const utf8 = tryDecodeStrict('utf-8', bytes);
   if (utf8 !== null && !utf8.includes('\ufffd')) {
-    return utf8;
+    return cleanStr(utf8);
   }
 
   const gb = tryDecodeStrict('gb18030', bytes);
   if (gb !== null && !gb.includes('\ufffd') && hasCjk(gb)) {
-    return gb;
+    return cleanStr(gb);
   }
 
   const win1258 = tryDecodeStrict('windows-1258', bytes);
-  if (win1258 !== null) return win1258;
+  if (win1258 !== null) return cleanStr(win1258);
 
-  return new TextDecoder('iso-8859-1').decode(bytes);
+  return cleanStr(new TextDecoder('iso-8859-1').decode(bytes));
 }
 
 function recoverMojibake(str: string): string {
@@ -121,18 +144,28 @@ function recoverMojibake(str: string): string {
   return str;
 }
 
-function decodeText(encoding: number, bytes: Uint8Array): string {
+function decodeText(
+  encoding: number,
+  bytes: Uint8Array,
+  isLyrics = false,
+  fallbackUtf16?: 'utf-16le' | 'utf-16be'
+): string {
   if (bytes.length === 0) return '';
+  const finalize = (raw: string) => {
+    const noBom = raw.replace(/\ufeff/g, '');
+    const cut = isLyrics ? noBom.replace(/\0/g, '') : noBom.split('\0')[0];
+    return cut.trim();
+  };
   try {
     if (encoding === 0) {
-      return decodeBytesSmart(bytes).replace(/\0+$/, '');
+      return decodeBytesSmart(bytes, isLyrics);
     }
     if (encoding === 1) {
       let decoded = '';
       if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
-        decoded = new TextDecoder('utf-16le').decode(bytes.slice(2)).replace(/\0+$/, '');
+        decoded = finalize(new TextDecoder('utf-16le').decode(bytes.slice(2)));
       } else if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
-        decoded = new TextDecoder('utf-16be').decode(bytes.slice(2)).replace(/\0+$/, '');
+        decoded = finalize(new TextDecoder('utf-16be').decode(bytes.slice(2)));
       } else {
         let evenZeros = 0;
         let oddZeros = 0;
@@ -140,17 +173,22 @@ function decodeText(encoding: number, bytes: Uint8Array): string {
           if (bytes[i] === 0 && bytes[i + 1] !== 0) evenZeros++;
           if (bytes[i + 1] === 0 && bytes[i] !== 0) oddZeros++;
         }
-        const encName = evenZeros > oddZeros ? 'utf-16be' : 'utf-16le';
-        decoded = new TextDecoder(encName).decode(bytes).replace(/\0+$/, '');
+        const encName =
+          evenZeros !== oddZeros
+            ? evenZeros > oddZeros
+              ? 'utf-16be'
+              : 'utf-16le'
+            : fallbackUtf16 ?? 'utf-16le';
+        decoded = finalize(new TextDecoder(encName).decode(bytes));
       }
       return recoverMojibake(decoded);
     }
     if (encoding === 2) {
-      return recoverMojibake(new TextDecoder('utf-16be').decode(bytes).replace(/\0+$/, ''));
+      return recoverMojibake(finalize(new TextDecoder('utf-16be').decode(bytes)));
     }
-    return new TextDecoder('utf-8').decode(bytes).replace(/\0+$/, '');
+    return finalize(new TextDecoder('utf-8').decode(bytes));
   } catch {
-    return new TextDecoder('utf-8', { fatal: false }).decode(bytes).replace(/\0+$/, '');
+    return finalize(new TextDecoder('utf-8', { fatal: false }).decode(bytes));
   }
 }
 
@@ -165,14 +203,41 @@ function findNullTerminator(data: Uint8Array, start: number, encoding: number): 
   return i < data.length ? i + 1 : data.length;
 }
 
+function hasNonNullBytes(data: Uint8Array, start: number): boolean {
+  for (let i = start; i < data.length; i++) {
+    if (data[i] !== 0) return true;
+  }
+  return false;
+}
+
 function parseUslt(data: Uint8Array): string {
   if (data.length < 5) return '';
   const enc = data[0];
   let i = 4; // encoding (1) + language (3)
+  let hintedUtf16: 'utf-16le' | 'utf-16be' | undefined;
   if (enc === 1 || enc === 2) {
-    // Missing descriptor altogether: UTF-16 BOM starts right at index 4
-    if (i + 1 < data.length && ((data[i] === 0xff && data[i + 1] === 0xfe) || (data[i] === 0xfe && data[i + 1] === 0xff))) {
-      // keep i = 4
+    const startsBom =
+      i + 1 < data.length &&
+      ((data[i] === 0xff && data[i + 1] === 0xfe) || (data[i] === 0xfe && data[i + 1] === 0xff));
+    if (startsBom && i + 3 < data.length && data[i + 2] === 0 && data[i + 3] === 0) {
+      hintedUtf16 = data[i] === 0xfe ? 'utf-16be' : 'utf-16le';
+      i += 4;
+      if (
+        i + 2 < data.length &&
+        data[i] === 0 &&
+        ((data[i + 1] === 0xff && data[i + 2] === 0xfe) || (data[i + 1] === 0xfe && data[i + 2] === 0xff))
+      ) {
+        i += 1;
+      }
+    } else if (startsBom) {
+      const next = findNullTerminator(data, i, enc);
+      if (next < data.length && hasNonNullBytes(data, next) && next - i <= 96) {
+        const maybeDesc = decodeText(enc, data.slice(i, Math.max(i, next - 2)), false);
+        if (!/[\r\n]/.test(maybeDesc) && !/\[\d{1,3}:\d{1,2}/.test(maybeDesc)) {
+          hintedUtf16 = data[i] === 0xfe ? 'utf-16be' : 'utf-16le';
+          i = next;
+        }
+      }
     } else if (
       i + 2 < data.length &&
       data[i] === 0 &&
@@ -182,16 +247,28 @@ function parseUslt(data: Uint8Array): string {
     } else if (i + 1 < data.length && data[i] === 0 && data[i + 1] === 0) {
       i += 2;
     } else {
-      i = findNullTerminator(data, i, enc);
+      const next = findNullTerminator(data, i, enc);
+      if (next < data.length && hasNonNullBytes(data, next)) {
+        i = next;
+      }
     }
   } else {
-    // Missing descriptor on enc 0/3 when text starts directly with LRC bracket/newline
-    if (data[i] !== 0x5b && data[i] !== 0x0a && data[i] !== 0x0d) {
-      i = findNullTerminator(data, i, enc);
+    if (data[i] === 0x5b || data[i] === 0x0a || data[i] === 0x0d) {
+      // Missing descriptor on enc 0/3 when text starts directly with LRC bracket/newline
+    } else if (data[i] === 0) {
+      i += 1;
+    } else {
+      const next = findNullTerminator(data, i, enc);
+      if (next < data.length && hasNonNullBytes(data, next)) {
+        const prefix = decodeBytesSmart(data.slice(i, Math.max(i, next - 1)), false);
+        if (prefix.length <= 64 && !/[\r\n]/.test(prefix) && !/\[\d{1,3}:\d{1,2}/.test(prefix)) {
+          i = next;
+        }
+      }
     }
   }
   if (i >= data.length) return '';
-  return decodeText(enc, data.slice(i));
+  return decodeText(enc, data.slice(i), true, hintedUtf16);
 }
 
 function parseSylt(data: Uint8Array): string {
@@ -226,8 +303,9 @@ function parseTxxx(data: Uint8Array): { desc: string; value: string } | null {
   const enc = data[0];
   const descEnd = findNullTerminator(data, 1, enc);
   const termLen = enc === 1 || enc === 2 ? 2 : 1;
-  const desc = decodeText(enc, data.slice(1, Math.max(1, descEnd - termLen))).trim();
-  const value = descEnd < data.length ? decodeText(enc, data.slice(descEnd)).trim() : '';
+  const desc = decodeText(enc, data.slice(1, Math.max(1, descEnd - termLen)), false).trim();
+  const isLyricDesc = desc.toUpperCase().includes('LYRIC') || desc.toUpperCase().includes('LRC');
+  const value = descEnd < data.length ? decodeText(enc, data.slice(descEnd), isLyricDesc).trim() : '';
   return { desc, value };
 }
 
@@ -286,17 +364,12 @@ function parseV22Pic(data: Uint8Array): { mime: string; bytes: Uint8Array } | nu
   return { mime, bytes: data.slice(start) };
 }
 
-function parseId3v2(buf: Uint8Array): Partial<ParsedAudioTags> {
-  if (buf.length < 10 || buf[0] !== 0x49 || buf[1] !== 0x44 || buf[2] !== 0x33) {
-    return {};
-  }
-  const ver = buf[3];
-  const flags = buf[5];
-  const tagSize = readSynchsafe(buf, 6);
-  let body: Uint8Array = buf.slice(10, Math.min(buf.length, 10 + tagSize));
-  if ((ver === 2 || ver === 3 || ver === 4) && (flags & 0x80) !== 0) {
-    body = undoUnsync(body);
-  }
+function parseId3v2FramesFromBody(
+  body: Uint8Array,
+  ver: number,
+  flags: number,
+  perFrameUnsync: boolean
+): Partial<ParsedAudioTags> {
   const end = body.length;
   let pos = 0;
 
@@ -311,7 +384,8 @@ function parseId3v2(buf: Uint8Array): Partial<ParsedAudioTags> {
         continue;
       }
       if (size < 0 || pos + 6 + size > end) break;
-      const data = body.slice(pos + 6, pos + 6 + size);
+      let data: Uint8Array = body.slice(pos + 6, pos + 6 + size);
+      if (perFrameUnsync) data = undoUnsync(data);
       pos += 6 + size;
       if (id === 'TT2' && data.length > 1 && !out.title) out.title = decodeText(data[0], data.slice(1)).trim();
       else if (id === 'TP1' && data.length > 1 && !out.artist) out.artist = decodeText(data[0], data.slice(1)).trim();
@@ -331,7 +405,7 @@ function parseId3v2(buf: Uint8Array): Partial<ParsedAudioTags> {
   // Extended header (v2.3 / v2.4)
   if (flags & 0x40) {
     if (ver === 4 && pos + 4 <= end) {
-      pos += readSynchsafe(body, pos);
+      pos += Math.max(4, readSynchsafe(body, pos));
     } else if (pos + 4 <= end) {
       pos += 4 + readUint32BE(body, pos);
     }
@@ -363,8 +437,16 @@ function parseId3v2(buf: Uint8Array): Partial<ParsedAudioTags> {
     }
     if (size < 0 || pos + 10 + size > end) break;
     let data: Uint8Array = body.slice(pos + 10, pos + 10 + size);
-    if (ver === 4 && (frameFlags & 0x02) !== 0) {
+    if ((ver === 4 && (frameFlags & 0x02) !== 0) || perFrameUnsync) {
       data = undoUnsync(data);
+    }
+    if (ver === 4 && data.length > 0) {
+      let skip = 0;
+      if ((frameFlags & 0x40) !== 0) skip += 1;
+      if ((frameFlags & 0x01) !== 0 && (frameFlags & 0x08) === 0 && data.length - skip > 4 && data[skip + 4] <= 3) {
+        skip += 4;
+      }
+      if (skip > 0 && skip < data.length) data = data.slice(skip);
     }
     pos += 10 + size;
 
@@ -384,7 +466,7 @@ function parseId3v2(buf: Uint8Array): Partial<ParsedAudioTags> {
         const key = kv.desc.toUpperCase();
         if (
           key.includes('LYRIC') ||
-          key === 'LRC' ||
+          key.includes('LRC') ||
           (!key && /\[\d{1,3}:\d{1,2}/.test(kv.value))
         ) {
           out.lyrics = pickBetterLyrics(out.lyrics, kv.value);
@@ -397,6 +479,30 @@ function parseId3v2(buf: Uint8Array): Partial<ParsedAudioTags> {
         out.coverMime = pic.mime;
       }
     }
+  }
+  return out;
+}
+
+function parseId3v2(buf: Uint8Array): Partial<ParsedAudioTags> {
+  if (buf.length < 10 || buf[0] !== 0x49 || buf[1] !== 0x44 || buf[2] !== 0x33) {
+    return {};
+  }
+  const ver = buf[3];
+  const flags = buf[5];
+  const tagSize = readSynchsafe(buf, 6);
+  const rawBody: Uint8Array = buf.slice(10, Math.min(buf.length, 10 + tagSize));
+  const globalUnsync = (ver === 2 || ver === 3 || ver === 4) && (flags & 0x80) !== 0;
+  const out = parseId3v2FramesFromBody(rawBody, ver, flags, globalUnsync);
+  if (globalUnsync) {
+    const alt = parseId3v2FramesFromBody(undoUnsync(rawBody), ver, flags, false);
+    if (!out.title && alt.title) out.title = alt.title;
+    if (!out.artist && alt.artist) out.artist = alt.artist;
+    if (!out.album && alt.album) out.album = alt.album;
+    if (!out.coverBytes && alt.coverBytes) {
+      out.coverBytes = alt.coverBytes;
+      out.coverMime = alt.coverMime;
+    }
+    if (alt.lyrics) out.lyrics = pickBetterLyrics(out.lyrics, alt.lyrics);
   }
   return out;
 }
@@ -499,7 +605,7 @@ function parseMp4Ilst(buf: Uint8Array, start: number, end: number, out: Partial<
               out.coverMime = payload[0] === 0x89 ? 'image/png' : 'image/jpeg';
             }
           } else {
-            const val = decodeBytesSmart(payload).trim();
+            const val = decodeBytesSmart(payload, type === '\xa9lyr').trim();
             if (type === '\xa9nam' && val) out.title = val;
             else if (type === '\xa9ART' && val) out.artist = val;
             else if (type === '\xa9alb' && val) out.album = val;
@@ -507,6 +613,24 @@ function parseMp4Ilst(buf: Uint8Array, start: number, end: number, out: Partial<
           }
         }
         dPos += dSize;
+      }
+    } else if (type === '----') {
+      let dPos = pos + 8;
+      let atomName = '';
+      let atomData = '';
+      while (dPos + 8 <= innerEnd) {
+        const dSize = readUint32BE(buf, dPos);
+        const dType = atomType(buf, dPos + 4);
+        if (dSize < 8 || dPos + dSize > innerEnd) break;
+        if (dType === 'name' && dPos + dSize > dPos + 12) {
+          atomName = new TextDecoder('utf-8').decode(buf.slice(dPos + 12, dPos + dSize)).trim().toUpperCase();
+        } else if (dType === 'data' && dPos + dSize > dPos + 16) {
+          atomData = decodeBytesSmart(buf.slice(dPos + 16, dPos + dSize), true).trim();
+        }
+        dPos += dSize;
+      }
+      if (atomData && (atomName.includes('LYRIC') || atomName === 'LRC')) {
+        out.lyrics = pickBetterLyrics(out.lyrics, atomData);
       }
     }
     pos = innerEnd;

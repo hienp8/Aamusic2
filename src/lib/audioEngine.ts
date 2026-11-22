@@ -37,11 +37,31 @@ export class WebAudioEngine {
   private allowSeek = true;
   private loadGen = 0;
   private bypassWebAudioForLocal = false;
+  private stallTimer: ReturnType<typeof setTimeout> | null = null;
 
   public onTimeUpdate?: (posMs: number, durMs: number) => void;
   public onEnded?: () => void;
   public onPlayState?: (playing: boolean) => void;
   public onError?: () => void;
+
+  private clearStallTimer() {
+    if (this.stallTimer !== null) {
+      clearTimeout(this.stallTimer);
+      this.stallTimer = null;
+    }
+  }
+
+  private armStallTimer(gen: number, el: HTMLAudioElement) {
+    this.clearStallTimer();
+    this.stallTimer = setTimeout(() => {
+      this.stallTimer = null;
+      if (gen !== this.loadGen) return;
+      if (!el.src || el.paused || el.ended) return;
+      if (el.readyState < 3 && el.currentTime === 0) {
+        this.onError?.();
+      }
+    }, 10000);
+  }
 
   constructor() {
     this.localAudio = new Audio();
@@ -54,6 +74,7 @@ export class WebAudioEngine {
     const wireEvents = (el: HTMLAudioElement, isStream: boolean) => {
       el.addEventListener('timeupdate', () => {
         if (this.usingStream !== isStream) return;
+        this.clearStallTimer();
         const dur = Number.isFinite(el.duration) && el.duration > 0 ? Math.round(el.duration * 1000) : 0;
         this.onTimeUpdate?.(Math.round(el.currentTime * 1000), dur);
       });
@@ -62,8 +83,18 @@ export class WebAudioEngine {
         const dur = Number.isFinite(el.duration) && el.duration > 0 ? Math.round(el.duration * 1000) : 0;
         this.onTimeUpdate?.(Math.round(el.currentTime * 1000), dur);
       });
+      el.addEventListener('canplay', () => {
+        if (this.usingStream !== isStream) return;
+        this.clearStallTimer();
+      });
+      el.addEventListener('playing', () => {
+        if (this.usingStream !== isStream) return;
+        this.clearStallTimer();
+        this.onPlayState?.(true);
+      });
       el.addEventListener('ended', () => {
         if (this.usingStream !== isStream) return;
+        this.clearStallTimer();
         this.onEnded?.();
       });
       el.addEventListener('play', () => {
@@ -72,10 +103,12 @@ export class WebAudioEngine {
       });
       el.addEventListener('pause', () => {
         if (this.usingStream !== isStream) return;
+        this.clearStallTimer();
         this.onPlayState?.(false);
       });
       el.addEventListener('error', () => {
         if (this.usingStream !== isStream) return;
+        this.clearStallTimer();
         if (!el.src) return;
         this.onError?.();
       });
@@ -223,6 +256,7 @@ export class WebAudioEngine {
 
   public async loadSource(url: string, isStream: boolean, startPosMs = 0, autoPlay = false, allowSeek = !isStream) {
     const gen = ++this.loadGen;
+    this.clearStallTimer();
     this.localAudio.pause();
     this.streamAudio.pause();
     if (this.currentUrl && this.currentUrl.startsWith('blob:') && this.currentUrl !== url) {
@@ -265,49 +299,94 @@ export class WebAudioEngine {
       target.addEventListener('loadedmetadata', onLoaded);
     }
     if (autoPlay) {
+      this.armStallTimer(gen, target);
       try {
         await target.play();
       } catch (err) {
         if (gen !== this.loadGen) return;
+        this.clearStallTimer();
         const name = err instanceof Error ? err.name : '';
         if (name === 'AbortError') return;
-        if (name === 'NotSupportedError' || target.error) {
-          this.onError?.();
+        if (!activeUseStream && !this.bypassWebAudioForLocal && (name === 'NotAllowedError' || name === 'NotSupportedError')) {
+          this.bypassWebAudioForLocal = true;
+          this.usingStream = true;
+          this.localAudio.pause();
+          this.localAudio.removeAttribute('src');
+          this.streamAudio.preload = allowSeek ? 'auto' : 'none';
+          this.streamAudio.src = url;
+          this.armStallTimer(gen, this.streamAudio);
+          try {
+            await this.streamAudio.play();
+            return;
+          } catch (retryErr) {
+            if (gen !== this.loadGen) return;
+            this.clearStallTimer();
+            const rName = retryErr instanceof Error ? retryErr.name : '';
+            if (rName === 'AbortError') return;
+          }
         }
+        this.onPlayState?.(false);
+        this.onError?.();
       }
     }
   }
 
   public async play() {
+    const gen = this.loadGen;
     const target = this.usingStream ? this.streamAudio : this.localAudio;
     if (!this.usingStream) {
       try {
         await this.ensureAudioGraph();
       } catch {
-        // ignore
+        this.bypassWebAudioForLocal = true;
+        this.usingStream = true;
       }
     }
     if (target.src) {
+      this.armStallTimer(gen, target);
       try {
         await target.play();
       } catch (err) {
+        if (gen !== this.loadGen) return;
+        this.clearStallTimer();
         const name = err instanceof Error ? err.name : '';
         if (name === 'AbortError') return;
-        if (name === 'NotSupportedError' || target.error) {
-          this.onError?.();
+        if (!this.usingStream && this.currentUrl) {
+          this.bypassWebAudioForLocal = true;
+          this.usingStream = true;
+          const pos = target.currentTime || 0;
+          this.localAudio.pause();
+          this.localAudio.removeAttribute('src');
+          this.streamAudio.src = this.currentUrl;
+          if (pos > 0) this.streamAudio.currentTime = pos;
+          this.armStallTimer(gen, this.streamAudio);
+          try {
+            await this.streamAudio.play();
+            return;
+          } catch (retryErr) {
+            if (gen !== this.loadGen) return;
+            this.clearStallTimer();
+            const rName = retryErr instanceof Error ? retryErr.name : '';
+            if (rName === 'AbortError') return;
+          }
         }
+        this.onPlayState?.(false);
+        this.onError?.();
       }
     }
   }
 
   public pause() {
+    this.clearStallTimer();
     this.localAudio.pause();
     this.streamAudio.pause();
   }
 
   public stop() {
+    this.clearStallTimer();
     this.pause();
     this.localAudio.currentTime = 0;
+    this.streamAudio.currentTime = 0;
   }
 
   public seekTo(posMs: number) {
@@ -329,10 +408,14 @@ export class WebAudioEngine {
   }
 
   public dispose() {
+    this.loadGen++;
     this.stop();
+    this.localAudio.removeAttribute('src');
+    this.streamAudio.removeAttribute('src');
     if (this.currentUrl?.startsWith('blob:')) {
       URL.revokeObjectURL(this.currentUrl);
     }
+    this.currentUrl = null;
     if (this.ctx) {
       void this.ctx.close();
       this.ctx = null;

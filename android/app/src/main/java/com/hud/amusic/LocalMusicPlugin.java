@@ -248,6 +248,7 @@ public class LocalMusicPlugin extends Plugin {
                 conn.setRequestMethod("HEAD".equals(method) ? "HEAD" : "GET");
                 conn.setRequestProperty("User-Agent", ua);
                 conn.setRequestProperty("Accept", "*/*");
+                conn.setRequestProperty("Accept-Encoding", "identity");
                 if (host.contains("nct.vn") || host.contains("nhaccuatui")) {
                     conn.setRequestProperty("Referer", "https://www.nhaccuatui.com/");
                 } else if (host.contains("zmdcdn") || host.contains("zingmp3")) {
@@ -323,10 +324,6 @@ public class LocalMusicPlugin extends Plugin {
     }
 
     private static String inferAudioMime(ContentResolver cr, Uri uri, String rawMime) {
-        String m = rawMime == null ? "" : rawMime.trim().toLowerCase(Locale.ROOT);
-        if (m.startsWith("audio/") && !m.equals("audio/octet-stream") && !m.equals("audio/*")) {
-            return rawMime;
-        }
         String name = "";
         try (Cursor c = cr.query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
             if (c != null && c.moveToFirst()) {
@@ -336,6 +333,9 @@ public class LocalMusicPlugin extends Plugin {
         } catch (Exception ignored) {
         }
         String target = (!name.isEmpty() ? name : String.valueOf(uri)).toLowerCase(Locale.ROOT);
+        int qIdx = target.indexOf('?');
+        if (qIdx > 0) target = target.substring(0, qIdx);
+        if (target.endsWith(".mp3")) return "audio/mpeg";
         if (target.endsWith(".flac")) return "audio/flac";
         if (target.endsWith(".m4a") || target.endsWith(".mp4")) return "audio/mp4";
         if (target.endsWith(".ogg") || target.endsWith(".oga")) return "audio/ogg";
@@ -343,6 +343,15 @@ public class LocalMusicPlugin extends Plugin {
         if (target.endsWith(".wav")) return "audio/wav";
         if (target.endsWith(".aac")) return "audio/aac";
         if (target.endsWith(".wma")) return "audio/x-ms-wma";
+
+        String m = rawMime == null ? "" : rawMime.trim().toLowerCase(Locale.ROOT);
+        if ("audio/x-flac".equals(m)) return "audio/flac";
+        if ("audio/mp4a-latm".equals(m) || "audio/m4a".equals(m) || "audio/x-m4a".equals(m)) return "audio/mp4";
+        if ("audio/mpeg3".equals(m) || "audio/mp3".equals(m) || "audio/x-mpeg-3".equals(m)) return "audio/mpeg";
+        if ("audio/x-wav".equals(m)) return "audio/wav";
+        if (m.startsWith("audio/") && !m.equals("audio/octet-stream") && !m.equals("audio/*")) {
+            return m;
+        }
         return "audio/mpeg";
     }
 
@@ -1163,19 +1172,20 @@ public class LocalMusicPlugin extends Plugin {
     }
 
     private static final Pattern DIRTY_Q_ISOLATED = Pattern.compile("[\\p{L}]\\?[\\p{L}]|\\?[A-ZÀÁÂÃÈÉÊÌÍÒÓÔÕÙÚÝĂĐĨŨƠƯẠ-Ỹ]|\\?{2,}");
+    private static final Pattern DIRTY_CASE_MOJIBAKE = Pattern.compile("(?:[A-Z]{2}[\\u00E0-\\u00FF]|[a-z][A-Z](?:\\s|$).*[\\u0080-\\u00FF]|\\+[\\u4E00-\\u9FFF])");
 
     private static boolean isDirtyText(String s) {
         if (s == null) return true;
         String t = s.trim();
         if (t.isEmpty() || "<unknown>".equalsIgnoreCase(t)) return true;
         if (t.indexOf('\uFFFD') >= 0) return true;
-        if (DIRTY_Q_ISOLATED.matcher(t).find()) return true;
+        if (DIRTY_Q_ISOLATED.matcher(t).find() || DIRTY_CASE_MOJIBAKE.matcher(t).find()) return true;
         if (t.startsWith("\\") || t.contains("\\f") || t.contains("\\u") || t.endsWith("<") || t.endsWith(">")) return true;
-        if (t.matches("^[+%\\\\].*")) return true;
+        if (t.matches("^[+%\\\\<>].*")) return true;
         int latinExt = 0;
         for (int i = 0; i < t.length(); i++) {
             char c = t.charAt(i);
-            if (c < 0x20) return true;
+            if (c < 0x20 || (c >= 0x7F && c <= 0x9F)) return true;
             if ((c >= 0x2200 && c <= 0x27BF) || (c >= 0xE000 && c <= 0xF8FF)) return true;
             if (c >= 0x80 && c <= 0xFF) latinExt++;
         }
@@ -1318,8 +1328,41 @@ public class LocalMusicPlugin extends Plugin {
                         parseApeItems(tail, itemsStart, itemsEnd, itemCount, out);
                     }
                 }
+                // Check Lyrics3v2 ("LYRICSBEGIN" ... "LYRICS200")
+                int l3End = indexOfAscii(tail, "LYRICS200");
+                int l3Beg = indexOfAscii(tail, "LYRICSBEGIN");
+                if (l3Beg >= 0 && l3End > l3Beg + 11) {
+                    parseLyrics3v2(tail, l3Beg + 11, l3End, out);
+                }
             }
         } catch (Exception ignored) {
+        }
+    }
+
+    private static void parseLyrics3v2(byte[] buf, int start, int end, HeaderTagMeta out) {
+        int p = start;
+        while (p + 8 <= end) {
+            String fieldId = new String(buf, p, 3, StandardCharsets.US_ASCII);
+            p += 3;
+            int fLen;
+            try {
+                fLen = Integer.parseInt(new String(buf, p, 5, StandardCharsets.US_ASCII));
+            } catch (NumberFormatException e) {
+                break;
+            }
+            p += 5;
+            if (fLen < 0 || p + fLen > end) break;
+            if ("LYR".equals(fieldId) && fLen > 0) {
+                String txt = decodeSmartBytes(buf, p, p + fLen);
+                out.lyrics = pickBetterLyrics(out.lyrics, txt);
+            } else if ("ETT".equals(fieldId) && fLen > 0 && out.title.isEmpty()) {
+                out.title = decodeSmartBytes(buf, p, p + fLen);
+            } else if ("EAR".equals(fieldId) && fLen > 0 && out.artist.isEmpty()) {
+                out.artist = decodeSmartBytes(buf, p, p + fLen);
+            } else if ("EAL".equals(fieldId) && fLen > 0 && out.album.isEmpty()) {
+                out.album = decodeSmartBytes(buf, p, p + fLen);
+            }
+            p += fLen;
         }
     }
 
@@ -1336,12 +1379,12 @@ public class LocalMusicPlugin extends Plugin {
             p++; // skip NUL
             if (valLen < 0 || p + valLen > end) break;
             int type = (itemFlags >> 1) & 0x03;
-            if (type == 0) { // UTF-8 text item
-                String val = new String(buf, p, valLen, StandardCharsets.UTF_8).trim();
+            if (type == 0) { // text item
+                String val = decodeSmartBytes(buf, p, p + valLen);
                 if ("TITLE".equals(key) && out.title.isEmpty()) out.title = val;
                 else if ("ARTIST".equals(key) && out.artist.isEmpty()) out.artist = val;
                 else if ("ALBUM".equals(key) && out.album.isEmpty()) out.album = val;
-                else if ("LYRICS".equals(key) || "UNSYNCEDLYRICS".equals(key) || "SYNCEDLYRICS".equals(key)) {
+                else if (key.contains("LYRIC") || "LRC".equals(key)) {
                     out.lyrics = pickBetterLyrics(out.lyrics, val);
                 }
             } else if (type == 1 && key.startsWith("COVER ART") && valLen > 16) {
@@ -1382,8 +1425,38 @@ public class LocalMusicPlugin extends Plugin {
     }
 
     private static String decodeSmartBytes(byte[] buf, int start, int end) {
+        return decodeSmartBytes(buf, start, end, false);
+    }
+
+    private static String decodeSmartBytes(byte[] buf, int start, int end, boolean isLyrics) {
         if (start >= end) return "";
         int len = end - start;
+        // Detect BOM or unlabelled UTF-16 even inside enc=0 frames
+        if (len >= 2 && ((buf[start] == (byte) 0xFF && buf[start + 1] == (byte) 0xFE)
+                || (buf[start] == (byte) 0xFE && buf[start + 1] == (byte) 0xFF))) {
+            Charset cs = (buf[start] == (byte) 0xFE) ? StandardCharsets.UTF_16BE : StandardCharsets.UTF_16LE;
+            String raw16 = new String(buf, start + 2, len - 2, cs);
+            String cleaned = isLyrics
+                    ? raw16.replace("\0", "").replace("\uFEFF", "").trim()
+                    : (raw16.indexOf('\0') >= 0 ? raw16.substring(0, raw16.indexOf('\0')) : raw16).trim();
+            return recoverMojibake(cleaned);
+        }
+        if (len >= 4) {
+            int evenZero = 0, oddZero = 0, pairs = len / 2;
+            for (int i = start; i + 1 < end; i += 2) {
+                if (buf[i] == 0 && buf[i + 1] != 0) evenZero++;
+                if (buf[i + 1] == 0 && buf[i] != 0) oddZero++;
+            }
+            if ((evenZero >= Math.max(2, pairs / 2) && oddZero == 0)
+                    || (oddZero >= Math.max(2, pairs / 2) && evenZero == 0)) {
+                Charset cs = evenZero > oddZero ? StandardCharsets.UTF_16BE : StandardCharsets.UTF_16LE;
+                String raw16 = new String(buf, start, len, cs);
+                String cleaned = isLyrics
+                        ? raw16.replace("\0", "").replace("\uFEFF", "").trim()
+                        : (raw16.indexOf('\0') >= 0 ? raw16.substring(0, raw16.indexOf('\0')) : raw16).trim();
+                return recoverMojibake(cleaned);
+            }
+        }
         boolean hasHighBit = false;
         for (int i = start; i < end; i++) {
             if ((buf[i] & 0x80) != 0) {
@@ -1393,27 +1466,36 @@ public class LocalMusicPlugin extends Plugin {
         }
         if (!hasHighBit) {
             String ascii = new String(buf, start, len, StandardCharsets.US_ASCII);
+            if (isLyrics) return ascii.replace("\0", "").trim();
             int nul = ascii.indexOf('\0');
             return (nul >= 0 ? ascii.substring(0, nul) : ascii).trim();
         }
         String u8 = tryStrictCharset(buf, start, len, "UTF-8");
         if (u8 != null) {
+            if (isLyrics) return recoverMojibake(u8.replace("\0", "").replace("\uFEFF", "").trim());
             int nul = u8.indexOf('\0');
             return recoverMojibake((nul >= 0 ? u8.substring(0, nul) : u8).trim());
         }
         String gb = tryStrictCharset(buf, start, len, "GB18030");
         if (gb == null) gb = tryStrictCharset(buf, start, len, "GBK");
         if (gb != null && containsCjk(gb)) {
+            if (isLyrics) return gb.replace("\0", "").trim();
             int nul = gb.indexOf('\0');
             return (nul >= 0 ? gb.substring(0, nul) : gb).trim();
         }
         String w1258 = tryStrictCharset(buf, start, len, "windows-1258");
         if (w1258 != null) {
-            int nul = w1258.indexOf('\0');
-            String clean = (nul >= 0 ? w1258.substring(0, nul) : w1258).trim();
-            if (!clean.isEmpty()) return clean;
+            if (isLyrics) {
+                String clean = w1258.replace("\0", "").trim();
+                if (!clean.isEmpty()) return clean;
+            } else {
+                int nul = w1258.indexOf('\0');
+                String clean = (nul >= 0 ? w1258.substring(0, nul) : w1258).trim();
+                if (!clean.isEmpty()) return clean;
+            }
         }
         String iso = new String(buf, start, len, StandardCharsets.ISO_8859_1);
+        if (isLyrics) return recoverMojibake(iso.replace("\0", "").trim());
         int nul = iso.indexOf('\0');
         return recoverMojibake((nul >= 0 ? iso.substring(0, nul) : iso).trim());
     }
@@ -1437,6 +1519,31 @@ public class LocalMusicPlugin extends Plugin {
         return s;
     }
 
+    private static int calcStartPos(byte[] body, int ver, int flags) {
+        int startPos = 0;
+        if (ver >= 3 && (flags & 0x40) != 0 && body.length >= 4) {
+            int extSize = ver == 4 ? readSynchsafe(body, 0) : readUint32BEInt(body, 0);
+            int toSkip = ver == 4 ? Math.max(4, extSize) : (4 + Math.max(0, extSize));
+            if (toSkip < body.length) startPos = toSkip;
+        }
+        return startPos;
+    }
+
+    private static void mergeHeaderTagMeta(HeaderTagMeta dst, HeaderTagMeta src) {
+        if (src == null) return;
+        if (src.hasCover) dst.hasCover = true;
+        if ((dst.title.isEmpty() || isDirtyText(dst.title)) && !src.title.isEmpty() && !isDirtyText(src.title)) {
+            dst.title = src.title;
+        }
+        if ((dst.artist.isEmpty() || isDirtyText(dst.artist)) && !src.artist.isEmpty() && !isDirtyText(src.artist)) {
+            dst.artist = src.artist;
+        }
+        if ((dst.album.isEmpty() || isDirtyText(dst.album)) && !src.album.isEmpty() && !isDirtyText(src.album)) {
+            dst.album = src.album;
+        }
+        dst.lyrics = pickBetterLyrics(dst.lyrics, src.lyrics);
+    }
+
     private static void parseId3Stream(byte[] hdr, InputStream is, HeaderTagMeta out) throws IOException {
         int ver = hdr[3] & 0xFF;
         int flags = hdr[5] & 0xFF;
@@ -1444,7 +1551,7 @@ public class LocalMusicPlugin extends Plugin {
         if (tagSize <= 0 || tagSize > 24 * 1024 * 1024) return;
         out.parsed = true;
 
-        // Buffer tags up to 8 MB in memory so we can handle global unsync and validate ID3v2.4 frame boundaries reliably
+        // Buffer tags up to 8 MB in memory so we can handle global unsync safely without corrupting post-APIC frames
         if (tagSize <= 8 * 1024 * 1024) {
             byte[] rawBody = new byte[tagSize];
             int actual = readUpTo(is, rawBody, 0, tagSize);
@@ -1454,18 +1561,16 @@ public class LocalMusicPlugin extends Plugin {
                 System.arraycopy(rawBody, 0, trimmed, 0, actual);
                 rawBody = trimmed;
             }
-            byte[] body = rawBody;
             boolean globalUnsync = (flags & 0x80) != 0;
-            if (globalUnsync && (ver == 2 || ver == 3)) {
-                body = undoUnsync(rawBody);
+            HeaderTagMeta rawParsed = new HeaderTagMeta();
+            parseId3FramesFromBytes(rawBody, calcStartPos(rawBody, ver, flags), ver, true, globalUnsync, rawParsed);
+            mergeHeaderTagMeta(out, rawParsed);
+            if (globalUnsync) {
+                byte[] unBody = undoUnsync(rawBody);
+                HeaderTagMeta unParsed = new HeaderTagMeta();
+                parseId3FramesFromBytes(unBody, calcStartPos(unBody, ver, flags), ver, false, false, unParsed);
+                mergeHeaderTagMeta(out, unParsed);
             }
-            int startPos = 0;
-            if (ver >= 3 && (flags & 0x40) != 0 && body.length >= 4) {
-                int extSize = ver == 4 ? readSynchsafe(body, 0) : readUint32BEInt(body, 0);
-                int toSkip = ver == 4 ? Math.max(4, extSize) : (4 + Math.max(0, extSize));
-                if (toSkip < body.length) startPos = toSkip;
-            }
-            parseId3FramesFromBytes(body, startPos, ver, ver == 4, globalUnsync, out);
             return;
         }
 
@@ -1607,6 +1712,18 @@ public class LocalMusicPlugin extends Plugin {
             if (frameUnsyncCheck && ((fFlags & 0x02) != 0 || globalUnsync)) {
                 data = undoUnsync(data);
             }
+            // Strip optional ID3v2.4 Data Length Indicator / Grouping Identity prefix before decoding
+            if (ver == 4 && data.length > 0) {
+                int skip = 0;
+                if ((fFlags & 0x40) != 0) skip += 1;
+                if ((fFlags & 0x01) != 0 && (fFlags & 0x08) == 0 && data.length - skip > 4) {
+                    int candEnc = data[skip + 4] & 0xFF;
+                    if (candEnc <= 3) skip += 4;
+                }
+                if (skip > 0 && skip < data.length) {
+                    data = Arrays.copyOfRange(data, skip, data.length);
+                }
+            }
             handleId3Frame(id, data, out);
         }
     }
@@ -1614,17 +1731,17 @@ public class LocalMusicPlugin extends Plugin {
     private static void handleId3Frame(String id, byte[] data, HeaderTagMeta out) {
         if ("TIT2".equals(id) || "TT2".equals(id)) {
             if (data.length > 1) {
-                String v = decodeId3Text(data[0] & 0xFF, data, 1, data.length).trim();
+                String v = decodeId3Text(data[0] & 0xFF, data, 1, data.length, false, null).trim();
                 if (!v.isEmpty()) out.title = v;
             }
         } else if ("TPE1".equals(id) || "TP1".equals(id)) {
             if (data.length > 1) {
-                String v = decodeId3Text(data[0] & 0xFF, data, 1, data.length).trim();
+                String v = decodeId3Text(data[0] & 0xFF, data, 1, data.length, false, null).trim();
                 if (!v.isEmpty()) out.artist = v;
             }
         } else if ("TALB".equals(id) || "TAL".equals(id)) {
             if (data.length > 1) {
-                String v = decodeId3Text(data[0] & 0xFF, data, 1, data.length).trim();
+                String v = decodeId3Text(data[0] & 0xFF, data, 1, data.length, false, null).trim();
                 if (!v.isEmpty()) out.album = v;
             }
         } else if ("USLT".equals(id) || "ULT".equals(id)) {
@@ -1642,9 +1759,9 @@ public class LocalMusicPlugin extends Plugin {
             int descEnd = findId3Terminator(data, 1, enc);
             int termLen = (enc == 1 || enc == 2) ? 2 : 1;
             int descSliceEnd = Math.max(1, descEnd - termLen);
-            String desc = decodeId3Text(enc, data, 1, descSliceEnd).trim().toUpperCase(Locale.ROOT);
-            String val = descEnd < data.length ? decodeId3Text(enc, data, descEnd, data.length).trim() : "";
-            if (!val.isEmpty() && (desc.contains("LYRIC") || "LRC".equals(desc)
+            String desc = decodeId3Text(enc, data, 1, descSliceEnd, false, null).trim().toUpperCase(Locale.ROOT);
+            String val = descEnd < data.length ? decodeId3Text(enc, data, descEnd, data.length, true, null).trim() : "";
+            if (!val.isEmpty() && (desc.contains("LYRIC") || "LRC".equals(desc) || desc.contains("LRC")
                     || (desc.isEmpty() && LRC_SYNC_RE.matcher(val).find()))) {
                 out.lyrics = pickBetterLyrics(out.lyrics, val);
             }
@@ -1661,37 +1778,68 @@ public class LocalMusicPlugin extends Plugin {
         return i < data.length ? i + 1 : data.length;
     }
 
+    private static boolean hasNonNullBytes(byte[] data, int start, int end) {
+        for (int i = start; i < end; i++) {
+            if (data[i] != 0) return true;
+        }
+        return false;
+    }
+
     private static String parseUsltBytes(byte[] data) {
         if (data.length < 5) return "";
         int enc = data[0] & 0xFF;
         int i = 4;
+        Charset hintedUtf16 = null;
         if (enc == 1 || enc == 2) {
-            if (i + 1 < data.length && ((data[i] == (byte) 0xFF && data[i + 1] == (byte) 0xFE)
-                    || (data[i] == (byte) 0xFE && data[i + 1] == (byte) 0xFF))) {
-                // BOM right at descriptor slot (no empty descriptor nulls)
+            boolean startsBom = i + 1 < data.length && ((data[i] == (byte) 0xFF && data[i + 1] == (byte) 0xFE)
+                    || (data[i] == (byte) 0xFE && data[i + 1] == (byte) 0xFF));
+            if (startsBom && i + 3 < data.length && data[i + 2] == 0 && data[i + 3] == 0) {
+                // Empty UTF-16 descriptor with BOM+null (e.g. FF FE 00 00 before FF FE <lyrics>)
+                hintedUtf16 = (data[i] == (byte) 0xFE) ? StandardCharsets.UTF_16BE : StandardCharsets.UTF_16LE;
+                i += 4;
+                if (i + 2 < data.length && data[i] == 0 && ((data[i + 1] == (byte) 0xFF && data[i + 2] == (byte) 0xFE)
+                        || (data[i + 1] == (byte) 0xFE && data[i + 2] == (byte) 0xFF))) {
+                    i += 1;
+                }
+            } else if (startsBom) {
+                // Wait: what if descriptor text exists after BOM before 00 00 and real lyrics?
+                int next = findId3Terminator(data, i, enc);
+                if (next < data.length && hasNonNullBytes(data, next, data.length) && (next - i) <= 96) {
+                    String maybeDesc = decodeId3Text(enc, data, i, Math.max(i, next - 2), false, null);
+                    if (!maybeDesc.contains("\n") && !maybeDesc.contains("\r") && !LRC_SYNC_RE.matcher(maybeDesc).find()) {
+                        hintedUtf16 = (data[i] == (byte) 0xFE) ? StandardCharsets.UTF_16BE : StandardCharsets.UTF_16LE;
+                        i = next;
+                    }
+                }
             } else if (i + 2 < data.length && data[i] == 0 && ((data[i + 1] == (byte) 0xFF && data[i + 2] == (byte) 0xFE)
                     || (data[i + 1] == (byte) 0xFE && data[i + 2] == (byte) 0xFF))) {
                 i += 1;
             } else if (i + 1 < data.length && data[i] == 0 && data[i + 1] == 0) {
                 i += 2;
-            } else if (i < data.length && data[i] == 0) {
-                i += 1;
             } else {
                 int next = findId3Terminator(data, i, enc);
-                i = (next < data.length) ? next : 4;
+                if (next < data.length && hasNonNullBytes(data, next, data.length)) {
+                    i = next;
+                }
             }
         } else {
-            if (data[i] == '[') {
-                // Direct LRC line without descriptor NUL
+            if (data[i] == '[' || data[i] == '\n' || data[i] == '\r') {
+                // Direct LRC/lyrics line without descriptor NUL
             } else if (data[i] == 0) {
                 i += 1;
             } else {
                 int next = findId3Terminator(data, i, enc);
-                i = (next < data.length) ? next : 4;
+                if (next < data.length && hasNonNullBytes(data, next, data.length)) {
+                    String prefix = decodeSmartBytes(data, i, Math.max(i, next - 1), false);
+                    if (prefix.length() <= 64 && !prefix.contains("\n") && !prefix.contains("\r")
+                            && !LRC_SYNC_RE.matcher(prefix).find()) {
+                        i = next;
+                    }
+                }
             }
         }
         if (i >= data.length) return "";
-        return decodeId3Text(enc, data, i, data.length);
+        return decodeId3Text(enc, data, i, data.length, true, hintedUtf16);
     }
 
     private static String parseSyltBytes(byte[] data) {
@@ -1704,7 +1852,7 @@ public class LocalMusicPlugin extends Plugin {
             int textEnd = findId3Terminator(data, i, enc);
             int termLen = (enc == 1 || enc == 2) ? 2 : 1;
             int sliceEnd = Math.max(i, textEnd - termLen);
-            String txt = decodeId3Text(enc, data, i, sliceEnd).replace('\r', ' ').replace('\n', ' ').trim();
+            String txt = decodeId3Text(enc, data, i, sliceEnd, false, null).replace('\r', ' ').replace('\n', ' ').trim();
             i = textEnd;
             if (i + 4 > data.length) break;
             long rawTs = ((data[i] & 0xFFL) << 24) | ((data[i + 1] & 0xFFL) << 16)
@@ -1721,11 +1869,11 @@ public class LocalMusicPlugin extends Plugin {
         return sb.toString();
     }
 
-    private static String decodeId3Text(int enc, byte[] buf, int start, int end) {
+    private static String decodeId3Text(int enc, byte[] buf, int start, int end, boolean isLyrics, Charset fallbackUtf16) {
         if (start >= end) return "";
         int len = end - start;
         if (enc == 0) {
-            return decodeSmartBytes(buf, start, end);
+            return decodeSmartBytes(buf, start, end, isLyrics);
         }
         Charset cs;
         int off = start;
@@ -1743,16 +1891,23 @@ public class LocalMusicPlugin extends Plugin {
                     if (buf[i] == 0 && buf[i + 1] != 0) evenZeros++;
                     if (buf[i + 1] == 0 && buf[i] != 0) oddZeros++;
                 }
-                cs = evenZeros > oddZeros ? StandardCharsets.UTF_16BE : StandardCharsets.UTF_16LE;
+                if (evenZeros != oddZeros) {
+                    cs = evenZeros > oddZeros ? StandardCharsets.UTF_16BE : StandardCharsets.UTF_16LE;
+                } else {
+                    cs = fallbackUtf16 != null ? fallbackUtf16 : StandardCharsets.UTF_16LE;
+                }
             }
         } else if (enc == 2) {
             cs = StandardCharsets.UTF_16BE;
         } else {
-            return decodeSmartBytes(buf, start, end);
+            return decodeSmartBytes(buf, start, end, isLyrics);
         }
         String raw = new String(buf, off, end - off, cs);
+        if (isLyrics) {
+            return recoverMojibake(raw.replace("\0", "").replace("\uFEFF", "").trim());
+        }
         int nul = raw.indexOf('\0');
-        return recoverMojibake((nul >= 0 ? raw.substring(0, nul) : raw).trim());
+        return recoverMojibake((nul >= 0 ? raw.substring(0, nul) : raw).replace("\uFEFF", "").trim());
     }
 
     private static void parseFlacStream(InputStream is, HeaderTagMeta out) throws IOException {
@@ -1931,16 +2086,36 @@ public class LocalMusicPlugin extends Plugin {
                         if ("covr".equals(type)) {
                             if (dEnd > dPos + 16) out.hasCover = true;
                         } else {
-                            String val = decodeSmartBytes(buf, dPos + 16, dEnd);
+                            boolean isLyr = "\u00a9lyr".equals(type);
+                            String val = decodeSmartBytes(buf, dPos + 16, dEnd, isLyr);
                             if ("\u00a9nam".equals(type) && !val.isEmpty()) out.title = val;
                             else if ("\u00a9ART".equals(type) && !val.isEmpty()) out.artist = val;
                             else if ("\u00a9alb".equals(type) && !val.isEmpty()) out.album = val;
-                            else if ("\u00a9lyr".equals(type) && !val.isEmpty()) {
+                            else if (isLyr && !val.isEmpty()) {
                                 out.lyrics = pickBetterLyrics(out.lyrics, val);
                             }
                         }
                     }
                     dPos = dEnd;
+                }
+            } else if ("----".equals(type)) {
+                int dPos = pos + 8;
+                String atomName = "";
+                String atomData = "";
+                while (dPos + 8 <= innerEnd) {
+                    long dSizeL = readUint32BEInt(buf, dPos) & 0xFFFFFFFFL;
+                    String dType = new String(buf, dPos + 4, 4, StandardCharsets.ISO_8859_1);
+                    if (dSizeL < 8 || dPos + dSizeL > innerEnd) break;
+                    int dEnd = (int) (dPos + dSizeL);
+                    if ("name".equals(dType) && dEnd > dPos + 12) {
+                        atomName = new String(buf, dPos + 12, dEnd - (dPos + 12), StandardCharsets.UTF_8).trim().toUpperCase(Locale.ROOT);
+                    } else if ("data".equals(dType) && dEnd > dPos + 16) {
+                        atomData = decodeSmartBytes(buf, dPos + 16, dEnd, true);
+                    }
+                    dPos = dEnd;
+                }
+                if (!atomData.isEmpty() && (atomName.contains("LYRIC") || "LRC".equals(atomName))) {
+                    out.lyrics = pickBetterLyrics(out.lyrics, atomData);
                 }
             }
             pos = innerEnd;

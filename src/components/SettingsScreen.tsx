@@ -410,10 +410,12 @@ export const SettingsScreen: React.FC = () => {
               <Play size={14} />
               <span>Bắt đầu chụp</span>
             </GradBtn>
-            <SoftBtn onClick={() => void startProjectionCapture()}>
-              <Camera size={15} />
-              <span>Chụp thủ công (Hộp thoại Android)</span>
-            </SoftBtn>
+            {isNativeAndroid() && !a11ySupported && (
+              <SoftBtn onClick={() => void startProjectionCapture()}>
+                <Camera size={15} />
+                <span>Chụp thủ công (Android &lt;11)</span>
+              </SoftBtn>
+            )}
             <SoftBtn onClick={() => triggerMockCapture()}>
               <MonitorSmartphone size={15} />
               <span>Thử chụp / Mẫu</span>

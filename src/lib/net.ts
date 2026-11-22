@@ -318,16 +318,20 @@ export const Net = {
     fileTitle: string;
     fileArtist: string;
   }> {
-    const tSplit = splitViCnTag(rawTitle);
-    const aSplit = splitViCnTag(rawArtist);
-    const isChinese = hasHan(rawTitle) || hasHan(rawArtist);
+    const isCorrupt = (v: string) =>
+      /[\uFFFD\u2200-\u27BF\uE000-\uF8FF\u0000-\u001F\u007F-\u009F]/.test(v);
+    const safeTitle = isCorrupt(rawTitle) ? '' : rawTitle;
+    const safeArtist = isCorrupt(rawArtist) ? '' : rawArtist;
+    const tSplit = splitViCnTag(safeTitle);
+    const aSplit = splitViCnTag(safeArtist);
+    const isChinese = hasHan(safeTitle) || hasHan(safeArtist);
     if (!isChinese) {
       return {
         isChinese: false,
-        tagTitle: rawTitle.trim(),
-        tagArtist: rawArtist.trim(),
-        fileTitle: rawTitle.trim(),
-        fileArtist: rawArtist.trim(),
+        tagTitle: safeTitle.trim(),
+        tagArtist: safeArtist.trim(),
+        fileTitle: safeTitle.trim(),
+        fileArtist: safeArtist.trim(),
       };
     }
 
