@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
   AlignLeft,
   Clock,
   Disc3,
@@ -203,6 +204,8 @@ export const NowPlayingScreen: React.FC = () => {
     isPlaying,
     positionMs,
     durationMs,
+    playbackError,
+    clearPlaybackError,
     shuffle,
     repeatMode,
     lyricLines,
@@ -434,6 +437,24 @@ export const NowPlayingScreen: React.FC = () => {
               />
             </button>
           </div>
+
+          {/* Playback Error Banner */}
+          {playbackError && (
+            <div className="mt-2 rounded-xl bg-[#FF3D81]/15 border border-[#FF3D81]/35 px-3 py-2 flex items-center justify-between gap-2 text-xs text-[#FFB4C8]">
+              <span className="inline-flex items-center gap-1.5 min-w-0">
+                <AlertCircle size={14} className="shrink-0 text-[#FF3D81]" />
+                <span className="truncate">{playbackError}</span>
+              </span>
+              <button
+                type="button"
+                aria-label="Đóng thông báo lỗi"
+                onClick={clearPlaybackError}
+                className="shrink-0 text-[#FFB4C8] hover:text-white cursor-pointer"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          )}
 
           {/* Seek Slider */}
           <div className="mt-3 sm:mt-5">

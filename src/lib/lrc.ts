@@ -187,3 +187,36 @@ export function proposalSummary(p: Proposal): string {
   if (p.lyrics) s.push(p.lyrics.synced ? 'lời đồng bộ' : 'lời thường');
   return 'Thêm ' + s.join(', ');
 }
+
+export function hasHan(text: string): boolean {
+  return Array.from(text).some((ch) => Chinese.isHan(ch));
+}
+
+export function splitViCnTag(raw: string): { vi: string; cn: string } {
+  const trimmed = raw.trim();
+  const m = trimmed.match(/^(.+?)\s*\(([^()]+)\)\s*$/);
+  if (m && hasHan(m[2]) && !hasHan(m[1])) {
+    return { vi: m[1].trim(), cn: m[2].trim() };
+  }
+  if (hasHan(trimmed)) {
+    return { vi: '', cn: trimmed };
+  }
+  return { vi: trimmed, cn: '' };
+}
+
+export function formatViWithCnTag(vi: string, cn: string): string {
+  const v = vi.trim();
+  const c = cn.trim();
+  if (!c) return v;
+  if (!v || v.toLowerCase() === c.toLowerCase()) return c;
+  if (v.includes(c)) return v;
+  return `${v} (${c})`;
+}
+
+export function sanitizeAudioFileBase(name: string): string {
+  return name
+    .replace(/[\\/:*?"<>|]/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+

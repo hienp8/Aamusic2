@@ -9,6 +9,8 @@ import android.database.Cursor;
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
+import android.content.ContentUris;
+import android.content.ContentValues;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
@@ -30,6 +32,7 @@ import java.io.BufferedInputStream;
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
+import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -40,11 +43,15 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URLDecoder;
 import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.Charset;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -152,7 +159,8 @@ public class LocalMusicPlugin extends Plugin {
                 byte[] hdr = ("HTTP/1.1 204 No Content\r\n" +
                         "Access-Control-Allow-Origin: *\r\n" +
                         "Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n" +
-                        "Access-Control-Allow-Headers: Range\r\n" +
+                        "Access-Control-Allow-Headers: Range, Content-Type\r\n" +
+                        "Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges, Content-Type\r\n" +
                         "Connection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII);
                 out.write(hdr);
                 out.flush();
@@ -234,6 +242,9 @@ public class LocalMusicPlugin extends Plugin {
                     conn.setRequestProperty("Referer", "https://www.nhaccuatui.com/");
                 } else if (host.contains("zmdcdn") || host.contains("zingmp3")) {
                     conn.setRequestProperty("Referer", "https://zingmp3.vn/");
+                } else if (host.contains("googlevideo.com") || host.contains("youtube.com") || host.contains("ytimg.com")) {
+                    conn.setRequestProperty("Referer", "https://www.youtube.com/");
+                    conn.setRequestProperty("Origin", "https://www.youtube.com");
                 }
                 if (rangeHeader != null && !rangeHeader.isEmpty()) {
                     conn.setRequestProperty("Range", rangeHeader);
@@ -265,6 +276,7 @@ public class LocalMusicPlugin extends Plugin {
                     hdr.append("Content-Range: ").append(contentRange).append("\r\n");
                 }
                 hdr.append("Access-Control-Allow-Origin: *\r\n");
+                hdr.append("Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges, Content-Type\r\n");
                 hdr.append("Connection: close\r\n\r\n");
                 out.write(hdr.toString().getBytes(StandardCharsets.US_ASCII));
                 if (!"HEAD".equals(method) && code >= 200 && code < 400) {
@@ -613,6 +625,95 @@ public class LocalMusicPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void renameTrack(PluginCall call) {
+        String uriStr = call.getString("uri");
+        String newNameRaw = call.getString("newName");
+        if (uriStr == null || uriStr.isEmpty() || newNameRaw == null || newNameRaw.trim().isEmpty()) {
+            call.reject("MISSING_ARGS");
+            return;
+        }
+        ioPool.execute(() -> {
+            try {
+                Context ctx = getContext();
+                ContentResolver cr = ctx.getContentResolver();
+                Uri trackUri = Uri.parse(uriStr);
+                String safeName = newNameRaw.trim()
+                        .replaceAll("[\\\\/:*?\"<>|]", "_")
+                        .replaceAll("\\s+", " ")
+                        .trim();
+                if (safeName.isEmpty()) {
+                    call.reject("INVALID_NAME");
+                    return;
+                }
+
+                String currentName = "";
+                try (Cursor c = cr.query(trackUri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                    if (c != null && c.moveToFirst()) {
+                        int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                        if (idx >= 0) currentName = safeTrim(c.getString(idx));
+                    }
+                } catch (Exception ignored) {
+                }
+                if (currentName.equals(safeName)) {
+                    JSObject ret = new JSObject();
+                    ret.put("uri", uriStr);
+                    ret.put("name", safeName);
+                    ret.put("renamed", true);
+                    call.resolve(ret);
+                    return;
+                }
+
+                if (DocumentsContract.isDocumentUri(ctx, trackUri)) {
+                    Uri renamedUri = DocumentsContract.renameDocument(cr, trackUri, safeName);
+                    if (renamedUri != null) {
+                        JSObject ret = new JSObject();
+                        ret.put("uri", renamedUri.toString());
+                        ret.put("name", safeName);
+                        ret.put("renamed", true);
+                        call.resolve(ret);
+                        return;
+                    }
+                } else if ("file".equalsIgnoreCase(trackUri.getScheme()) && trackUri.getPath() != null) {
+                    File src = new File(trackUri.getPath());
+                    File dst = new File(src.getParentFile(), safeName);
+                    if (src.exists() && (!dst.exists() || src.equals(dst)) && src.renameTo(dst)) {
+                        JSObject ret = new JSObject();
+                        ret.put("uri", Uri.fromFile(dst).toString());
+                        ret.put("name", safeName);
+                        ret.put("renamed", true);
+                        call.resolve(ret);
+                        return;
+                    }
+                } else if ("content".equalsIgnoreCase(trackUri.getScheme())) {
+                    ContentValues cv = new ContentValues();
+                    cv.put(MediaStore.MediaColumns.DISPLAY_NAME, safeName);
+                    int updated = cr.update(trackUri, cv, null, null);
+                    if (updated > 0) {
+                        JSObject ret = new JSObject();
+                        ret.put("uri", uriStr);
+                        ret.put("name", safeName);
+                        ret.put("renamed", true);
+                        call.resolve(ret);
+                        return;
+                    }
+                }
+
+                JSObject ret = new JSObject();
+                ret.put("uri", uriStr);
+                ret.put("name", currentName.isEmpty() ? safeName : currentName);
+                ret.put("renamed", false);
+                call.resolve(ret);
+            } catch (Exception e) {
+                JSObject ret = new JSObject();
+                ret.put("uri", uriStr);
+                ret.put("name", newNameRaw.trim());
+                ret.put("renamed", false);
+                call.resolve(ret);
+            }
+        });
+    }
+
+    @PluginMethod
     public void inspectTracks(PluginCall call) {
         JSArray tracks = call.getArray("tracks");
         if (tracks == null) {
@@ -647,17 +748,17 @@ public class LocalMusicPlugin extends Plugin {
                                     meta.hasCover = true;
                                 }
                             }
-                            if (meta.title.isEmpty()) {
-                                String t = safeTrim(mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE));
-                                if (!t.isEmpty()) meta.title = t;
+                            if (meta.title.isEmpty() || isDirtyText(meta.title)) {
+                                String t = recoverMojibake(safeTrim(mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)));
+                                if (!t.isEmpty() && !isDirtyText(t)) meta.title = t;
                             }
-                            if (meta.artist.isEmpty()) {
-                                String a = safeTrim(mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST));
-                                if (!a.isEmpty() && !"<unknown>".equalsIgnoreCase(a)) meta.artist = a;
+                            if (meta.artist.isEmpty() || isDirtyText(meta.artist)) {
+                                String a = recoverMojibake(safeTrim(mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)));
+                                if (!a.isEmpty() && !"<unknown>".equalsIgnoreCase(a) && !isDirtyText(a)) meta.artist = a;
                             }
-                            if (meta.album.isEmpty()) {
-                                String b = safeTrim(mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM));
-                                if (!b.isEmpty() && !"<unknown>".equalsIgnoreCase(b)) meta.album = b;
+                            if (meta.album.isEmpty() || isDirtyText(meta.album)) {
+                                String b = recoverMojibake(safeTrim(mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)));
+                                if (!b.isEmpty() && !"<unknown>".equalsIgnoreCase(b) && !isDirtyText(b)) meta.album = b;
                             }
                         } catch (Exception ignored) {
                             if (mmr != null) {
@@ -799,7 +900,7 @@ public class LocalMusicPlugin extends Plugin {
                     String ext = dot >= 0 ? lower.substring(dot + 1) : "";
 
                     if ("lrc".equals(ext)) {
-                        String base = fullPath.substring(0, fullPath.length() - 4);
+                        String base = fullPath.substring(0, fullPath.length() - 4).toLowerCase(Locale.ROOT);
                         lrcs.put(base, docUri);
                     } else if (AUDIO_EXTS.contains(ext) || (mime != null && mime.startsWith("audio/"))) {
                         if (seenPaths.add(fullPath)) {
@@ -823,24 +924,28 @@ public class LocalMusicPlugin extends Plugin {
                         : null;
                 if (cached == null) cached = msByName.get(lowerName);
 
-                String title = "";
-                String artist = "";
-                String album = "";
-                long durationMs = 0L;
+                HeaderTagMeta tagMeta = inspectHeaderTags(cr, item.uri, item.name);
+                String title = tagMeta.title;
+                String artist = tagMeta.artist;
+                String album = tagMeta.album;
+                long durationMs = cached != null ? cached.durationMs : 0L;
+
                 if (cached != null) {
-                    title = cached.title;
-                    artist = cached.artist;
-                    album = cached.album;
-                    durationMs = cached.durationMs;
+                    if ((title.isEmpty() || isDirtyText(title)) && !isDirtyText(cached.title)) {
+                        title = cached.title;
+                    }
+                    if ((artist.isEmpty() || isDirtyText(artist)) && !isDirtyText(cached.artist)) {
+                        artist = cached.artist;
+                    }
+                    if ((album.isEmpty() || isDirtyText(album)) && !isDirtyText(cached.album)) {
+                        album = cached.album;
+                    }
                 }
 
-                HeaderTagMeta tagMeta = inspectHeaderTags(cr, item.uri, item.name);
-                if (!tagMeta.title.isEmpty() && title.isEmpty()) title = tagMeta.title;
-                if (!tagMeta.artist.isEmpty() && artist.isEmpty()) artist = tagMeta.artist;
-                if (!tagMeta.album.isEmpty() && album.isEmpty()) album = tagMeta.album;
-
                 boolean needMmr = !tagMeta.hasCover
-                        || (cached == null && (title.isEmpty() || artist.isEmpty() || durationMs == 0L));
+                        || title.isEmpty() || isDirtyText(title)
+                        || artist.isEmpty() || isDirtyText(artist)
+                        || durationMs == 0L;
                 if (needMmr) {
                     try {
                         if (mmr == null) mmr = new MediaMetadataRetriever();
@@ -851,17 +956,17 @@ public class LocalMusicPlugin extends Plugin {
                                 tagMeta.hasCover = true;
                             }
                         }
-                        if (title.isEmpty()) {
-                            String t = safeTrim(mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE));
-                            if (!t.isEmpty()) title = t;
+                        if (title.isEmpty() || isDirtyText(title)) {
+                            String t = recoverMojibake(safeTrim(mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)));
+                            if (!t.isEmpty() && !isDirtyText(t)) title = t;
                         }
-                        if (artist.isEmpty()) {
-                            String a = safeTrim(mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST));
-                            if (!a.isEmpty() && !"<unknown>".equalsIgnoreCase(a)) artist = a;
+                        if (artist.isEmpty() || isDirtyText(artist)) {
+                            String a = recoverMojibake(safeTrim(mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)));
+                            if (!a.isEmpty() && !"<unknown>".equalsIgnoreCase(a) && !isDirtyText(a)) artist = a;
                         }
-                        if (album.isEmpty()) {
-                            String b = safeTrim(mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM));
-                            if (!b.isEmpty() && !"<unknown>".equalsIgnoreCase(b)) album = b;
+                        if (album.isEmpty() || isDirtyText(album)) {
+                            String b = recoverMojibake(safeTrim(mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)));
+                            if (!b.isEmpty() && !"<unknown>".equalsIgnoreCase(b) && !isDirtyText(b)) album = b;
                         }
                         if (durationMs == 0L) {
                             String d = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
@@ -882,6 +987,21 @@ public class LocalMusicPlugin extends Plugin {
                         }
                     }
                 }
+
+                // Clean dirty ?-corrupted strings using filename heuristics when possible
+                if (isDirtyText(title) || isDirtyText(artist)) {
+                    String stem = baseNameRaw(item.name);
+                    int sep = stem.indexOf(" - ");
+                    if (sep > 0) {
+                        String fnTitle = stem.substring(0, sep).trim();
+                        String fnArtist = stem.substring(sep + 3).trim();
+                        if (isDirtyText(title) && !fnTitle.isEmpty()) title = fnTitle;
+                        if (isDirtyText(artist) && !fnArtist.isEmpty()) artist = fnArtist;
+                    } else if (isDirtyText(title) && !stem.isEmpty()) {
+                        title = stem;
+                    }
+                }
+
                 boolean hasCover = tagMeta.hasCover;
 
                 if ((i + 1) % 50 == 0 || i + 1 == total) {
@@ -891,9 +1011,9 @@ public class LocalMusicPlugin extends Plugin {
                     notifyListeners("scanProgress", prog);
                 }
 
-                String base = item.path.contains(".")
+                String base = (item.path.contains(".")
                         ? item.path.substring(0, item.path.lastIndexOf('.'))
-                        : item.path;
+                        : item.path).toLowerCase(Locale.ROOT);
                 String lrcText = tagMeta.lyrics;
                 Uri lrcUri = lrcs.get(base);
                 if (lrcUri != null) {
@@ -939,12 +1059,32 @@ public class LocalMusicPlugin extends Plugin {
         return c;
     }
 
-    private static String baseNameLower(String pathOrName) {
+    private static String baseNameRaw(String pathOrName) {
         if (pathOrName == null) return "";
         int slash = pathOrName.lastIndexOf('/');
         String file = slash >= 0 ? pathOrName.substring(slash + 1) : pathOrName;
         int dot = file.lastIndexOf('.');
-        return (dot > 0 ? file.substring(0, dot) : file).trim().toLowerCase(Locale.ROOT);
+        return (dot > 0 ? file.substring(0, dot) : file).trim();
+    }
+
+    private static String baseNameLower(String pathOrName) {
+        return baseNameRaw(pathOrName).toLowerCase(Locale.ROOT);
+    }
+
+    private static final Pattern DIRTY_Q_ISOLATED = Pattern.compile("[\\p{L}]\\?[\\p{L}]|\\?[A-ZÀÁÂÃÈÉÊÌÍÒÓÔÕÙÚÝĂĐĨŨƠƯẠ-Ỹ]|\\?{2,}");
+
+    private static boolean isDirtyText(String s) {
+        if (s == null) return true;
+        String t = s.trim();
+        if (t.isEmpty()) return true;
+        if (t.indexOf('\uFFFD') >= 0) return true;
+        if (DIRTY_Q_ISOLATED.matcher(t).find()) return true;
+        int latinExt = 0;
+        for (int i = 0; i < t.length(); i++) {
+            char c = t.charAt(i);
+            if (c >= 0x80 && c <= 0xFF) latinExt++;
+        }
+        return latinExt > 0 && latinExt * 2 >= t.length() && t.matches(".*[¿¡×÷ØøÞþðÐ].*");
     }
 
     private static String findSiblingLrcText(Context ctx, ContentResolver cr, Uri trackUri, String nameHint) {
@@ -1114,9 +1254,86 @@ public class LocalMusicPlugin extends Plugin {
         int end = off + len;
         while (end > off && (buf[end - 1] == 0 || buf[end - 1] == ' ')) end--;
         if (end <= off) return "";
-        String utf8 = new String(buf, off, end - off, StandardCharsets.UTF_8).trim();
-        if (!utf8.contains("\uFFFD")) return utf8;
-        return new String(buf, off, end - off, StandardCharsets.ISO_8859_1).trim();
+        return decodeSmartBytes(buf, off, end);
+    }
+
+    private static boolean containsCjk(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if ((c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF)) return true;
+        }
+        return false;
+    }
+
+    private static String tryStrictCharset(byte[] bytes, int start, int len, String charsetName) {
+        try {
+            if (!Charset.isSupported(charsetName)) return null;
+            CharsetDecoder dec = Charset.forName(charsetName).newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT);
+            CharBuffer cb = dec.decode(ByteBuffer.wrap(bytes, start, len));
+            String s = cb.toString();
+            if (s.indexOf('\uFFFD') >= 0) return null;
+            return s;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static String decodeSmartBytes(byte[] buf, int start, int end) {
+        if (start >= end) return "";
+        int len = end - start;
+        boolean hasHighBit = false;
+        for (int i = start; i < end; i++) {
+            if ((buf[i] & 0x80) != 0) {
+                hasHighBit = true;
+                break;
+            }
+        }
+        if (!hasHighBit) {
+            String ascii = new String(buf, start, len, StandardCharsets.US_ASCII);
+            int nul = ascii.indexOf('\0');
+            return (nul >= 0 ? ascii.substring(0, nul) : ascii).trim();
+        }
+        String u8 = tryStrictCharset(buf, start, len, "UTF-8");
+        if (u8 != null) {
+            int nul = u8.indexOf('\0');
+            return recoverMojibake((nul >= 0 ? u8.substring(0, nul) : u8).trim());
+        }
+        String gb = tryStrictCharset(buf, start, len, "GB18030");
+        if (gb == null) gb = tryStrictCharset(buf, start, len, "GBK");
+        if (gb != null && containsCjk(gb)) {
+            int nul = gb.indexOf('\0');
+            return (nul >= 0 ? gb.substring(0, nul) : gb).trim();
+        }
+        String w1258 = tryStrictCharset(buf, start, len, "windows-1258");
+        if (w1258 != null) {
+            int nul = w1258.indexOf('\0');
+            String clean = (nul >= 0 ? w1258.substring(0, nul) : w1258).trim();
+            if (!clean.isEmpty()) return clean;
+        }
+        String iso = new String(buf, start, len, StandardCharsets.ISO_8859_1);
+        int nul = iso.indexOf('\0');
+        return recoverMojibake((nul >= 0 ? iso.substring(0, nul) : iso).trim());
+    }
+
+    private static String recoverMojibake(String s) {
+        if (s == null || s.isEmpty()) return "";
+        boolean hasHighLatin1 = false;
+        byte[] raw = new byte[s.length()];
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c > 0xFF) return s;
+            if (c >= 0x80) hasHighLatin1 = true;
+            raw[i] = (byte) c;
+        }
+        if (!hasHighLatin1) return s;
+        String u8 = tryStrictCharset(raw, 0, raw.length, "UTF-8");
+        if (u8 != null && !u8.equals(s)) return u8.trim();
+        String gb = tryStrictCharset(raw, 0, raw.length, "GB18030");
+        if (gb == null) gb = tryStrictCharset(raw, 0, raw.length, "GBK");
+        if (gb != null && containsCjk(gb)) return gb.trim();
+        return s;
     }
 
     private static void parseId3Stream(byte[] hdr, InputStream is, HeaderTagMeta out) throws IOException {
@@ -1191,7 +1408,8 @@ public class LocalMusicPlugin extends Plugin {
                 }
                 fFlags = ((fHdr[8] & 0xFF) << 8) | (fHdr[9] & 0xFF);
             }
-            if (fSize <= 0 || fSize > remaining) break;
+            if (fSize < 0 || fSize > remaining) break;
+            if (fSize == 0) continue;
             remaining -= fSize;
 
             if ("APIC".equals(id) || "PIC".equals(id)) {
@@ -1265,7 +1483,11 @@ public class LocalMusicPlugin extends Plugin {
                     fSize = readUint32BEInt(body, pos + 4);
                 }
             }
-            if (fSize <= 0 || pos + frameHdrLen + fSize > end) break;
+            if (fSize < 0 || pos + frameHdrLen + fSize > end) break;
+            if (fSize == 0) {
+                pos += frameHdrLen;
+                continue;
+            }
             int dataStart = pos + frameHdrLen;
             pos += frameHdrLen + fSize;
 
@@ -1311,7 +1533,7 @@ public class LocalMusicPlugin extends Plugin {
         } else if ("COMM".equals(id) && data.length > 5) {
             String comment = parseUsltBytes(data).trim();
             if ((LRC_SYNC_RE.matcher(comment).find())
-                    || (out.lyrics.isEmpty() && comment.length() >= 80 && comment.contains("\n"))) {
+                    || (out.lyrics.isEmpty() && comment.length() >= 30 && (comment.contains("\n") || comment.contains("\r")))) {
                 out.lyrics = pickBetterLyrics(out.lyrics, comment);
             }
         } else if ("TXXX".equals(id) && data.length > 2) {
@@ -1320,13 +1542,10 @@ public class LocalMusicPlugin extends Plugin {
             int termLen = (enc == 1 || enc == 2) ? 2 : 1;
             int descSliceEnd = Math.max(1, descEnd - termLen);
             String desc = decodeId3Text(enc, data, 1, descSliceEnd).trim().toUpperCase(Locale.ROOT);
-            if ("LYRICS".equals(desc) || "UNSYNCEDLYRICS".equals(desc)
-                    || "SYNCEDLYRICS".equals(desc) || "SYNCED_LYRICS".equals(desc)
-                    || "LRC".equals(desc) || "LYRICS_TEXT".equals(desc)) {
-                if (descEnd < data.length) {
-                    String val = decodeId3Text(enc, data, descEnd, data.length).trim();
-                    out.lyrics = pickBetterLyrics(out.lyrics, val);
-                }
+            String val = descEnd < data.length ? decodeId3Text(enc, data, descEnd, data.length).trim() : "";
+            if (!val.isEmpty() && (desc.contains("LYRIC") || "LRC".equals(desc)
+                    || (desc.isEmpty() && LRC_SYNC_RE.matcher(val).find()))) {
+                out.lyrics = pickBetterLyrics(out.lyrics, val);
             }
         }
     }
@@ -1346,7 +1565,10 @@ public class LocalMusicPlugin extends Plugin {
         int enc = data[0] & 0xFF;
         int i = 4;
         if (enc == 1 || enc == 2) {
-            if (i + 2 < data.length && data[i] == 0 && ((data[i + 1] == (byte) 0xFF && data[i + 2] == (byte) 0xFE)
+            if (i + 1 < data.length && ((data[i] == (byte) 0xFF && data[i + 1] == (byte) 0xFE)
+                    || (data[i] == (byte) 0xFE && data[i + 1] == (byte) 0xFF))) {
+                // BOM right at descriptor slot (no empty descriptor nulls)
+            } else if (i + 2 < data.length && data[i] == 0 && ((data[i + 1] == (byte) 0xFF && data[i + 2] == (byte) 0xFE)
                     || (data[i + 1] == (byte) 0xFE && data[i + 2] == (byte) 0xFF))) {
                 i += 1;
             } else if (i + 1 < data.length && data[i] == 0 && data[i + 1] == 0) {
@@ -1354,10 +1576,18 @@ public class LocalMusicPlugin extends Plugin {
             } else if (i < data.length && data[i] == 0) {
                 i += 1;
             } else {
-                i = findId3Terminator(data, i, enc);
+                int next = findId3Terminator(data, i, enc);
+                i = (next < data.length) ? next : 4;
             }
         } else {
-            i = findId3Terminator(data, i, enc);
+            if (data[i] == '[') {
+                // Direct LRC line without descriptor NUL
+            } else if (data[i] == 0) {
+                i += 1;
+            } else {
+                int next = findId3Terminator(data, i, enc);
+                i = (next < data.length) ? next : 4;
+            }
         }
         if (i >= data.length) return "";
         return decodeId3Text(enc, data, i, data.length);
@@ -1393,11 +1623,12 @@ public class LocalMusicPlugin extends Plugin {
     private static String decodeId3Text(int enc, byte[] buf, int start, int end) {
         if (start >= end) return "";
         int len = end - start;
+        if (enc == 0) {
+            return decodeSmartBytes(buf, start, end);
+        }
         Charset cs;
         int off = start;
-        if (enc == 0) {
-            cs = StandardCharsets.ISO_8859_1;
-        } else if (enc == 1) {
+        if (enc == 1) {
             if (len >= 2 && buf[start] == (byte) 0xFF && buf[start + 1] == (byte) 0xFE) {
                 cs = StandardCharsets.UTF_16LE;
                 off += 2;
@@ -1410,11 +1641,11 @@ public class LocalMusicPlugin extends Plugin {
         } else if (enc == 2) {
             cs = StandardCharsets.UTF_16BE;
         } else {
-            cs = StandardCharsets.UTF_8;
+            return decodeSmartBytes(buf, start, end);
         }
         String raw = new String(buf, off, end - off, cs);
         int nul = raw.indexOf('\0');
-        return (nul >= 0 ? raw.substring(0, nul) : raw).trim();
+        return recoverMojibake((nul >= 0 ? raw.substring(0, nul) : raw).trim());
     }
 
     private static void parseFlacStream(InputStream is, HeaderTagMeta out) throws IOException {
@@ -1593,7 +1824,7 @@ public class LocalMusicPlugin extends Plugin {
                         if ("covr".equals(type)) {
                             if (dEnd > dPos + 16) out.hasCover = true;
                         } else {
-                            String val = new String(buf, dPos + 16, dEnd - (dPos + 16), StandardCharsets.UTF_8).trim();
+                            String val = decodeSmartBytes(buf, dPos + 16, dEnd);
                             if ("\u00a9nam".equals(type) && !val.isEmpty()) out.title = val;
                             else if ("\u00a9ART".equals(type) && !val.isEmpty()) out.artist = val;
                             else if ("\u00a9alb".equals(type) && !val.isEmpty()) out.album = val;

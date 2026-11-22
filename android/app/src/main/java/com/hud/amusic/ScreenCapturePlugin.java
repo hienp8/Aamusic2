@@ -18,6 +18,7 @@ import android.media.projection.MediaProjectionManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.provider.Settings;
 import android.util.Base64;
 import android.util.DisplayMetrics;
 import android.view.Display;
@@ -84,6 +85,7 @@ public class ScreenCapturePlugin extends Plugin {
     private volatile int intervalMs = 950;
     private volatile boolean autoLaunch = false;
     private volatile boolean launchedTargetThisSession = false;
+    private volatile long lastAccCaptureMs = 0L;
 
     private final Object frameLock = new Object();
     private Bitmap latestRawBitmap;
@@ -220,44 +222,121 @@ public class ScreenCapturePlugin extends Plugin {
     }
 
     @PluginMethod
+    public void getCaptureStatus(PluginCall call) {
+        workerPool.execute(() -> {
+            RootRes res = runRootCmd("id", 2500);
+            boolean rootGranted = res.ok && res.out.contains("uid=0");
+            boolean accEnabled = AmusicCaptureAccessibilityService.isReady()
+                    || AmusicCaptureAccessibilityService.isServiceEnabled(getContext());
+            JSObject ret = new JSObject();
+            ret.put("rootGranted", rootGranted);
+            ret.put("accessibilityEnabled", accEnabled);
+            ret.put("accessibilitySupported", Build.VERSION.SDK_INT >= Build.VERSION_CODES.R);
+            ret.put("capturing", capturing);
+            ret.put("mode", activeMode);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void openAccessibilitySettings(PluginCall call) {
+        try {
+            Intent intent = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            JSObject ret = new JSObject();
+            ret.put("opened", true);
+            call.resolve(ret);
+        } catch (Exception e) {
+            JSObject ret = new JSObject();
+            ret.put("opened", false);
+            call.resolve(ret);
+        }
+    }
+
+    @PluginMethod
     public void startCapture(PluginCall call) {
         readConfigFromCall(call);
         workerPool.execute(() -> {
-            RootRes root = runRootCmd("id", 3500);
-            if (!root.ok || !root.out.contains("uid=0")) {
+            if (mediaProjection != null && virtualDisplay != null && capturing) {
+                activeMode = "projection";
+                if (autoLaunch && !activePkg.isEmpty() && !launchedTargetThisSession) {
+                    launchAppOnMainDisplay(activePkg);
+                    launchedTargetThisSession = true;
+                }
                 JSObject ret = new JSObject();
-                ret.put("started", false);
-                ret.put("needProjection", true);
-                ret.put("message", "Thiết bị chưa cấp quyền root cho Amusic. Bấm \"Chụp màn hình (Không Root)\" để cấp quyền quay màn hình Android.");
+                ret.put("started", true);
+                ret.put("mode", "projection");
+                ret.put("accessibilityEnabled", AmusicCaptureAccessibilityService.isReady());
+                ret.put("message", "Đang tiếp tục chụp màn hình (MediaProjection)");
                 call.resolve(ret);
                 return;
             }
 
-            stopInternal(false);
-            capturing = true;
-            vdGotValidFrame = false;
-            launchedTargetThisSession = false;
-            vdStartMs = System.currentTimeMillis();
+            RootRes root = runRootCmd("id", 3500);
+            if (root.ok && root.out.contains("uid=0")) {
+                stopInternal(false);
+                capturing = true;
+                vdGotValidFrame = false;
+                launchedTargetThisSession = false;
+                vdStartMs = System.currentTimeMillis();
 
-            boolean vdCreated = setupVirtualDisplayForRoot(activePkg);
-            if (vdCreated) {
-                activeMode = "root-vd";
-            } else {
-                activeMode = "root-screencap";
+                boolean vdCreated = setupVirtualDisplayForRoot(activePkg);
+                if (vdCreated) {
+                    activeMode = "root-vd";
+                } else {
+                    activeMode = "root-screencap";
+                    if (autoLaunch && !activePkg.isEmpty()) {
+                        launchAppOnMainDisplay(activePkg);
+                        launchedTargetThisSession = true;
+                    }
+                }
+
+                startLoop();
+
+                JSObject ret = new JSObject();
+                ret.put("started", true);
+                ret.put("mode", activeMode);
+                ret.put("accessibilityEnabled", AmusicCaptureAccessibilityService.isReady());
+                ret.put("message", vdCreated
+                        ? "Đang khởi chạy " + activePkg + " trên màn hình ảo (Root)..."
+                        : "Đang chụp màn hình bằng quyền Root...");
+                call.resolve(ret);
+                return;
+            }
+
+            if (AmusicCaptureAccessibilityService.isReady()) {
+                stopInternal(false);
+                capturing = true;
+                activeMode = "accessibility";
+                vdGotValidFrame = false;
+                launchedTargetThisSession = false;
+                lastAccCaptureMs = 0L;
                 if (autoLaunch && !activePkg.isEmpty()) {
                     launchAppOnMainDisplay(activePkg);
                     launchedTargetThisSession = true;
                 }
+                startLoop();
+
+                JSObject ret = new JSObject();
+                ret.put("started", true);
+                ret.put("mode", "accessibility");
+                ret.put("accessibilityEnabled", true);
+                ret.put("message", "Đang tự động chụp " + (activePkg.isEmpty() ? "ứng dụng tốc độ" : activePkg) + " (Trợ năng - Không cần xác nhận)");
+                call.resolve(ret);
+                return;
             }
 
-            startLoop();
-
+            boolean accSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R;
+            boolean accEnabled = AmusicCaptureAccessibilityService.isServiceEnabled(getContext());
             JSObject ret = new JSObject();
-            ret.put("started", true);
-            ret.put("mode", activeMode);
-            ret.put("message", vdCreated
-                    ? "Đang khởi chạy " + activePkg + " trên màn hình ảo (Root)..."
-                    : "Đang chụp màn hình bằng quyền Root...");
+            ret.put("started", false);
+            ret.put("needAccessibility", accSupported && !accEnabled);
+            ret.put("accessibilityEnabled", accEnabled);
+            ret.put("needProjection", true);
+            ret.put("message", accSupported
+                    ? "Bật Trợ năng (Amusic Chụp HUD) 1 lần trong Cài đặt để chụp tự động không cần hộp thoại xác nhận."
+                    : "Thiết bị chưa cấp quyền root cho Amusic. Bấm \"Chụp thủ công (Hộp thoại)\" để cấp quyền quay màn hình Android.");
             call.resolve(ret);
         });
     }
@@ -373,6 +452,11 @@ public class ScreenCapturePlugin extends Plugin {
                 if (bmp != null) bmp.recycle();
                 bmp = grabViaRootScreencap(-1);
                 if (bmp != null && !isMostlyBlack(bmp)) modeUsed = "root-screencap";
+            }
+            if ((bmp == null || isMostlyBlack(bmp)) && AmusicCaptureAccessibilityService.isReady()) {
+                if (bmp != null) bmp.recycle();
+                bmp = AmusicCaptureAccessibilityService.captureScreenshotBlocking(2000);
+                if (bmp != null && !isMostlyBlack(bmp)) modeUsed = "accessibility";
             }
             if (bmp == null || isMostlyBlack(bmp)) {
                 if (bmp != null) bmp.recycle();
@@ -583,6 +667,30 @@ public class ScreenCapturePlugin extends Plugin {
                     bmp = grabFromImageReader();
                     if (bmp != null && !isMostlyBlack(bmp)) {
                         statusMsg = "Đang chụp màn hình (MediaProjection)";
+                    } else {
+                        if (bmp != null) {
+                            bmp.recycle();
+                            bmp = null;
+                        }
+                    }
+                } else if ("accessibility".equals(activeMode)) {
+                    String selfPkg = getContext().getPackageName();
+                    String fgPkg = AmusicCaptureAccessibilityService.getLastWindowPackage();
+                    if (!activePkg.isEmpty() && selfPkg.equals(fgPkg)) {
+                        JSObject info = new JSObject();
+                        info.put("mode", "waiting-app");
+                        info.put("status", "Mở " + activePkg + " trên màn hình để Amusic tự chụp (Trợ năng).");
+                        notifyListeners("captureFrame", info);
+                        return;
+                    }
+                    long now = System.currentTimeMillis();
+                    if (now - lastAccCaptureMs < 1050L) {
+                        return;
+                    }
+                    lastAccCaptureMs = now;
+                    bmp = AmusicCaptureAccessibilityService.captureScreenshotBlocking(2000);
+                    if (bmp != null && !isMostlyBlack(bmp)) {
+                        statusMsg = "Đang chụp tự động (Trợ năng - Không hỏi lại)";
                     } else {
                         if (bmp != null) {
                             bmp.recycle();

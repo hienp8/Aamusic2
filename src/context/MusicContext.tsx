@@ -15,7 +15,7 @@ import type {
 import { EQ_FREQS, EQ_PRESETS, WebAudioEngine } from '../lib/audioEngine';
 import { dbStore, prefsStore, type EqSettingsData, type ListsData } from '../lib/db';
 import { extractDominantTint, probeAudioDuration, readAudioTags, writeId3ToMp3Blob } from '../lib/id3';
-import { Lrc, guessFromPath, missingTagsOf, similar } from '../lib/lrc';
+import { Lrc, guessFromPath, hasHan, missingTagsOf, sanitizeAudioFileBase, similar } from '../lib/lrc';
 import { AndroidAuto } from '../lib/nativeAuto';
 import { LocalMusic, base64ToBytes, bytesToBase64, isNativeAndroid, type NativeScannedSong } from '../lib/nativeMusic';
 import { ScreenCapture, type CaptureConfigInput, type InstalledAppInfo } from '../lib/nativeCapture';
@@ -25,8 +25,11 @@ import {
   downloadOnlineNative,
   downloadOnlineWebBlob,
   resolveOnlineTrack,
+  searchOnlineTracks,
 } from '../lib/onlineMusic';
 import { cleanupDemoTracks } from '../lib/starterTracks';
+
+export type LibraryFilterState = { kind: 'pl' | 'folder' | 'album' | 'artist'; value: string } | null;
 
 interface MusicContextValue {
   // Navigation & overlays
@@ -34,6 +37,9 @@ interface MusicContextValue {
   setScreen: (s: ScreenId) => void;
   librarySub: LibrarySubTab;
   setLibrarySub: (t: LibrarySubTab) => void;
+  libraryFilter: LibraryFilterState;
+  setLibraryFilter: (f: LibraryFilterState) => void;
+  registerOverlayBackHandler: (fn: (() => boolean) | null) => void;
   scanVisible: boolean;
   setScanVisible: (v: boolean) => void;
   lockLyricsOpen: boolean;
@@ -69,6 +75,8 @@ interface MusicContextValue {
   isPlaying: boolean;
   positionMs: number;
   durationMs: number;
+  playbackError: string;
+  clearPlaybackError: () => void;
   seeking: boolean;
   setSeeking: (v: boolean) => void;
   setPreviewPositionMs: (ms: number) => void;
@@ -160,7 +168,7 @@ interface MusicContextValue {
   // Online streaming & downloads
   downloadingIds: Record<string, boolean>;
   downloadedIds: Record<string, boolean>;
-  playOnlineTrack: (track: OnlineTrack) => Promise<void>;
+  playOnlineTrack: (track: OnlineTrack, suggestions?: OnlineTrack[]) => Promise<void>;
   enqueueOnlineTrack: (track: OnlineTrack) => Promise<void>;
   downloadOnlineTrack: (track: OnlineTrack) => Promise<string | null>;
 
@@ -177,7 +185,7 @@ interface MusicContextValue {
   installedApps: InstalledAppInfo[];
   loadInstalledApps: () => Promise<InstalledAppInfo[]>;
   checkNativeRoot: () => Promise<void>;
-  startNativeCapture: () => Promise<void>;
+  startNativeCapture: (autoLaunch?: boolean, allowPrompt?: boolean) => Promise<void>;
   startProjectionCapture: () => Promise<void>;
   triggerMockCapture: (customImageUrl?: string) => void;
   stopCapture: () => void;
@@ -202,11 +210,21 @@ function stablePathId(path: string): string {
   return `N:${(h1 >>> 0).toString(36)}_${(h2 >>> 0).toString(36)}`;
 }
 
+function isDirtyMeta(s: string): boolean {
+  const t = s.trim();
+  if (!t) return false;
+  if (t.includes('\ufffd') || t.toLowerCase() === '<unknown>') return true;
+  if (t.includes('??') || /\?[A-Za-z\u00C0-\u1EF9]{1,3}/.test(t) || /[¿¬»«£¤¥¦§¨©ª±µ¶·¸¹º¼½¾]/.test(t)) {
+    return true;
+  }
+  return false;
+}
+
 function songRichness(s: Song): number {
   let score = 0;
-  if (s.title) score += 2;
-  if (s.artist) score += 2;
-  if (s.album) score += 1;
+  if (s.title && !isDirtyMeta(s.title)) score += 2;
+  if (s.artist && !isDirtyMeta(s.artist)) score += 2;
+  if (s.album && !isDirtyMeta(s.album)) score += 1;
   if (s.durationMs > 0) score += 1;
   if (s.hasNativeCover) score += 1;
   return score;
@@ -254,8 +272,26 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     engineRef.current = new WebAudioEngine();
   }
 
-  const [screen, setScreen] = useState<ScreenId>(0);
+  const [screen, _setScreen] = useState<ScreenId>(0);
+  const screenHistoryRef = useRef<ScreenId[]>([]);
+  const setScreen = useCallback((next: ScreenId) => {
+    _setScreen((prev) => {
+      if (prev !== next) {
+        const hist = screenHistoryRef.current;
+        if (hist[hist.length - 1] !== prev) {
+          hist.push(prev);
+          if (hist.length > 12) hist.shift();
+        }
+      }
+      return next;
+    });
+  }, []);
   const [librarySub, setLibrarySub] = useState<LibrarySubTab>(0);
+  const [libraryFilter, setLibraryFilter] = useState<LibraryFilterState>(null);
+  const overlayBackHandlerRef = useRef<(() => boolean) | null>(null);
+  const registerOverlayBackHandler = useCallback((fn: (() => boolean) | null) => {
+    overlayBackHandlerRef.current = fn;
+  }, []);
   const [scanVisible, setScanVisible] = useState(false);
   const [lockLyricsOpen, setLockLyricsOpen] = useState(false);
   const [editingSong, setEditingSong] = useState<Song | null>(null);
@@ -290,6 +326,12 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [positionMs, setPositionMs] = useState(0);
   const [durationMs, setDurationMs] = useState(0);
   const [seeking, setSeeking] = useState(false);
+  const [playbackError, setPlaybackError] = useState('');
+  const clearPlaybackError = useCallback(() => setPlaybackError(''), []);
+  const onlineRetryRef = useRef<{ id: string; stage: number }>({ id: '', stage: 0 });
+  const currentRef = useRef<Song | null>(null);
+  const positionMsRef = useRef(0);
+  positionMsRef.current = positionMs;
 
   // Lyrics state
   const [lyricLines, setLyricLines] = useState<LrcLine[]>([]);
@@ -364,6 +406,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     () => (currentQueueIndex >= 0 && currentQueueIndex < queue.length ? queue[currentQueueIndex] : null),
     [queue, currentQueueIndex]
   );
+  currentRef.current = current;
 
   const getTitle = useCallback(
     (s: Song) => {
@@ -562,6 +605,8 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setCurrentQueueIndex(idx);
       setPositionMs(startPosMs);
       setDurationMs(target.durationMs || 0);
+      setPlaybackError('');
+      onlineRetryRef.current = { id: target.id, stage: 0 };
       if (target.streaming) {
         if (target.source && target.source !== 'radio' && target.source !== 'local' && target.externalId) {
           let playUrl = target.streamUrl || '';
@@ -569,21 +614,27 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           let ua: string | undefined;
           if (!playUrl) {
             try {
-              const resolved = await resolveOnlineTrack({
-                id: target.id,
-                source: target.source,
-                externalId: target.externalId,
-                title: target.title,
-                artist: target.artist,
-                album: target.album,
-                durationMs: target.durationMs,
-                artworkUrl: target.artworkUrl || '',
-              });
+              const resolved = await resolveOnlineTrack(
+                {
+                  id: target.id,
+                  source: target.source,
+                  externalId: target.externalId,
+                  title: target.title,
+                  artist: target.artist,
+                  album: target.album,
+                  durationMs: target.durationMs,
+                  artworkUrl: target.artworkUrl || '',
+                },
+                settings.dlQuality
+              );
               playUrl = resolved.streamUrl;
               ua = resolved.userAgent;
               lyrText = resolved.lyricsText || '';
-            } catch {
+            } catch (err) {
               playUrl = '';
+              if (autoPlay) {
+                setPlaybackError(err instanceof Error ? err.message : 'Không tìm được link phát cho bài hát này');
+              }
             }
           }
           if (lyrText.trim()) {
@@ -594,12 +645,16 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             const alreadyProxied =
               playUrl.startsWith('/api/online/proxy') || playUrl.includes('/online-proxy?');
             const finalUrl = alreadyProxied ? playUrl : await buildPlayableStreamUrl(playUrl, ua);
-            await engineRef.current?.loadSource(finalUrl, false, startPosMs, autoPlay);
+            await engineRef.current?.loadSource(finalUrl, true, startPosMs, autoPlay, true);
             return;
           }
+          if (autoPlay) {
+            setPlaybackError('Không tìm được link phát cho bài hát này. Thử bài hoặc nguồn khác.');
+          }
+          return;
         }
         if (target.streamUrl) {
-          await engineRef.current?.loadSource(target.streamUrl, true, 0, autoPlay);
+          await engineRef.current?.loadSource(target.streamUrl, true, 0, autoPlay, false);
         }
       } else {
         const blob = await dbStore.getAudioBlob(target.id);
@@ -615,7 +670,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       }
     },
-    [ensureNativeServerUrl, refreshLyricsForCurrent]
+    [ensureNativeServerUrl, refreshLyricsForCurrent, settings.dlQuality]
   );
 
   // Initial load & restore state (also cleans up any legacy duplicate records)
@@ -717,11 +772,108 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
     eng.onPlayState = (playing) => {
       setIsPlaying(playing);
+      if (playing) setPlaybackError('');
     };
     eng.onEnded = () => {
       playNextTrack();
     };
-  }, [seeking, playNextTrack]);
+    eng.onError = () => {
+      const cur = currentRef.current;
+      if (
+        cur?.streaming &&
+        (cur.source === 'ytmusic' || cur.source === 'zingmp3' || cur.source === 'nhaccuatui') &&
+        cur.externalId
+      ) {
+        const onlineSrc = cur.source;
+        if (onlineRetryRef.current.id === cur.id && onlineRetryRef.current.stage === 0) {
+          onlineRetryRef.current.stage = 1;
+          void (async () => {
+            try {
+              const resolved = await resolveOnlineTrack(
+                {
+                  id: cur.id,
+                  source: onlineSrc,
+                  externalId: cur.externalId!,
+                  title: cur.title,
+                  artist: cur.artist,
+                  album: cur.album,
+                  durationMs: cur.durationMs,
+                  artworkUrl: cur.artworkUrl || '',
+                },
+                settings.dlQuality
+              );
+              const freshUrl = await buildPlayableStreamUrl(resolved.streamUrl, resolved.userAgent);
+              await eng.loadSource(freshUrl, true, positionMsRef.current, true, true);
+            } catch {
+              setPlaybackError('Không phát được bài hát online này. Hãy thử chuyển nguồn hoặc bài khác.');
+            }
+          })();
+          return;
+        }
+        setPlaybackError('Không phát được bài hát online này (lỗi nguồn phát hoặc định dạng).');
+      }
+    };
+  }, [seeking, playNextTrack, settings.dlQuality]);
+
+  // Register Android / Web Back navigation handler
+  useEffect(() => {
+    const w = window as unknown as { __amusicHandleBack?: () => boolean };
+    w.__amusicHandleBack = () => {
+      if (confirmDeleteSong) {
+        setConfirmDeleteSong(null);
+        return true;
+      }
+      if (pickForPlaylist) {
+        setPickForPlaylist(null);
+        return true;
+      }
+      if (creatingPlaylist) {
+        setCreatingPlaylist(false);
+        return true;
+      }
+      if (editingSong) {
+        setEditingSong(null);
+        return true;
+      }
+      if (lockLyricsOpen) {
+        setLockLyricsOpen(false);
+        return true;
+      }
+      if (scanVisible) {
+        setScanVisible(false);
+        return true;
+      }
+      if (overlayBackHandlerRef.current?.()) {
+        return true;
+      }
+      if (screen === 1 && libraryFilter) {
+        setLibraryFilter(null);
+        return true;
+      }
+      const prev = screenHistoryRef.current.pop();
+      if (prev !== undefined && prev !== screen) {
+        _setScreen(prev);
+        return true;
+      }
+      if (screen !== 0) {
+        _setScreen(0);
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      delete w.__amusicHandleBack;
+    };
+  }, [
+    confirmDeleteSong,
+    pickForPlaylist,
+    creatingPlaylist,
+    editingSong,
+    lockLyricsOpen,
+    scanVisible,
+    screen,
+    libraryFilter,
+  ]);
 
   // Persist playback state periodically
   useEffect(() => {
@@ -970,11 +1122,16 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         seenSavedIds.add(id);
 
         const guessed = guessFromPath(item.path);
+        const pickClean = (a?: string, b?: string, fb = '') => {
+          if (a && !isDirtyMeta(a)) return a;
+          if (b && !isDirtyMeta(b)) return b;
+          return a || b || fb;
+        };
         const song: Song = {
           id,
-          title: item.title || existing?.title || guessed.title || item.name.replace(/\.[^.]+$/, ''),
-          artist: item.artist || existing?.artist || guessed.artist,
-          album: item.album || existing?.album || '',
+          title: pickClean(item.title, existing?.title, guessed.title || item.name.replace(/\.[^.]+$/, '')),
+          artist: pickClean(item.artist, existing?.artist, guessed.artist),
+          album: pickClean(item.album, existing?.album, ''),
           durationMs: item.durationMs || existing?.durationMs || 0,
           path: item.path,
           nativeUri: item.uri,
@@ -1001,9 +1158,35 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const refreshed = finalCheck.uniqueSongs;
       setAllSongs(refreshed);
       await loadAllCovers(refreshed);
+
+      // Reconcile cached scanStates with freshly scanned metadata & lyrics
+      const refreshedById = new Map(refreshed.map((s) => [s.id, s]));
+      const refreshedByPath = new Map(refreshed.map((s) => [s.path, s]));
+      setScanStates((prev) => {
+        if (prev.length === 0) return prev;
+        const nextStates = prev
+          .filter((st) => refreshedById.has(st.id) || refreshedByPath.has(st.path))
+          .map((st) => {
+            const match = refreshedById.get(st.id) ?? refreshedByPath.get(st.path);
+            if (!match) return st;
+            const lyr = lyricsToSave[match.id];
+            return {
+              ...st,
+              id: match.id,
+              path: match.path,
+              title: match.title || st.title,
+              artist: match.artist || st.artist,
+              album: match.album || st.album,
+              hasCover: Boolean(st.hasCover || match.hasNativeCover),
+              lyricKind: lyr ? Lrc.kind(lyr) : st.lyricKind,
+            };
+          });
+        prefsStore.saveScan(nextStates, proposals);
+        return nextStates;
+      });
       return { added, refreshed };
     },
-    [loadAllCovers]
+    [loadAllCovers, proposals]
   );
 
   const pickNativeFolder = useCallback(async (): Promise<boolean> => {
@@ -1293,7 +1476,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [queue, removeFromQueue, reloadCoverUrl]
   );
 
-  // Tag Editing & ID3 Writing
+  // Tag Editing, Chinese->Vietnamese localization, ID3 Writing & File Renaming
   const applyTags = useCallback(
     async (
       s: Song,
@@ -1304,49 +1487,26 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       coverBytes: Uint8Array | null
     ): Promise<{ err: string | null; updatedBlob?: Blob }> => {
       const prevEdit = edits[s.id];
-      const nextTitle = title?.trim() || prevEdit?.title || s.title;
-      const nextArtist = artist?.trim() || prevEdit?.artist || s.artist;
+      const rawTitle = title?.trim() || prevEdit?.title || s.title;
+      const rawArtist = artist?.trim() || prevEdit?.artist || s.artist;
       const nextAlbum = album?.trim() || prevEdit?.album || s.album;
 
-      const updatedEdits = {
-        ...edits,
-        [s.id]: { title: nextTitle, artist: nextArtist, album: nextAlbum },
-      };
-      setEdits(updatedEdits);
-      prefsStore.saveEdits(updatedEdits);
-      setEditsVersion((v) => v + 1);
+      // Auto-localize Chinese track title & artist into "Việt (Trung)" for tags and pure Vietnamese for filename
+      const loc =
+        hasHan(rawTitle) || hasHan(rawArtist)
+          ? await Net.localizeZhTrackMeta(rawTitle, rawArtist)
+          : {
+              isChinese: false,
+              tagTitle: rawTitle,
+              tagArtist: rawArtist,
+              fileTitle: rawTitle,
+              fileArtist: rawArtist,
+            };
 
-      const updatedSong: Song = {
-        ...s,
-        title: nextTitle,
-        artist: nextArtist,
-        album: nextAlbum,
-        mtime: Date.now(),
-      };
-      await dbStore.saveSong(updatedSong);
-      setAllSongs((prev) => prev.map((x) => (x.id === s.id ? updatedSong : x)));
-      setQueue((prev) => prev.map((x) => (x.id === s.id ? updatedSong : x)));
+      const nextTitle = loc.tagTitle;
+      const nextArtist = loc.tagArtist;
 
-      if (coverBytes && coverBytes.length > 0) {
-        await dbStore.saveCoverBlob(s.id, new Blob([coverBytes as BlobPart], { type: 'image/jpeg' }));
-        await reloadCoverUrl(s.id);
-        setArtVersion((v) => v + 1);
-      }
-
-      if (lyrics !== null && lyrics.trim() !== '') {
-        await dbStore.saveLyricsText(s.id, lyrics);
-        if (current?.id === s.id) {
-          const parsed = Lrc.parse(lyrics);
-          if (parsed.length > 0) {
-            setLyricLines(parsed);
-            setPlainLyrics('');
-          } else {
-            setLyricLines([]);
-            setPlainLyrics(lyrics);
-          }
-        }
-      }
-
+      // Write audio tags BEFORE renaming native URI so document URI remains stable during write
       let updatedBlob: Blob | undefined;
       if (!s.streaming && s.path.toLowerCase().endsWith('.mp3')) {
         let origBlob: Blob | undefined = await dbStore.getAudioBlob(s.id);
@@ -1382,14 +1542,109 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       }
 
-      // Refresh scan state if present
+      // Compute desired filename: "<Tên bài hát> - <Ca sĩ>.<ext>"
+      let nextPath = s.path;
+      let nextNativeUri = s.nativeUri;
+      const fileBase = sanitizeAudioFileBase(
+        loc.fileArtist ? `${loc.fileTitle} - ${loc.fileArtist}` : loc.fileTitle
+      );
+      if (!s.streaming && s.path && fileBase) {
+        const oldName = s.path.split('/').pop() || 'track.mp3';
+        const extMatch = oldName.match(/\.[^.]+$/);
+        const ext = extMatch ? extMatch[0] : '.mp3';
+        const targetFileName = `${fileBase}${ext}`;
+        if (oldName !== targetFileName) {
+          if (s.nativeUri && isNativeAndroid()) {
+            try {
+              const ren = await LocalMusic.renameTrack({ uri: s.nativeUri, newName: targetFileName });
+              if (ren?.renamed && ren?.name) {
+                const dir = s.path.includes('/') ? s.path.slice(0, s.path.lastIndexOf('/')) : '/Music';
+                nextPath = `${dir}/${ren.name}`;
+              }
+              if (ren?.uri) nextNativeUri = ren.uri;
+            } catch {
+              // ignore rename failure (e.g. read-only SD card), keep tags saved
+            }
+          } else {
+            const dir = s.path.includes('/') ? s.path.slice(0, s.path.lastIndexOf('/')) : '/Music';
+            nextPath = `${dir}/${targetFileName}`;
+          }
+        }
+      }
+
+      const updatedEdits = {
+        ...edits,
+        [s.id]: { title: nextTitle, artist: nextArtist, album: nextAlbum },
+      };
+      setEdits(updatedEdits);
+      prefsStore.saveEdits(updatedEdits);
+      setEditsVersion((v) => v + 1);
+
+      const updatedSong: Song = {
+        ...s,
+        title: nextTitle,
+        artist: nextArtist,
+        album: nextAlbum,
+        path: nextPath,
+        nativeUri: nextNativeUri,
+        hasNativeCover: Boolean(s.hasNativeCover || (coverBytes && coverBytes.length > 0 && s.nativeUri)),
+        mtime: Date.now(),
+      };
+      await dbStore.saveSong(updatedSong);
+      setAllSongs((prev) => prev.map((x) => (x.id === s.id ? updatedSong : x)));
+      setQueue((prev) => prev.map((x) => (x.id === s.id ? updatedSong : x)));
+
+      // Migrate songKey-indexed lists & offsets if path changed after rename
+      const oldKey = songKey(s);
+      const newKey = songKey(updatedSong);
+      if (oldKey !== newKey) {
+        setLists((prev) => ({
+          ...prev,
+          favorites: prev.favorites.map((k) => (k === oldKey ? newKey : k)),
+          hidden: prev.hidden.map((k) => (k === oldKey ? newKey : k)),
+          playlists: Object.fromEntries(
+            Object.entries(prev.playlists).map(([pn, arr]) => [
+              pn,
+              arr.map((k) => (k === oldKey ? newKey : k)),
+            ])
+          ),
+        }));
+        setOffsets((prev) => {
+          if (!(oldKey in prev)) return prev;
+          const next = { ...prev, [newKey]: prev[oldKey] };
+          delete next[oldKey];
+          prefsStore.saveOffsets(next);
+          return next;
+        });
+      }
+
+      if (coverBytes && coverBytes.length > 0) {
+        await dbStore.saveCoverBlob(s.id, new Blob([coverBytes as BlobPart], { type: 'image/jpeg' }));
+        await reloadCoverUrl(s.id, updatedSong);
+        setArtVersion((v) => v + 1);
+      }
+
+      if (lyrics !== null && lyrics.trim() !== '') {
+        await dbStore.saveLyricsText(s.id, lyrics);
+        if (current?.id === s.id) {
+          const parsed = Lrc.parse(lyrics);
+          if (parsed.length > 0) {
+            setLyricLines(parsed);
+            setPlainLyrics('');
+          } else {
+            setLyricLines([]);
+            setPlainLyrics(lyrics);
+          }
+        }
+      }
+
       const lyrText = lyrics ?? (await dbStore.getLyricsText(s.id)) ?? '';
-      const hasCov = Boolean(coverBytes || (await dbStore.getCoverBlob(s.id)) || s.hasNativeCover);
+      const hasCov = Boolean(coverBytes || (await dbStore.getCoverBlob(s.id)) || updatedSong.hasNativeCover);
       setScanStates((prev) => {
         const exists = prev.some((st) => st.id === s.id || st.path === s.path);
         const nextEntry: TagState = {
           id: s.id,
-          path: s.path,
+          path: nextPath,
           title: nextTitle,
           artist: nextArtist,
           album: nextAlbum,
@@ -1505,14 +1760,20 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const toSaveSongs: Song[] = [];
     const newLyricsMap: Record<string, string> = {};
 
-    // Probe native Android audio files missing cover, synced lyrics, or core metadata
+    // Probe native Android audio files missing cover, synced lyrics, or core/dirty metadata
     const nativeTargets = isNativeAndroid()
       ? list.filter((s) => {
           if (!s.nativeUri) return false;
           const curLyr = lyricsMap[s.id] ?? '';
           const needCover = !coversMap[s.id] && !s.hasNativeCover;
           const needLyrics = Lrc.kind(curLyr) < 2;
-          const needMeta = !s.title.trim() || !s.artist.trim() || !s.album.trim();
+          const needMeta =
+            !s.title.trim() ||
+            !s.artist.trim() ||
+            !s.album.trim() ||
+            isDirtyMeta(s.title) ||
+            isDirtyMeta(s.artist) ||
+            isDirtyMeta(s.album);
           return needCover || needLyrics || needMeta;
         })
       : [];
@@ -1521,7 +1782,15 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const blobTargets = list.filter((s) => {
       if (s.nativeUri || !s.hasLocalBlob) return false;
       const curLyr = lyricsMap[s.id] ?? '';
-      return !coversMap[s.id] || Lrc.kind(curLyr) < 2 || !s.title.trim() || !s.artist.trim() || !s.album.trim();
+      return (
+        !coversMap[s.id] ||
+        Lrc.kind(curLyr) < 2 ||
+        !s.title.trim() ||
+        !s.artist.trim() ||
+        !s.album.trim() ||
+        isDirtyMeta(s.title) ||
+        isDirtyMeta(s.artist)
+      );
     });
 
     const totalProbes = nativeTargets.length + blobTargets.length;
@@ -1546,9 +1815,9 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               lyricsMap[s.id] = hitLyr;
               newLyricsMap[s.id] = hitLyr;
             }
-            const nextTitle = s.title.trim() || hit.title;
-            const nextArtist = s.artist.trim() || hit.artist;
-            const nextAlbum = s.album.trim() || hit.album;
+            const nextTitle = !s.title.trim() || isDirtyMeta(s.title) ? hit.title || s.title : s.title;
+            const nextArtist = !s.artist.trim() || isDirtyMeta(s.artist) ? hit.artist || s.artist : s.artist;
+            const nextAlbum = !s.album.trim() || isDirtyMeta(s.album) ? hit.album || s.album : s.album;
             const nextHasCover = Boolean(hit.hasCover || s.hasNativeCover);
             if (
               nextHasCover !== Boolean(s.hasNativeCover) ||
@@ -1593,9 +1862,9 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             lyricsMap[s.id] = hitLyr;
             newLyricsMap[s.id] = hitLyr;
           }
-          const nextTitle = s.title.trim() || parsed.title;
-          const nextArtist = s.artist.trim() || parsed.artist;
-          const nextAlbum = s.album.trim() || parsed.album;
+          const nextTitle = !s.title.trim() || isDirtyMeta(s.title) ? parsed.title || s.title : s.title;
+          const nextArtist = !s.artist.trim() || isDirtyMeta(s.artist) ? parsed.artist || s.artist : s.artist;
+          const nextAlbum = !s.album.trim() || isDirtyMeta(s.album) ? parsed.album || s.album : s.album;
           probedById.set(s.id, {
             title: nextTitle,
             artist: nextArtist,
@@ -1684,10 +1953,18 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           const res = await Net.searchTracks(`${baseTitle} ${baseArtist}`.trim());
           hit = res.find((t) => similar(t.title, baseTitle)) ?? null;
         }
-        const newTitle = !st.title.trim() ? (hit?.title || baseTitle || null) : null;
-        const newArtist = !st.artist.trim() ? (hit?.artist || baseArtist || null) : null;
+        let newTitle = !st.title.trim() || isDirtyMeta(st.title) ? (hit?.title || baseTitle || null) : null;
+        let newArtist = !st.artist.trim() || isDirtyMeta(st.artist) ? (hit?.artist || baseArtist || null) : null;
         const newAlbum = !st.album.trim() ? (hit?.album || null) : null;
         const artUrl = !st.hasCover ? (hit?.artUrl ?? null) : null;
+
+        const candT = newTitle || baseTitle;
+        const candA = newArtist || baseArtist;
+        if (hasHan(candT) || hasHan(candA)) {
+          const loc = await Net.localizeZhTrackMeta(candT, candA);
+          if (loc.tagTitle && loc.tagTitle !== st.title) newTitle = loc.tagTitle;
+          if (loc.tagArtist && loc.tagArtist !== st.artist) newArtist = loc.tagArtist;
+        }
 
         let lyr = null;
         if (st.lyricKind !== 2) {
@@ -1964,7 +2241,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, []);
 
   const startNativeCapture = useCallback(
-    async (autoLaunch = false) => {
+    async (autoLaunch = false, allowPrompt = false) => {
       if (!isNativeAndroid()) return;
       try {
         const cfg = buildCaptureConfig(settings, autoLaunch);
@@ -1974,7 +2251,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           if (res.message) setCapDiag(res.message);
           return;
         }
-        if (res.needProjection) {
+        if (res.needProjection && allowPrompt) {
           if (res.message) setCapDiag(res.message);
           try {
             const projRes = await ScreenCapture.requestProjectionCapture(cfg);
@@ -2156,7 +2433,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
   }, []);
 
-  // ONLY auto-launch speed app & capture when actually connected to Android Auto (unless user enabled capAlways)
+  // ONLY auto-launch speed app & capture silently when connected to Android Auto (no confirmation prompt)
   useEffect(() => {
     if (!isNativeAndroid()) return;
     const shouldRun = Boolean(settings.capAlways || (settings.capEnabled && aaConnected));
@@ -2164,7 +2441,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const key = `${settings.capPkg || 'screen'}|${settings.capAlways ? 1 : 0}|${aaConnected ? 1 : 0}`;
       if (!capRunning && autoCapKeyRef.current !== key) {
         autoCapKeyRef.current = key;
-        void startNativeCapture(aaConnected);
+        void startNativeCapture(aaConnected, false);
       }
     } else {
       autoCapKeyRef.current = '';
@@ -2289,7 +2566,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // Online track streaming & download
   const onlineTrackToSong = useCallback(
     async (track: OnlineTrack): Promise<{ song: Song; resolvedUrl: string; userAgent?: string }> => {
-      const resolved = await resolveOnlineTrack(track);
+      const resolved = await resolveOnlineTrack(track, settings.dlQuality);
       if (resolved.lyricsText?.trim()) {
         await dbStore.saveLyricsText(track.id, resolved.lyricsText.trim());
       }
@@ -2309,24 +2586,92 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       };
       return { song, resolvedUrl: playableUrl, userAgent: resolved.userAgent };
     },
+    [settings.dlQuality]
+  );
+
+  const onlineDtoToLazySong = useCallback(
+    (t: OnlineTrack): Song => ({
+      id: t.id,
+      title: t.title,
+      artist: t.artist,
+      album: t.album || t.source,
+      durationMs: t.durationMs,
+      streaming: true,
+      source: t.source,
+      externalId: t.externalId,
+      artworkUrl: t.artworkUrl,
+      path: '',
+      streamUrl: '',
+    }),
     []
   );
 
   const playOnlineTrack = useCallback(
-    async (track: OnlineTrack) => {
-      const { song, resolvedUrl } = await onlineTrackToSong(track);
-      const playableSong: Song = { ...song, streamUrl: resolvedUrl };
-      // Also store un-proxied external metadata in queue; startTrackAt handles proxied url when streamUrl already proxied
-      setQueue([playableSong]);
-      setShuffleOrder([0]);
-      setCurrentQueueIndex(0);
-      setPositionMs(0);
-      setDurationMs(playableSong.durationMs || 0);
-      await engineRef.current?.loadSource(resolvedUrl, false, 0, true);
-      await refreshLyricsForCurrent(playableSong);
+    async (track: OnlineTrack, suggestions: OnlineTrack[] = []) => {
+      setPlaybackError('');
       setScreen(0);
+      onlineRetryRef.current = { id: track.id, stage: 0 };
+
+      const extraSongs: Song[] = [];
+      const seenIds = new Set<string>([track.id]);
+      for (const s of suggestions) {
+        if (!seenIds.has(s.id) && extraSongs.length < 12) {
+          seenIds.add(s.id);
+          extraSongs.push(onlineDtoToLazySong(s));
+        }
+      }
+
+      try {
+        const { song, resolvedUrl } = await onlineTrackToSong(track);
+        const playableSong: Song = { ...song, streamUrl: resolvedUrl };
+        const initialQueue = [playableSong, ...extraSongs];
+        setQueue(initialQueue);
+        setShuffleOrder(buildShuffleOrder(initialQueue.length, 0));
+        setCurrentQueueIndex(0);
+        setPositionMs(0);
+        setDurationMs(playableSong.durationMs || 0);
+        await engineRef.current?.loadSource(resolvedUrl, true, 0, true, true);
+        await refreshLyricsForCurrent(playableSong);
+
+        if (extraSongs.length < 3) {
+          const relatedQuery = (track.artist || track.title || '').trim();
+          if (relatedQuery) {
+            void searchOnlineTracks('all', relatedQuery)
+              .then((hits) => {
+                const more = hits
+                  .filter((h) => !seenIds.has(h.id))
+                  .slice(0, 10)
+                  .map(onlineDtoToLazySong);
+                if (more.length === 0) return;
+                setQueue((prev) => {
+                  const prevIds = new Set(prev.map((x) => x.id));
+                  const append = more.filter((m) => !prevIds.has(m.id));
+                  if (append.length === 0) return prev;
+                  const next = [...prev, ...append];
+                  setShuffleOrder((ord) => [
+                    ...ord,
+                    ...Array.from({ length: append.length }, (_, k) => prev.length + k),
+                  ]);
+                  return next;
+                });
+              })
+              .catch(() => {});
+          }
+        }
+      } catch (err) {
+        const fallbackSong = onlineDtoToLazySong(track);
+        const fallbackQueue = [fallbackSong, ...extraSongs];
+        setQueue(fallbackQueue);
+        setCurrentQueueIndex(0);
+        setShuffleOrder(buildShuffleOrder(fallbackQueue.length, 0));
+        setPlaybackError(
+          err instanceof Error
+            ? err.message
+            : 'Không phát được bài hát online này. Hãy thử chuyển nguồn hoặc bài khác.'
+        );
+      }
     },
-    [onlineTrackToSong, refreshLyricsForCurrent]
+    [onlineTrackToSong, onlineDtoToLazySong, refreshLyricsForCurrent, setScreen]
   );
 
   const enqueueOnlineTrack = useCallback(
@@ -2342,14 +2687,29 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (downloadingIds[track.id]) return null;
       setDownloadingIds((prev) => ({ ...prev, [track.id]: true }));
       try {
-        const resolved = await resolveOnlineTrack(track);
+        const quality = settings.dlQuality || '320';
+        const resolved = await resolveOnlineTrack(track, quality);
+        const loc = await Net.localizeZhTrackMeta(track.title, track.artist);
+        const tagTitle = loc.tagTitle || track.title;
+        const tagArtist = loc.tagArtist || track.artist;
+        const fileBaseName = sanitizeAudioFileBase(
+          loc.fileArtist ? `${loc.fileTitle} - ${loc.fileArtist}` : loc.fileTitle || track.title
+        );
+
         if (isNativeAndroid()) {
-          const dl = await downloadOnlineNative(track, resolved);
+          const dl = await downloadOnlineNative(
+            track,
+            resolved,
+            quality,
+            tagTitle,
+            tagArtist,
+            fileBaseName
+          );
           const id = stablePathId(dl.path || dl.uri);
           const newSong: Song = {
             id,
-            title: track.title,
-            artist: track.artist,
+            title: tagTitle,
+            artist: tagArtist,
             album: track.album || 'Amusic Online',
             durationMs: track.durationMs,
             source: 'local',
@@ -2369,14 +2729,14 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             }
           }
           await dbStore.saveSong(newSong);
-          const refreshed = await dbStore.getAllSongs();
-          setAllSongs(refreshed);
-          await loadAllCovers(refreshed);
+          const { uniqueSongs } = dedupeSongList(await dbStore.getAllSongs());
+          setAllSongs(uniqueSongs);
+          await loadAllCovers(uniqueSongs);
           setDownloadedIds((prev) => ({ ...prev, [track.id]: true }));
-          setLibraryMsg(`Đã tải "${track.title}" vào thư mục Music (${dl.name})`);
+          setLibraryMsg(`Đã tải "${tagTitle}" vào thư mục Music (${dl.name})`);
           return dl.name;
         } else {
-          const { blob, filename } = await downloadOnlineWebBlob(track, resolved);
+          const { blob, filename } = await downloadOnlineWebBlob(track, resolved, fileBaseName);
           let finalBlob = blob;
           let coverBlob: Blob | null = null;
           let covBytes: Uint8Array | null = null;
@@ -2388,8 +2748,8 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           }
           if (filename.toLowerCase().endsWith('.mp3')) {
             finalBlob = await writeId3ToMp3Blob(blob, {
-              title: track.title,
-              artist: track.artist,
+              title: tagTitle,
+              artist: tagArtist,
               album: track.album || 'Amusic Online',
               lyrics: resolved.lyricsText || '',
               cover: covBytes,
@@ -2398,8 +2758,8 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           const id = `DL:${track.source}_${track.externalId}`;
           const newSong: Song = {
             id,
-            title: track.title,
-            artist: track.artist,
+            title: tagTitle,
+            artist: tagArtist,
             album: track.album || 'Amusic Online',
             durationMs: track.durationMs,
             path: `/Music/${filename}`,
@@ -2412,9 +2772,9 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           if (resolved.lyricsText?.trim()) {
             await dbStore.saveLyricsText(id, resolved.lyricsText.trim());
           }
-          const refreshed = await dbStore.getAllSongs();
-          setAllSongs(refreshed);
-          await loadAllCovers(refreshed);
+          const { uniqueSongs } = dedupeSongList(await dbStore.getAllSongs());
+          setAllSongs(uniqueSongs);
+          await loadAllCovers(uniqueSongs);
 
           const url = URL.createObjectURL(finalBlob);
           const a = document.createElement('a');
@@ -2424,14 +2784,14 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           setTimeout(() => URL.revokeObjectURL(url), 4000);
 
           setDownloadedIds((prev) => ({ ...prev, [track.id]: true }));
-          setLibraryMsg(`Đã tải "${track.title}" về máy và thêm vào thư viện`);
+          setLibraryMsg(`Đã tải "${tagTitle}" về máy và thêm vào thư viện`);
           return filename;
         }
       } finally {
         setDownloadingIds((prev) => ({ ...prev, [track.id]: false }));
       }
     },
-    [downloadingIds, loadAllCovers]
+    [downloadingIds, loadAllCovers, settings.dlQuality]
   );
 
   const value: MusicContextValue = {
@@ -2439,6 +2799,9 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setScreen,
     librarySub,
     setLibrarySub,
+    libraryFilter,
+    setLibraryFilter,
+    registerOverlayBackHandler,
     scanVisible,
     setScanVisible,
     lockLyricsOpen,
@@ -2472,6 +2835,8 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     isPlaying,
     positionMs,
     durationMs,
+    playbackError,
+    clearPlaybackError,
     seeking,
     setSeeking,
     setPreviewPositionMs: setPositionMs,

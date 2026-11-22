@@ -1,6 +1,6 @@
 import { Capacitor } from '@capacitor/core';
 import type { LyricResult, TrackSearchResult } from '../types';
-import { Chinese, Lrc, foldText } from './lrc';
+import { Chinese, Lrc, foldText, formatViWithCnTag, hasHan, splitViCnTag } from './lrc';
 
 const isNative = () => Capacitor.isNativePlatform();
 
@@ -280,6 +280,138 @@ export const Net = {
     return {
       result: out.join('\n').trimEnd(),
       message: 'Đã thêm phiên âm và bản dịch (DeepSeek)',
+    };
+  },
+
+  async translateZhToVi(text: string): Promise<string> {
+    const clean = text.trim();
+    if (!clean) return '';
+    try {
+      if (isNative()) {
+        const url =
+          `https://translate.googleapis.com/translate_a/single?client=gtx&sl=zh-CN&tl=vi&dt=t&q=${encodeURIComponent(clean)}`;
+        const res = await fetch(url);
+        if (!res.ok) return '';
+        const arr = (await res.json()) as unknown[];
+        const segs = Array.isArray(arr[0]) ? (arr[0] as unknown[]) : [];
+        return segs
+          .map((s) => (Array.isArray(s) && typeof s[0] === 'string' ? s[0] : ''))
+          .join('')
+          .trim();
+      }
+      const res = await fetch(`/api/translate?sl=zh-CN&tl=vi&q=${encodeURIComponent(clean)}`);
+      if (!res.ok) return '';
+      const data = (await res.json()) as { translated?: string };
+      return (data.translated ?? '').trim();
+    } catch {
+      return '';
+    }
+  },
+
+  async localizeZhTrackMeta(
+    rawTitle: string,
+    rawArtist: string
+  ): Promise<{
+    isChinese: boolean;
+    tagTitle: string;
+    tagArtist: string;
+    fileTitle: string;
+    fileArtist: string;
+  }> {
+    const tSplit = splitViCnTag(rawTitle);
+    const aSplit = splitViCnTag(rawArtist);
+    const isChinese = hasHan(rawTitle) || hasHan(rawArtist);
+    if (!isChinese) {
+      return {
+        isChinese: false,
+        tagTitle: rawTitle.trim(),
+        tagArtist: rawArtist.trim(),
+        fileTitle: rawTitle.trim(),
+        fileArtist: rawArtist.trim(),
+      };
+    }
+
+    const cnTitle = tSplit.cn || (hasHan(tSplit.vi) ? tSplit.vi : '');
+    const cnArtist = aSplit.cn || (hasHan(aSplit.vi) ? aSplit.vi : '');
+
+    let viTitle = tSplit.vi && !hasHan(tSplit.vi) ? tSplit.vi : '';
+    let viArtist = aSplit.vi && !hasHan(aSplit.vi) ? aSplit.vi : '';
+
+    if (!viTitle && cnTitle) {
+      viTitle = (await this.translateZhToVi(cnTitle)) || cnTitle;
+    }
+    if (!viArtist && cnArtist) {
+      viArtist = (await this.translateZhToVi(cnArtist)) || cnArtist;
+    }
+
+    const fileTitle = viTitle || rawTitle.trim();
+    const fileArtist = viArtist || rawArtist.trim();
+    const tagTitle = cnTitle ? formatViWithCnTag(fileTitle, cnTitle) : fileTitle;
+    const tagArtist = cnArtist ? formatViWithCnTag(fileArtist, cnArtist) : fileArtist;
+
+    return {
+      isChinese: true,
+      tagTitle,
+      tagArtist,
+      fileTitle,
+      fileArtist,
+    };
+  },
+
+  async annotateFreeZhToVi(text: string): Promise<{ result: string | null; message: string }> {
+    const parsed = Lrc.parse(text);
+    const synced = parsed.length > 0;
+    if (synced && parsed.some((l) => l.extras.length > 0)) {
+      return { result: null, message: 'Lời đã có bản dịch' };
+    }
+    const src: Array<{ timeMs: number | null; text: string }> = synced
+      ? parsed.map((l) => ({ timeMs: l.timeMs, text: l.text }))
+      : text.split(/\r?\n/).map((line) => ({ timeMs: null, text: line.trim() }));
+
+    const hanIdx = src
+      .map((item, idx) => (Array.from(item.text).some((ch) => Chinese.isHan(ch)) ? idx : -1))
+      .filter((idx) => idx >= 0);
+
+    if (hanIdx.length === 0) {
+      return { result: null, message: 'Không có chữ Hán trong lời' };
+    }
+
+    const viMap = new Map<number, string>();
+    for (let start = 0; start < hanIdx.length; start += 18) {
+      const chunk = hanIdx.slice(start, start + 18);
+      const joined = chunk.map((idx) => src[idx].text).join('\n');
+      const translatedBlock = await this.translateZhToVi(joined);
+      const split = translatedBlock ? translatedBlock.split(/\r?\n/) : [];
+      if (split.length === chunk.length) {
+        chunk.forEach((idx, k) => {
+          const lineVi = split[k]?.trim() ?? '';
+          if (lineVi && lineVi !== src[idx].text) viMap.set(idx, lineVi);
+        });
+      } else {
+        await Promise.all(
+          chunk.map(async (idx) => {
+            const lineVi = (await this.translateZhToVi(src[idx].text)).trim();
+            if (lineVi && lineVi !== src[idx].text) viMap.set(idx, lineVi);
+          })
+        );
+      }
+    }
+
+    if (viMap.size === 0) {
+      return { result: null, message: 'Không dịch được lời tiếng Trung lúc này' };
+    }
+
+    const out: string[] = [];
+    src.forEach((p, i) => {
+      const prefix = p.timeMs !== null ? Chinese.fmtTag(p.timeMs) : '';
+      out.push(`${prefix}${p.text}`);
+      const vLine = viMap.get(i)?.trim();
+      if (vLine) out.push(`${prefix}${vLine}`);
+    });
+
+    return {
+      result: out.join('\n').trimEnd(),
+      message: 'Đã dịch lời tiếng Trung sang tiếng Việt',
     };
   },
 };

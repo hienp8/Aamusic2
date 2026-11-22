@@ -295,97 +295,215 @@ async function searchYouTubeMusic(query: string): Promise<OnlineTrackDto[]> {
   }
 }
 
-async function resolveYouTubeMusic(videoId: string, title: string, artist: string) {
+const IOS_UA = 'com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X)';
+const YT_MUSIC_UA = 'com.google.android.apps.youtube.music/7.03.52 (Linux; U; Android 14) gzip';
+
+async function probeStreamUrl(url: string, ua: string, referer?: string): Promise<boolean> {
+  if (!url || !isAllowedRemoteUrl(url)) return false;
+  try {
+    const headers: Record<string, string> = {
+      'User-Agent': ua,
+      Range: 'bytes=0-1023',
+    };
+    if (referer) headers.Referer = referer;
+    const r = await fetch(url, { headers, signal: AbortSignal.timeout(5000) });
+    if (!r.ok && r.status !== 206) return false;
+    const ct = (r.headers.get('content-type') || '').toLowerCase();
+    if (ct.startsWith('text/html')) return false;
+    try {
+      await r.body?.cancel();
+    } catch {
+      // ignore
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function pickAudioByQuality<T extends { bitrate?: number; mimeType?: string }>(
+  list: T[],
+  quality: string
+): T[] {
+  const sorted = [...list].sort((a, b) => {
+    const ba = a.bitrate ?? 0;
+    const bb = b.bitrate ?? 0;
+    if (quality === '128') {
+      return Math.abs(ba - 128000) - Math.abs(bb - 128000);
+    }
+    const ma = a.mimeType?.includes('audio/mp4') ? 1 : 0;
+    const mb = b.mimeType?.includes('audio/mp4') ? 1 : 0;
+    if (ma !== mb) return mb - ma;
+    return bb - ba;
+  });
+  return sorted;
+}
+
+async function resolveYouTubeMusic(videoId: string, title: string, artist: string, quality = '320') {
   let streamUrl = '';
   let mimeType = 'audio/mp4';
-  let userAgent = ANDROID_VR_UA;
+  let userAgent = IOS_UA;
   let lyricsText = '';
 
-  try {
-    const r = await fetch('https://music.youtube.com/youtubei/v1/player?prettyPrint=false', {
-      method: 'POST',
-      signal: AbortSignal.timeout(10000),
-      headers: { 'Content-Type': 'application/json', 'User-Agent': ANDROID_VR_UA },
-      body: JSON.stringify({
-        context: {
-          client: {
-            clientName: 'ANDROID_VR',
-            clientVersion: '1.60.19',
-            deviceMake: 'Oculus',
-            deviceModel: 'Quest 3',
-            osName: 'Android',
-            osVersion: '12L',
-            androidSdkVersion: 32,
-            hl: 'vi',
-            gl: 'VN',
-          },
+  const ytClients: Array<{
+    endpoint: string;
+    ua: string;
+    origin: string;
+    client: Record<string, unknown>;
+  }> = [
+    {
+      endpoint: 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+      ua: IOS_UA,
+      origin: 'https://www.youtube.com',
+      client: {
+        clientName: 'IOS',
+        clientVersion: '19.29.1',
+        deviceMake: 'Apple',
+        deviceModel: 'iPhone16,2',
+        osName: 'iPhone',
+        osVersion: '17.5.1.21F90',
+        hl: 'vi',
+        gl: 'VN',
+      },
+    },
+    {
+      endpoint: 'https://music.youtube.com/youtubei/v1/player?prettyPrint=false',
+      ua: ANDROID_VR_UA,
+      origin: 'https://music.youtube.com',
+      client: {
+        clientName: 'ANDROID_VR',
+        clientVersion: '1.60.19',
+        deviceMake: 'Oculus',
+        deviceModel: 'Quest 3',
+        osName: 'Android',
+        osVersion: '12L',
+        androidSdkVersion: 32,
+        hl: 'vi',
+        gl: 'VN',
+      },
+    },
+    {
+      endpoint: 'https://music.youtube.com/youtubei/v1/player?prettyPrint=false',
+      ua: YT_MUSIC_UA,
+      origin: 'https://music.youtube.com',
+      client: {
+        clientName: 'ANDROID_MUSIC',
+        clientVersion: '7.03.52',
+        osName: 'Android',
+        osVersion: '14',
+        androidSdkVersion: 34,
+        hl: 'vi',
+        gl: 'VN',
+      },
+    },
+  ];
+
+  for (const cfg of ytClients) {
+    if (streamUrl) break;
+    try {
+      const r = await fetch(cfg.endpoint, {
+        method: 'POST',
+        signal: AbortSignal.timeout(8000),
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': cfg.ua,
+          Origin: cfg.origin,
+          Referer: `${cfg.origin}/`,
         },
-        videoId,
-        racyCheckOk: true,
-        contentCheckOk: true,
-      }),
-    });
-    if (r.ok) {
+        body: JSON.stringify({
+          context: { client: cfg.client },
+          videoId,
+          racyCheckOk: true,
+          contentCheckOk: true,
+        }),
+      });
+      if (!r.ok) continue;
       const j = (await r.json()) as {
+        playabilityStatus?: { status?: string };
         streamingData?: { adaptiveFormats?: Array<{ mimeType?: string; url?: string; bitrate?: number }> };
       };
+      if (j.playabilityStatus?.status && j.playabilityStatus.status !== 'OK') continue;
       const formats = (j.streamingData?.adaptiveFormats ?? []).filter(
         (f) => typeof f.mimeType === 'string' && f.mimeType.startsWith('audio/') && typeof f.url === 'string' && f.url
       );
-      const mp4 = formats
-        .filter((f) => f.mimeType!.includes('audio/mp4'))
-        .sort((a, b) => (b.bitrate ?? 0) - (a.bitrate ?? 0));
-      const best = mp4[0] ?? formats.sort((a, b) => (b.bitrate ?? 0) - (a.bitrate ?? 0))[0];
-      if (best?.url) {
-        streamUrl = best.url;
-        mimeType = best.mimeType!.split(';')[0].trim();
-      }
-    }
-  } catch {
-    // ignore and try Piped fallback
-  }
-
-  if (!streamUrl) {
-    try {
-      const p = await fetch(`https://api.piped.private.coffee/streams/${encodeURIComponent(videoId)}`, {
-        signal: AbortSignal.timeout(8000),
-      });
-      if (p.ok) {
-        const pj = (await p.json()) as {
-          audioStreams?: Array<{ url?: string; mimeType?: string; bitrate?: number }>;
-        };
-        const sorted = (pj.audioStreams ?? [])
-          .filter((x) => typeof x.url === 'string' && x.url)
-          .sort((a, b) => (b.bitrate ?? 0) - (a.bitrate ?? 0));
-        if (sorted[0]?.url) {
-          streamUrl = sorted[0].url;
-          mimeType = sorted[0].mimeType || 'audio/mp4';
-          userAgent = DESKTOP_UA;
+      const ordered = pickAudioByQuality(formats, quality);
+      for (const cand of ordered.slice(0, 3)) {
+        if (!cand.url) continue;
+        if (await probeStreamUrl(cand.url, cfg.ua)) {
+          streamUrl = cand.url;
+          mimeType = (cand.mimeType || 'audio/mp4').split(';')[0].trim();
+          userAgent = cfg.ua;
+          break;
         }
       }
     } catch {
-      // ignore
+      // try next client
+    }
+  }
+
+  if (!streamUrl) {
+    const pipedMirrors = [
+      'https://api.piped.private.coffee',
+      'https://pipedapi.kavin.rocks',
+      'https://pipedapi.adminforge.de',
+      'https://pipedapi.leptons.xyz',
+    ];
+    for (const host of pipedMirrors) {
+      if (streamUrl) break;
+      try {
+        const p = await fetch(`${host}/streams/${encodeURIComponent(videoId)}`, {
+          signal: AbortSignal.timeout(6500),
+          headers: { 'User-Agent': DESKTOP_UA },
+        });
+        if (!p.ok) continue;
+        const pj = (await p.json()) as {
+          audioStreams?: Array<{ url?: string; mimeType?: string; bitrate?: number }>;
+        };
+        const ordered = pickAudioByQuality(
+          (pj.audioStreams ?? []).filter((x) => typeof x.url === 'string' && x.url),
+          quality
+        );
+        for (const cand of ordered.slice(0, 2)) {
+          if (cand.url && (await probeStreamUrl(cand.url, DESKTOP_UA))) {
+            streamUrl = cand.url;
+            mimeType = (cand.mimeType || 'audio/mp4').split(';')[0].trim();
+            userAgent = DESKTOP_UA;
+            break;
+          }
+        }
+      } catch {
+        // try next mirror
+      }
     }
   }
 
   if (!streamUrl && title) {
-    const cleanedTitle = title.replace(/\s*[\[(][^)\]]*(official|mv|video|lyric|audio|live|hd|4k)[^)\]]*[\])]/gi, '').trim();
+    const cleanedTitle = title
+      .replace(/\s*[\[(][^)\]]*(official|mv|video|lyric|audio|live|hd|4k)[^)\]]*[\])]/gi, '')
+      .trim();
     const qStr = `${cleanedTitle || title} ${artist}`.trim();
     const nctHits = await searchNhacCuaTui(qStr);
-    const nctWithUrl = nctHits.find((x) => x.streamUrl);
-    if (nctWithUrl) {
-      streamUrl = nctWithUrl.streamUrl;
-      mimeType = 'audio/mpeg';
-      userAgent = DESKTOP_UA;
-    } else {
+    for (const hit of nctHits) {
+      const candidateUrl = hit.streamUrl || (await resolveNhacCuaTui(hit.externalId, title, artist, quality)).streamUrl;
+      if (candidateUrl && (await probeStreamUrl(candidateUrl, DESKTOP_UA, 'https://www.nhaccuatui.com/'))) {
+        streamUrl = candidateUrl;
+        mimeType = 'audio/mpeg';
+        userAgent = DESKTOP_UA;
+        break;
+      }
+    }
+    if (!streamUrl) {
       const zHits = await searchZingMp3(qStr);
       if (zHits[0]) {
         const st = await callZingApi('/api/v2/song/get/streaming', { id: zHits[0].externalId }).catch(() => null);
         const d = st?.err === 0 && st.data && typeof st.data === 'object' ? (st.data as Record<string, unknown>) : null;
         const chosen =
-          (typeof d?.['320'] === 'string' && d['320'].startsWith('http') ? d['320'] : '') ||
-          (typeof d?.['128'] === 'string' && d['128'].startsWith('http') ? d['128'] : '');
-        if (chosen) {
+          quality === '128'
+            ? (typeof d?.['128'] === 'string' && d['128'].startsWith('http') ? d['128'] : '') ||
+              (typeof d?.['320'] === 'string' && d['320'].startsWith('http') ? d['320'] : '')
+            : (typeof d?.['320'] === 'string' && d['320'].startsWith('http') ? d['320'] : '') ||
+              (typeof d?.['128'] === 'string' && d['128'].startsWith('http') ? d['128'] : '');
+        if (chosen && (await probeStreamUrl(chosen, DESKTOP_UA, 'https://zingmp3.vn/'))) {
           streamUrl = chosen;
           mimeType = 'audio/mpeg';
           userAgent = DESKTOP_UA;
@@ -551,7 +669,7 @@ async function searchNhacCuaTui(query: string): Promise<OnlineTrackDto[]> {
   }
 }
 
-async function resolveNhacCuaTui(key: string, title: string, artist: string) {
+async function resolveNhacCuaTui(key: string, title: string, artist: string, quality = '320') {
   let streamUrl = '';
   let lyricsText = '';
   try {
@@ -580,6 +698,8 @@ async function resolveNhacCuaTui(key: string, title: string, artist: string) {
             if ('key' in o && 'streamURL' in o && String(deref(o.key)) === key) {
               const sArr = deref(o.streamURL);
               if (Array.isArray(sArr)) {
+                let hq = '';
+                let std = '';
                 for (const ref of sArr) {
                   const ent = deref(ref) as Record<string, unknown> | undefined;
                   if (!ent || typeof ent !== 'object') continue;
@@ -587,12 +707,10 @@ async function resolveNhacCuaTui(key: string, title: string, artist: string) {
                   const dl = String(deref(ent.download) ?? '');
                   const u = st.startsWith('http') ? st : dl.startsWith('http') ? dl : '';
                   if (!u) continue;
-                  if (u.includes('_hq.mp3')) {
-                    streamUrl = u;
-                    break;
-                  }
-                  if (!streamUrl) streamUrl = u;
+                  if (u.includes('_hq.mp3')) hq = u;
+                  else if (!std) std = u;
                 }
+                streamUrl = quality === '128' ? std || hq : hq || std;
               }
             }
           }
@@ -623,7 +741,7 @@ async function resolveNhacCuaTui(key: string, title: string, artist: string) {
   return { streamUrl, mimeType: 'audio/mpeg', userAgent: DESKTOP_UA, lyricsText };
 }
 
-async function resolveZingMp3(id: string, title: string, artist: string) {
+async function resolveZingMp3(id: string, title: string, artist: string, quality = '320') {
   let streamUrl = '';
   let mimeType = 'audio/mpeg';
   let userAgent = DESKTOP_UA;
@@ -638,7 +756,18 @@ async function resolveZingMp3(id: string, title: string, artist: string) {
       const d = st.data as Record<string, unknown>;
       const s320 = typeof d['320'] === 'string' ? d['320'] : '';
       const s128 = typeof d['128'] === 'string' ? d['128'] : '';
-      const chosen = s320.startsWith('http') ? s320 : s128.startsWith('http') ? s128 : '';
+      const chosen =
+        quality === '128'
+          ? s128.startsWith('http')
+            ? s128
+            : s320.startsWith('http')
+              ? s320
+              : ''
+          : s320.startsWith('http')
+            ? s320
+            : s128.startsWith('http')
+              ? s128
+              : '';
       if (chosen) streamUrl = chosen;
     }
     if (ly.err === 0 && ly.data && typeof ly.data === 'object') {
@@ -661,7 +790,7 @@ async function resolveZingMp3(id: string, title: string, artist: string) {
     } else {
       const ytmHits = await searchYouTubeMusic(`${title} ${artist}`.trim());
       if (ytmHits[0]) {
-        const yRes = await resolveYouTubeMusic(ytmHits[0].externalId, title, artist);
+        const yRes = await resolveYouTubeMusic(ytmHits[0].externalId, title, artist, quality);
         if (yRes.streamUrl) {
           streamUrl = yRes.streamUrl;
           mimeType = yRes.mimeType;
@@ -810,6 +939,37 @@ async function startServer() {
     res.json({ lyric: null, notes: notes.join('; ') });
   });
 
+  // Free translation proxy (Chinese -> Vietnamese, no API key required)
+  app.get('/api/translate', async (req, res) => {
+    const q = String(req.query.q ?? '').trim();
+    const sl = String(req.query.sl ?? 'zh-CN').trim() || 'zh-CN';
+    const tl = String(req.query.tl ?? 'vi').trim() || 'vi';
+    if (!q) {
+      res.json({ translated: '' });
+      return;
+    }
+    try {
+      const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(tl)}&dt=t&q=${encodeURIComponent(q)}`;
+      const upstream = await fetch(url, {
+        signal: AbortSignal.timeout(8000),
+        headers: { 'User-Agent': DESKTOP_UA },
+      });
+      if (!upstream.ok) {
+        res.status(upstream.status).json({ translated: '' });
+        return;
+      }
+      const data = (await upstream.json()) as unknown[];
+      const segs = Array.isArray(data[0]) ? (data[0] as unknown[]) : [];
+      const translated = segs
+        .map((s) => (Array.isArray(s) && typeof s[0] === 'string' ? s[0] : ''))
+        .join('')
+        .trim();
+      res.json({ translated });
+    } catch {
+      res.status(502).json({ translated: '' });
+    }
+  });
+
   // Image proxy to avoid CORS issues when saving covers into ID3 or extracting palette colors
   app.get('/api/image', async (req, res) => {
     const url = String(req.query.url ?? '').trim();
@@ -847,10 +1007,10 @@ async function startServer() {
     }
   });
 
-  // DeepSeek Chinese pinyin + Vietnamese translation proxy (matching DeepSeek.kt)
+  // DeepSeek Chinese pinyin + Vietnamese translation proxy (only when user supplies key)
   app.post('/api/deepseek', async (req, res) => {
     const body = req.body as { key?: string; lines?: string[] };
-    const apiKey = (body.key || process.env.DEEPSEEK_API_KEY || '').trim();
+    const apiKey = (body.key || '').trim();
     const lines = Array.isArray(body.lines) ? body.lines : [];
     if (!apiKey) {
       res.status(400).json({ error: 'Chưa nhập DeepSeek API key (Cài đặt > Nâng cao > Lời bài hát)' });
@@ -960,6 +1120,7 @@ async function startServer() {
     const id = String(req.query.id ?? '');
     const title = String(req.query.title ?? '');
     const artist = String(req.query.artist ?? '');
+    const quality = String(req.query.quality ?? '320');
     if (!id) {
       res.status(400).json({ error: 'Missing id' });
       return;
@@ -967,11 +1128,11 @@ async function startServer() {
     try {
       const resolved =
         source === 'ytmusic'
-          ? await resolveYouTubeMusic(id, title, artist)
+          ? await resolveYouTubeMusic(id, title, artist, quality)
           : source === 'zingmp3'
-            ? await resolveZingMp3(id, title, artist)
+            ? await resolveZingMp3(id, title, artist, quality)
             : source === 'nhaccuatui'
-              ? await resolveNhacCuaTui(id, title, artist)
+              ? await resolveNhacCuaTui(id, title, artist, quality)
               : null;
       if (!resolved || !resolved.streamUrl) {
         res.status(404).json({ error: 'Không tìm được link phát cho bài hát này' });
@@ -1000,6 +1161,8 @@ async function startServer() {
         headers.Referer = 'https://www.nhaccuatui.com/';
       } else if (host.includes('zmdcdn') || host.includes('zingmp3')) {
         headers.Referer = 'https://zingmp3.vn/';
+      } else if (host.includes('googlevideo.com') || host.includes('youtube.com')) {
+        headers.Referer = 'https://www.youtube.com/';
       }
       if (typeof req.headers.range === 'string' && req.headers.range) {
         headers.Range = req.headers.range;
@@ -1015,6 +1178,8 @@ async function startServer() {
         return;
       }
       res.status(upstream.status);
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges, Content-Type');
       res.setHeader('Content-Type', ct);
       res.setHeader('Accept-Ranges', 'bytes');
       const cl = upstream.headers.get('content-length');

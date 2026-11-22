@@ -18,6 +18,7 @@ import {
   Plus,
   Radio,
   RefreshCw,
+  ScanSearch,
   Search,
   Shuffle,
   Trash2,
@@ -540,6 +541,9 @@ export const LibraryScreen: React.FC = () => {
     libraryMsg,
     librarySub: sub,
     setLibrarySub: setSub,
+    libraryFilter: filter,
+    setLibraryFilter: setFilter,
+    setScanVisible,
     editsVersion,
     setScreen,
     refreshLibrary,
@@ -553,9 +557,6 @@ export const LibraryScreen: React.FC = () => {
   } = useMusic();
 
   const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState<{ kind: 'playlist' | 'folder' | 'album' | 'artist'; value: string } | null>(
-    null
-  );
 
   const sorted = useMemo(
     () => [...songs].sort((a, b) => sortKey(getTitle(a)).localeCompare(sortKey(getTitle(b)))),
@@ -595,10 +596,16 @@ export const LibraryScreen: React.FC = () => {
         title="Thư viện"
         onBack={() => setScreen(0)}
         trailing={
-          <SoftBtn onClick={() => void refreshLibrary()}>
-            <RefreshCw size={15} />
-            <span className="hidden sm:inline">Làm mới</span>
-          </SoftBtn>
+          <div className="flex items-center gap-2">
+            <SoftBtn onClick={() => setScanVisible(true)}>
+              <ScanSearch size={15} className="text-[#FF7A18]" />
+              <span className="hidden sm:inline">Kiểm tra tag</span>
+            </SoftBtn>
+            <SoftBtn onClick={() => void refreshLibrary()}>
+              <RefreshCw size={15} />
+              <span className="hidden sm:inline">Làm mới</span>
+            </SoftBtn>
+          </div>
         }
       />
 
@@ -648,7 +655,7 @@ export const LibraryScreen: React.FC = () => {
       </div>
 
       <div className="flex-1 min-h-0 flex flex-col">
-        {filter && filter.kind === 'playlist' ? (
+        {filter && filter.kind === 'pl' ? (
           <>
             <div className="flex items-center px-4 py-2 gap-2 shrink-0">
               <button
@@ -732,7 +739,7 @@ export const LibraryScreen: React.FC = () => {
                 <button
                   key={name}
                   type="button"
-                  onClick={() => setFilter({ kind: 'playlist', value: name })}
+                  onClick={() => setFilter({ kind: 'pl', value: name })}
                   className="w-full flex items-center gap-3.5 px-4 py-2 text-left hover:bg-white/[0.04] rounded-xl cursor-pointer transition-colors"
                 >
                   <div

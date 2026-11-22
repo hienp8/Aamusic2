@@ -96,6 +96,8 @@ export interface TagEditEntry {
   album: string;
 }
 
+export type DownloadQuality = '320' | '128' | 'best';
+
 export interface AppSettings {
   lockLyrics: boolean;
   notifExtra: 'shuffle' | 'repeat';
@@ -103,6 +105,7 @@ export interface AppSettings {
   dsAuto: boolean;
   webSrc: boolean;
   streams: string;
+  dlQuality: DownloadQuality;
   capEnabled: boolean;
   capAlways: boolean;
   capPrivate: boolean;

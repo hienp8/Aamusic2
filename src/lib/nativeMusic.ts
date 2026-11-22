@@ -42,6 +42,11 @@ export interface LocalMusicPluginInterface {
   }>;
   readTrackBase64(opts: { uri: string }): Promise<{ base64: string }>;
   writeTrackBase64(opts: { uri: string; base64: string }): Promise<void>;
+  renameTrack(opts: { uri: string; newName: string }): Promise<{
+    uri: string;
+    name: string;
+    renamed: boolean;
+  }>;
   inspectTracks(opts: {
     tracks: Array<{ uri: string; name?: string }>;
   }): Promise<{ results: InspectTrackResult[] }>;

@@ -1,5 +1,5 @@
 import { registerPlugin } from '@capacitor/core';
-import type { OnlineSource, OnlineTrack } from '../types';
+import type { DownloadQuality, OnlineSource, OnlineTrack } from '../types';
 import { isNativeAndroid, LocalMusic } from './nativeMusic';
 
 export interface OnlineResolveResult {
@@ -21,7 +21,13 @@ export interface OnlineDownloadNativeResult {
 
 interface OnlineMusicPluginInterface {
   search(opts: { source: string; query: string }): Promise<{ results: OnlineTrack[] }>;
-  resolve(opts: { source: string; id: string; title: string; artist: string }): Promise<OnlineResolveResult>;
+  resolve(opts: {
+    source: string;
+    id: string;
+    title: string;
+    artist: string;
+    quality?: DownloadQuality;
+  }): Promise<OnlineResolveResult>;
   downloadTrack(opts: {
     source: string;
     id: string;
@@ -33,6 +39,8 @@ interface OnlineMusicPluginInterface {
     streamUrl?: string;
     userAgent?: string;
     mimeType?: string;
+    quality?: DownloadQuality;
+    fileBaseName?: string;
   }): Promise<OnlineDownloadNativeResult>;
 }
 
@@ -69,20 +77,25 @@ export async function searchOnlineTracks(
   return data.results ?? [];
 }
 
-export async function resolveOnlineTrack(track: OnlineTrack): Promise<OnlineResolveResult> {
+export async function resolveOnlineTrack(
+  track: OnlineTrack,
+  quality: DownloadQuality = '320'
+): Promise<OnlineResolveResult> {
   if (isNativeAndroid()) {
     return OnlineMusicNative.resolve({
       source: track.source,
       id: track.externalId,
       title: track.title,
       artist: track.artist,
+      quality,
     });
   }
   const url =
     `/api/online/resolve?source=${encodeURIComponent(track.source)}` +
     `&id=${encodeURIComponent(track.externalId)}` +
     `&title=${encodeURIComponent(track.title)}` +
-    `&artist=${encodeURIComponent(track.artist)}`;
+    `&artist=${encodeURIComponent(track.artist)}` +
+    `&quality=${encodeURIComponent(quality)}`;
   const res = await fetch(url);
   if (!res.ok) {
     const err = (await res.json().catch(() => ({}))) as { error?: string };
@@ -113,25 +126,32 @@ export async function buildPlayableStreamUrl(
 
 export async function downloadOnlineNative(
   track: OnlineTrack,
-  resolved: OnlineResolveResult
+  resolved: OnlineResolveResult,
+  quality: DownloadQuality = '320',
+  tagTitle?: string,
+  tagArtist?: string,
+  fileBaseName?: string
 ): Promise<OnlineDownloadNativeResult> {
   return OnlineMusicNative.downloadTrack({
     source: track.source,
     id: track.externalId,
-    title: track.title,
-    artist: track.artist,
+    title: tagTitle || track.title,
+    artist: tagArtist || track.artist,
     album: track.album || 'Amusic Online',
     artworkUrl: track.artworkUrl || '',
     lyricsText: resolved.lyricsText || '',
     streamUrl: resolved.streamUrl,
     userAgent: resolved.userAgent || '',
     mimeType: resolved.mimeType || '',
+    quality,
+    fileBaseName,
   });
 }
 
 export async function downloadOnlineWebBlob(
   track: OnlineTrack,
-  resolved: OnlineResolveResult
+  resolved: OnlineResolveResult,
+  fileBaseName?: string
 ): Promise<{ blob: Blob; filename: string }> {
   const proxyUrl =
     `/api/online/proxy?url=${encodeURIComponent(resolved.streamUrl)}` +
@@ -141,7 +161,7 @@ export async function downloadOnlineWebBlob(
   const blob = await res.blob();
   const isMp4 = resolved.mimeType.includes('mp4') || blob.type.includes('mp4');
   const ext = isMp4 ? 'm4a' : 'mp3';
-  const cleanName = `${track.title}${track.artist ? ` - ${track.artist}` : ''}`
+  const cleanName = (fileBaseName || `${track.title}${track.artist ? ` - ${track.artist}` : ''}`)
     .replace(/[\\/:*?"<>|]/g, '_')
     .trim();
   return { blob, filename: `${cleanName || 'amusic-track'}.${ext}` };

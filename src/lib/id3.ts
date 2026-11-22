@@ -24,23 +24,122 @@ function writeUint32BE(val: number): [number, number, number, number] {
   return [(val >>> 24) & 0xff, (val >>> 16) & 0xff, (val >>> 8) & 0xff, val & 0xff];
 }
 
+function trimTrailingNul(bytes: Uint8Array): Uint8Array {
+  let end = bytes.length;
+  while (end > 0 && bytes[end - 1] === 0) end--;
+  return bytes.subarray(0, end);
+}
+
+function hasCjk(str: string): boolean {
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    if ((c >= 0x4e00 && c <= 0x9fff) || (c >= 0x3400 && c <= 0x4dbf) || (c >= 0x3000 && c <= 0x303f)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function tryDecodeStrict(encoding: string, bytes: Uint8Array): string | null {
+  try {
+    return new TextDecoder(encoding, { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+function decodeBytesSmart(rawBytes: Uint8Array): string {
+  const bytes = trimTrailingNul(rawBytes);
+  if (bytes.length === 0) return '';
+  let hasHigh = false;
+  for (let i = 0; i < bytes.length; i++) {
+    if (bytes[i] >= 0x80) {
+      hasHigh = true;
+      break;
+    }
+  }
+  if (!hasHigh) {
+    return new TextDecoder('ascii').decode(bytes);
+  }
+
+  const utf8 = tryDecodeStrict('utf-8', bytes);
+  if (utf8 !== null && !utf8.includes('\ufffd')) {
+    return utf8;
+  }
+
+  const gb = tryDecodeStrict('gb18030', bytes);
+  if (gb !== null && !gb.includes('\ufffd') && hasCjk(gb)) {
+    return gb;
+  }
+
+  const win1258 = tryDecodeStrict('windows-1258', bytes);
+  if (win1258 !== null) return win1258;
+
+  return new TextDecoder('iso-8859-1').decode(bytes);
+}
+
+function recoverMojibake(str: string): string {
+  if (!str) return str;
+  let hasSymbolLatin1 = false;
+  let hasHigh = false;
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    if (c > 0xff) return str;
+    if (c >= 0x80) {
+      hasHigh = true;
+      if (
+        (c >= 0x80 && c <= 0xbf) ||
+        c === 0xc3 ||
+        c === 0xc4 ||
+        c === 0xc5 ||
+        c === 0xc6 ||
+        c === 0xe1
+      ) {
+        hasSymbolLatin1 = true;
+      }
+    }
+  }
+  if (!hasHigh || !hasSymbolLatin1) return str;
+  const raw = new Uint8Array(str.length);
+  for (let i = 0; i < str.length; i++) {
+    raw[i] = str.charCodeAt(i) & 0xff;
+  }
+  const utf8 = tryDecodeStrict('utf-8', raw);
+  if (utf8 !== null && !utf8.includes('\ufffd')) return utf8;
+  // Also recover GB18030 stored as Latin-1 chars when 0x80..0xBF symbols appear (e.g. "¿Õ" -> "空")
+  let hasPureSymbol = false;
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] >= 0x80 && raw[i] <= 0xbf) {
+      hasPureSymbol = true;
+      break;
+    }
+  }
+  if (hasPureSymbol) {
+    const gb = tryDecodeStrict('gb18030', raw);
+    if (gb !== null && !gb.includes('\ufffd') && hasCjk(gb)) return gb;
+  }
+  return str;
+}
+
 function decodeText(encoding: number, bytes: Uint8Array): string {
   if (bytes.length === 0) return '';
   try {
     if (encoding === 0) {
-      return new TextDecoder('iso-8859-1').decode(bytes).replace(/\0+$/, '');
+      return decodeBytesSmart(bytes).replace(/\0+$/, '');
     }
     if (encoding === 1) {
+      let decoded = '';
       if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
-        return new TextDecoder('utf-16le').decode(bytes.slice(2)).replace(/\0+$/, '');
+        decoded = new TextDecoder('utf-16le').decode(bytes.slice(2)).replace(/\0+$/, '');
+      } else if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+        decoded = new TextDecoder('utf-16be').decode(bytes.slice(2)).replace(/\0+$/, '');
+      } else {
+        decoded = new TextDecoder('utf-16le').decode(bytes).replace(/\0+$/, '');
       }
-      if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
-        return new TextDecoder('utf-16be').decode(bytes.slice(2)).replace(/\0+$/, '');
-      }
-      return new TextDecoder('utf-16le').decode(bytes).replace(/\0+$/, '');
+      return recoverMojibake(decoded);
     }
     if (encoding === 2) {
-      return new TextDecoder('utf-16be').decode(bytes).replace(/\0+$/, '');
+      return recoverMojibake(new TextDecoder('utf-16be').decode(bytes).replace(/\0+$/, ''));
     }
     return new TextDecoder('utf-8').decode(bytes).replace(/\0+$/, '');
   } catch {
@@ -64,8 +163,14 @@ function parseUslt(data: Uint8Array): string {
   const enc = data[0];
   let i = 4; // encoding (1) + language (3)
   if (enc === 1 || enc === 2) {
-    // Handle common tagger bug: single 0x00 descriptor separator right before FF FE / FE FF BOM
-    if (i + 2 < data.length && data[i] === 0 && ((data[i + 1] === 0xff && data[i + 2] === 0xfe) || (data[i + 1] === 0xfe && data[i + 2] === 0xff))) {
+    // Missing descriptor altogether: UTF-16 BOM starts right at index 4
+    if (i + 1 < data.length && ((data[i] === 0xff && data[i + 1] === 0xfe) || (data[i] === 0xfe && data[i + 1] === 0xff))) {
+      // keep i = 4
+    } else if (
+      i + 2 < data.length &&
+      data[i] === 0 &&
+      ((data[i + 1] === 0xff && data[i + 2] === 0xfe) || (data[i + 1] === 0xfe && data[i + 2] === 0xff))
+    ) {
       i += 1;
     } else if (i + 1 < data.length && data[i] === 0 && data[i + 1] === 0) {
       i += 2;
@@ -73,7 +178,10 @@ function parseUslt(data: Uint8Array): string {
       i = findNullTerminator(data, i, enc);
     }
   } else {
-    i = findNullTerminator(data, i, enc);
+    // Missing descriptor on enc 0/3 when text starts directly with LRC bracket/newline
+    if (data[i] !== 0x5b && data[i] !== 0x0a && data[i] !== 0x0d) {
+      i = findNullTerminator(data, i, enc);
+    }
   }
   if (i >= data.length) return '';
   return decodeText(enc, data.slice(i));
@@ -191,7 +299,11 @@ function parseId3v2(buf: Uint8Array): Partial<ParsedAudioTags> {
       if (body[pos] === 0) break;
       const id = String.fromCharCode(body[pos], body[pos + 1], body[pos + 2]);
       const size = (body[pos + 3] << 16) | (body[pos + 4] << 8) | body[pos + 5];
-      if (size <= 0 || pos + 6 + size > end) break;
+      if (size === 0) {
+        pos += 6;
+        continue;
+      }
+      if (size < 0 || pos + 6 + size > end) break;
       const data = body.slice(pos + 6, pos + 6 + size);
       pos += 6 + size;
       if (id === 'TT2' && data.length > 1 && !out.title) out.title = decodeText(data[0], data.slice(1)).trim();
@@ -238,7 +350,11 @@ function parseId3v2(buf: Uint8Array): Partial<ParsedAudioTags> {
         if (!synchOk && beOk) size = beSize;
       }
     }
-    if (size <= 0 || pos + 10 + size > end) break;
+    if (size === 0) {
+      pos += 10;
+      continue;
+    }
+    if (size < 0 || pos + 10 + size > end) break;
     let data: Uint8Array = body.slice(pos + 10, pos + 10 + size);
     if (ver === 4 && (frameFlags & 0x02) !== 0) {
       data = undoUnsync(data);
@@ -260,12 +376,9 @@ function parseId3v2(buf: Uint8Array): Partial<ParsedAudioTags> {
       if (kv && kv.value) {
         const key = kv.desc.toUpperCase();
         if (
-          key === 'LYRICS' ||
-          key === 'UNSYNCEDLYRICS' ||
-          key === 'SYNCEDLYRICS' ||
-          key === 'SYNCED_LYRICS' ||
+          key.includes('LYRIC') ||
           key === 'LRC' ||
-          key === 'LYRICS_TEXT'
+          (!key && /\[\d{1,3}:\d{1,2}/.test(kv.value))
         ) {
           out.lyrics = pickBetterLyrics(out.lyrics, kv.value);
         }
@@ -380,7 +493,7 @@ function parseMp4Ilst(buf: Uint8Array, start: number, end: number, out: Partial<
               out.coverMime = payload[0] === 0x89 ? 'image/png' : 'image/jpeg';
             }
           } else {
-            const val = new TextDecoder('utf-8', { fatal: false }).decode(payload).trim();
+            const val = decodeBytesSmart(payload).trim();
             if (type === '\xa9nam' && val) out.title = val;
             else if (type === '\xa9ART' && val) out.artist = val;
             else if (type === '\xa9alb' && val) out.album = val;
@@ -422,8 +535,8 @@ export async function readAudioTags(blob: Blob, filename: string): Promise<Parse
       try {
         const tail = new Uint8Array(await blob.slice(blob.size - 128, blob.size).arrayBuffer());
         if (tail.length === 128 && tail[0] === 0x54 && tail[1] === 0x41 && tail[2] === 0x47) {
-          const td = new TextDecoder('iso-8859-1');
-          const clean = (s: number, e: number) => td.decode(tail.slice(s, e)).replace(/[\0 ]+$/, '').trim();
+          const clean = (s: number, e: number) =>
+            decodeBytesSmart(tail.slice(s, e)).replace(/[\0 ]+$/, '').trim();
           if (!parsed.title) parsed.title = clean(3, 33);
           if (!parsed.artist) parsed.artist = clean(33, 63);
           if (!parsed.album) parsed.album = clean(63, 93);

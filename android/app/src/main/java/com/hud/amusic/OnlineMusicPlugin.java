@@ -130,13 +130,14 @@ public class OnlineMusicPlugin extends Plugin {
         String id = call.getString("id", "");
         String title = call.getString("title", "");
         String artist = call.getString("artist", "");
+        String quality = call.getString("quality", "320");
         if (id.isEmpty()) {
             call.reject("MISSING_ID");
             return;
         }
         pool.execute(() -> {
             try {
-                JSObject resolved = resolveTrackInternal(source, id, title, artist);
+                JSObject resolved = resolveTrackInternal(source, id, title, artist, quality);
                 if (resolved == null || resolved.getString("streamUrl", "").isEmpty()) {
                     call.reject("NO_STREAM");
                     return;
@@ -160,6 +161,8 @@ public class OnlineMusicPlugin extends Plugin {
         String streamUrl = call.getString("streamUrl", "");
         String uaHint = call.getString("userAgent", "");
         String mimeHint = call.getString("mimeType", "");
+        String quality = call.getString("quality", "320");
+        String fileBaseName = call.getString("fileBaseName", "");
 
         pool.execute(() -> {
             try {
@@ -169,7 +172,7 @@ public class OnlineMusicPlugin extends Plugin {
                 String finalUa = uaHint;
 
                 if (finalStream == null || finalStream.isEmpty()) {
-                    JSObject res = resolveTrackInternal(source, id, title, artist);
+                    JSObject res = resolveTrackInternal(source, id, title, artist, quality);
                     if (res != null) {
                         finalStream = res.getString("streamUrl", "");
                         if (finalLyrics == null || finalLyrics.isEmpty()) {
@@ -201,7 +204,10 @@ public class OnlineMusicPlugin extends Plugin {
                 String ext = isMp4 ? "m4a" : (isWebm ? "webm" : "mp3");
                 String mime = isMp4 ? "audio/mp4" : (isWebm ? "audio/webm" : "audio/mpeg");
 
-                String cleanBase = sanitizeFilename((title + " - " + artist).trim());
+                String baseSrc = (fileBaseName != null && !fileBaseName.trim().isEmpty())
+                        ? fileBaseName.trim()
+                        : (title + (artist != null && !artist.trim().isEmpty() ? (" - " + artist.trim()) : ""));
+                String cleanBase = sanitizeFilename(baseSrc);
                 if (cleanBase.isEmpty()) cleanBase = "amusic_" + System.currentTimeMillis();
                 String fileName = cleanBase + "." + ext;
 
@@ -817,112 +823,223 @@ public class OnlineMusicPlugin extends Plugin {
         return out;
     }
 
-    private JSObject resolveYouTubeMusic(String videoId, String title, String artist) {
+    private static final String UA_IOS = "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X)";
+    private static final String UA_ANDROID_MUSIC = "com.google.android.apps.youtube.music/7.16.53 (Linux; U; Android 13; en_US) gzip";
+
+    private static class AudioCand {
+        final String url;
+        final String mime;
+        final int bitrate;
+        final boolean isMp4;
+
+        AudioCand(String url, String mime, int bitrate, boolean isMp4) {
+            this.url = url;
+            this.mime = mime;
+            this.bitrate = bitrate;
+            this.isMp4 = isMp4;
+        }
+    }
+
+    private static List<AudioCand> sortAudioCandidates(List<AudioCand> list, String quality) {
+        final String q = quality == null ? "320" : quality;
+        Collections.sort(list, (a, b) -> {
+            if (a.isMp4 != b.isMp4) return a.isMp4 ? -1 : 1;
+            if ("128".equals(q)) {
+                int da = Math.abs(a.bitrate - 128000);
+                int db = Math.abs(b.bitrate - 128000);
+                return Integer.compare(da, db);
+            }
+            return Integer.compare(b.bitrate, a.bitrate);
+        });
+        return list;
+    }
+
+    private static boolean probeStreamUrl(String urlStr, String ua, String source) {
+        if (urlStr == null || !urlStr.startsWith("http")) return false;
+        HttpURLConnection conn = null;
+        try {
+            String curUrl = urlStr;
+            for (int hop = 0; hop < 4; hop++) {
+                URL parsed = new URL(curUrl);
+                conn = (HttpURLConnection) parsed.openConnection();
+                conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(6000);
+                conn.setReadTimeout(6000);
+                conn.setRequestMethod("GET");
+                conn.setRequestProperty("User-Agent", ua != null && !ua.isEmpty() ? ua : UA_DESKTOP);
+                conn.setRequestProperty("Range", "bytes=0-1023");
+                if ("nhaccuatui".equals(source)) conn.setRequestProperty("Referer", "https://www.nhaccuatui.com/");
+                else if ("zingmp3".equals(source)) conn.setRequestProperty("Referer", "https://zingmp3.vn/");
+                else if (parsed.getHost() != null && (parsed.getHost().contains("googlevideo") || parsed.getHost().contains("youtube"))) {
+                    conn.setRequestProperty("Referer", "https://www.youtube.com/");
+                }
+                int code = conn.getResponseCode();
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                    String loc = conn.getHeaderField("Location");
+                    conn.disconnect();
+                    if (loc == null || loc.isEmpty()) return false;
+                    curUrl = new URL(parsed, loc).toString();
+                    continue;
+                }
+                if (code != 200 && code != 206) return false;
+                String ct = conn.getContentType();
+                if (ct != null && ct.toLowerCase(Locale.ROOT).contains("text/html")) return false;
+                return true;
+            }
+            return false;
+        } catch (Exception ignored) {
+            return false;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private JSObject resolveYouTubeMusic(String videoId, String title, String artist, String quality) {
         JSObject out = new JSObject();
         try {
-            JSONObject body = new JSONObject();
-            JSONObject ctx = new JSONObject();
-            JSONObject client = new JSONObject();
-            client.put("clientName", "ANDROID_VR");
-            client.put("clientVersion", "1.60.19");
-            client.put("deviceMake", "Oculus");
-            client.put("deviceModel", "Quest 3");
-            client.put("osName", "Android");
-            client.put("osVersion", "12L");
-            client.put("androidSdkVersion", 32);
-            client.put("hl", "vi");
-            client.put("gl", "VN");
-            ctx.put("client", client);
-            body.put("context", ctx);
-            body.put("videoId", videoId);
-            body.put("racyCheckOk", true);
-            body.put("contentCheckOk", true);
+            JSONObject iosClient = new JSONObject();
+            iosClient.put("clientName", "IOS");
+            iosClient.put("clientVersion", "19.29.1");
+            iosClient.put("deviceMake", "Apple");
+            iosClient.put("deviceModel", "iPhone16,2");
+            iosClient.put("osName", "iOS");
+            iosClient.put("osVersion", "17.5.1.21F90");
+            iosClient.put("hl", "vi");
+            iosClient.put("gl", "VN");
 
-            Map<String, String> hdrs = new HashMap<>();
-            hdrs.put("Content-Type", "application/json");
-            String raw = httpPostJson("https://music.youtube.com/youtubei/v1/player?prettyPrint=false", body.toString(), UA_ANDROID_VR, hdrs);
-            if (raw != null) {
-                JSONObject j = new JSONObject(raw);
-                JSONObject sd = j.optJSONObject("streamingData");
-                if (sd != null) {
+            JSONObject vrClient = new JSONObject();
+            vrClient.put("clientName", "ANDROID_VR");
+            vrClient.put("clientVersion", "1.60.19");
+            vrClient.put("deviceMake", "Oculus");
+            vrClient.put("deviceModel", "Quest 3");
+            vrClient.put("osName", "Android");
+            vrClient.put("osVersion", "12L");
+            vrClient.put("androidSdkVersion", 32);
+            vrClient.put("hl", "vi");
+            vrClient.put("gl", "VN");
+
+            JSONObject musicClient = new JSONObject();
+            musicClient.put("clientName", "ANDROID_MUSIC");
+            musicClient.put("clientVersion", "7.16.53");
+            musicClient.put("osName", "Android");
+            musicClient.put("osVersion", "13");
+            musicClient.put("androidSdkVersion", 33);
+            musicClient.put("hl", "vi");
+            musicClient.put("gl", "VN");
+
+            JSONObject[] clients = new JSONObject[]{iosClient, vrClient, musicClient};
+            String[] uas = new String[]{UA_IOS, UA_ANDROID_VR, UA_ANDROID_MUSIC};
+            String[] endpoints = new String[]{
+                    "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+                    "https://music.youtube.com/youtubei/v1/player?prettyPrint=false",
+                    "https://music.youtube.com/youtubei/v1/player?prettyPrint=false"
+            };
+
+            for (int cIdx = 0; cIdx < clients.length && out.getString("streamUrl", "").isEmpty(); cIdx++) {
+                try {
+                    JSONObject body = new JSONObject();
+                    JSONObject ctx = new JSONObject();
+                    ctx.put("client", clients[cIdx]);
+                    body.put("context", ctx);
+                    body.put("videoId", videoId);
+                    body.put("racyCheckOk", true);
+                    body.put("contentCheckOk", true);
+
+                    Map<String, String> hdrs = new HashMap<>();
+                    hdrs.put("Content-Type", "application/json");
+                    String raw = httpPostJson(endpoints[cIdx], body.toString(), uas[cIdx], hdrs);
+                    if (raw == null) continue;
+                    JSONObject j = new JSONObject(raw);
+                    JSONObject sd = j.optJSONObject("streamingData");
+                    if (sd == null) continue;
                     JSONArray adaptive = sd.optJSONArray("adaptiveFormats");
-                    String bestUrl = "";
-                    String bestMime = "audio/mp4";
-                    int bestBitrate = -1;
-                    boolean bestIsMp4 = false;
-                    if (adaptive != null) {
-                        for (int i = 0; i < adaptive.length(); i++) {
-                            JSONObject f = adaptive.optJSONObject(i);
-                            if (f == null) continue;
-                            String mt = f.optString("mimeType", "");
-                            String url = f.optString("url", "");
-                            if (!mt.startsWith("audio/") || url.isEmpty()) continue;
-                            boolean isMp4 = mt.contains("audio/mp4");
-                            int br = f.optInt("bitrate", 0);
-                            if (bestUrl.isEmpty() || (isMp4 && !bestIsMp4) || (isMp4 == bestIsMp4 && br > bestBitrate)) {
-                                bestUrl = url;
-                                bestMime = mt.split(";")[0].trim();
-                                bestBitrate = br;
-                                bestIsMp4 = isMp4;
-                            }
+                    if (adaptive == null) continue;
+
+                    List<AudioCand> cands = new ArrayList<>();
+                    for (int i = 0; i < adaptive.length(); i++) {
+                        JSONObject f = adaptive.optJSONObject(i);
+                        if (f == null) continue;
+                        String mt = f.optString("mimeType", "");
+                        String url = f.optString("url", "");
+                        if (!mt.startsWith("audio/") || url.isEmpty()) continue;
+                        cands.add(new AudioCand(url, mt.split(";")[0].trim(), f.optInt("bitrate", 0), mt.contains("audio/mp4")));
+                    }
+                    sortAudioCandidates(cands, quality);
+                    for (int i = 0; i < Math.min(3, cands.size()); i++) {
+                        AudioCand cand = cands.get(i);
+                        if (probeStreamUrl(cand.url, uas[cIdx], "ytmusic")) {
+                            out.put("streamUrl", cand.url);
+                            out.put("mimeType", cand.mime);
+                            out.put("userAgent", uas[cIdx]);
+                            break;
                         }
                     }
-                    if (!bestUrl.isEmpty()) {
-                        out.put("streamUrl", bestUrl);
-                        out.put("mimeType", bestMime);
-                        out.put("userAgent", UA_ANDROID_VR);
-                    }
+                } catch (Exception ignored) {
                 }
             }
         } catch (Exception ignored) {
         }
 
-        // Piped fallback if ANDROID_VR failed
+        // Multi-Piped mirror fallback
         if (out.getString("streamUrl", "").isEmpty()) {
-            try {
-                String pRaw = httpGetText("https://api.piped.private.coffee/streams/" + URLEncoder.encode(videoId, "UTF-8"), UA_DESKTOP, null);
-                if (pRaw != null) {
+            String[] mirrors = new String[]{
+                    "https://api.piped.private.coffee",
+                    "https://pipedapi.kavin.rocks",
+                    "https://pipedapi.adminforge.de",
+                    "https://pipedapi.leptons.xyz"
+            };
+            for (String host : mirrors) {
+                if (!out.getString("streamUrl", "").isEmpty()) break;
+                try {
+                    String pRaw = httpGetText(host + "/streams/" + URLEncoder.encode(videoId, "UTF-8"), UA_DESKTOP, null);
+                    if (pRaw == null) continue;
                     JSONObject pj = new JSONObject(pRaw);
                     JSONArray streams = pj.optJSONArray("audioStreams");
-                    if (streams != null) {
-                        String bestUrl = "";
-                        String bestMime = "audio/mp4";
-                        int bestBitrate = -1;
-                        for (int i = 0; i < streams.length(); i++) {
-                            JSONObject st = streams.optJSONObject(i);
-                            if (st == null) continue;
-                            String url = st.optString("url", "");
-                            String mt = st.optString("mimeType", "audio/mp4");
-                            int br = st.optInt("bitrate", 0);
-                            if (!url.isEmpty() && br > bestBitrate) {
-                                bestUrl = url;
-                                bestMime = mt;
-                                bestBitrate = br;
-                            }
-                        }
-                        if (!bestUrl.isEmpty()) {
-                            out.put("streamUrl", bestUrl);
-                            out.put("mimeType", bestMime);
-                            out.put("userAgent", UA_DESKTOP);
+                    if (streams == null) continue;
+                    List<AudioCand> cands = new ArrayList<>();
+                    for (int i = 0; i < streams.length(); i++) {
+                        JSONObject st = streams.optJSONObject(i);
+                        if (st == null) continue;
+                        String url = st.optString("url", "");
+                        String mt = st.optString("mimeType", "audio/mp4");
+                        if (!url.isEmpty() && mt.startsWith("audio/")) {
+                            cands.add(new AudioCand(url, mt.split(";")[0].trim(), st.optInt("bitrate", 0), mt.contains("mp4") || mt.contains("m4a")));
                         }
                     }
+                    sortAudioCandidates(cands, quality);
+                    for (int i = 0; i < Math.min(2, cands.size()); i++) {
+                        AudioCand cand = cands.get(i);
+                        if (probeStreamUrl(cand.url, UA_DESKTOP, "ytmusic")) {
+                            out.put("streamUrl", cand.url);
+                            out.put("mimeType", cand.mime);
+                            out.put("userAgent", UA_DESKTOP);
+                            break;
+                        }
+                    }
+                } catch (Exception ignored) {
                 }
-            } catch (Exception ignored) {
             }
         }
 
-        // Cross-source audio fallback if YouTube Music returns LOGIN_REQUIRED
+        // Cross-source audio fallback if YouTube Music returns LOGIN_REQUIRED / 403
         if (out.getString("streamUrl", "").isEmpty() && !title.isEmpty()) {
             String cleaned = title.replaceAll("(?i)\\s*[\\[(][^)\\]]*(official|mv|video|lyric|audio|live|hd|4k)[^)\\]]*[\\])]", "").trim();
             String qStr = ((cleaned.isEmpty() ? title : cleaned) + " " + artist).trim();
             List<JSObject> nct = searchNhacCuaTui(qStr);
             for (JSObject item : nct) {
-                String st = item.getString("streamUrl", "");
-                if (!st.isEmpty()) {
-                    out.put("streamUrl", st);
-                    out.put("mimeType", "audio/mpeg");
-                    out.put("userAgent", UA_DESKTOP);
-                    break;
+                String nKey = item.getString("externalId", "");
+                if (!nKey.isEmpty()) {
+                    JSObject nRes = resolveNhacCuaTui(nKey, title, artist, quality);
+                    String st = nRes.getString("streamUrl", "");
+                    if (!st.isEmpty() && probeStreamUrl(st, UA_DESKTOP, "nhaccuatui")) {
+                        out.put("streamUrl", st);
+                        out.put("mimeType", "audio/mpeg");
+                        out.put("userAgent", UA_DESKTOP);
+                        if (!nRes.getString("lyricsText", "").isEmpty()) {
+                            out.put("lyricsText", nRes.getString("lyricsText", ""));
+                        }
+                        break;
+                    }
                 }
             }
             if (out.getString("streamUrl", "").isEmpty()) {
@@ -930,20 +1047,14 @@ public class OnlineMusicPlugin extends Plugin {
                 if (!zHits.isEmpty()) {
                     String zId = zHits.get(0).getString("externalId", "");
                     if (!zId.isEmpty()) {
-                        Map<String, String> zp = new HashMap<>();
-                        zp.put("id", zId);
-                        JSONObject zRes = callZingApi("/api/v2/song/get/streaming", zp);
-                        if (zRes != null && zRes.optInt("err", -1) == 0) {
-                            JSONObject zd = zRes.optJSONObject("data");
-                            if (zd != null) {
-                                String s320 = zd.optString("320", "");
-                                String s128 = zd.optString("128", "");
-                                String chosen = s320.startsWith("http") ? s320 : (s128.startsWith("http") ? s128 : "");
-                                if (!chosen.isEmpty()) {
-                                    out.put("streamUrl", chosen);
-                                    out.put("mimeType", "audio/mpeg");
-                                    out.put("userAgent", UA_DESKTOP);
-                                }
+                        JSObject zRes = resolveZingMp3(zId, "", "", quality);
+                        String chosen = zRes.getString("streamUrl", "");
+                        if (!chosen.isEmpty() && probeStreamUrl(chosen, UA_DESKTOP, "zingmp3")) {
+                            out.put("streamUrl", chosen);
+                            out.put("mimeType", "audio/mpeg");
+                            out.put("userAgent", UA_DESKTOP);
+                            if (!zRes.getString("lyricsText", "").isEmpty()) {
+                                out.put("lyricsText", zRes.getString("lyricsText", ""));
                             }
                         }
                     }
@@ -952,7 +1063,7 @@ public class OnlineMusicPlugin extends Plugin {
         }
 
         // Try LRCLIB synced lyrics
-        if (!title.isEmpty()) {
+        if (out.getString("lyricsText", "").isEmpty() && !title.isEmpty()) {
             String lrc = fetchLrcLib(title, artist);
             if (!lrc.isEmpty()) {
                 out.put("lyricsText", lrc);
@@ -1077,7 +1188,7 @@ public class OnlineMusicPlugin extends Plugin {
         return out;
     }
 
-    private JSObject resolveZingMp3(String id, String title, String artist) {
+    private JSObject resolveZingMp3(String id, String title, String artist, String quality) {
         JSObject out = new JSObject();
         try {
             Map<String, String> p = new HashMap<>();
@@ -1088,8 +1199,11 @@ public class OnlineMusicPlugin extends Plugin {
                 if (data != null) {
                     String s320 = data.optString("320", "");
                     String s128 = data.optString("128", "");
-                    String chosen = (!s320.isEmpty() && !"VIP".equalsIgnoreCase(s320)) ? s320
-                            : ((!s128.isEmpty() && !"VIP".equalsIgnoreCase(s128)) ? s128 : "");
+                    boolean ok320 = !s320.isEmpty() && !"VIP".equalsIgnoreCase(s320) && s320.startsWith("http");
+                    boolean ok128 = !s128.isEmpty() && !"VIP".equalsIgnoreCase(s128) && s128.startsWith("http");
+                    String chosen = "128".equals(quality)
+                            ? (ok128 ? s128 : (ok320 ? s320 : ""))
+                            : (ok320 ? s320 : (ok128 ? s128 : ""));
                     if (chosen.startsWith("http")) {
                         out.put("streamUrl", chosen);
                         out.put("mimeType", "audio/mpeg");
@@ -1116,7 +1230,7 @@ public class OnlineMusicPlugin extends Plugin {
 
         // Cross-source audio fallback if Zing geo-blocked / VIP-only
         if (out.getString("streamUrl", "").isEmpty() && !title.isEmpty()) {
-            JSObject fb = fallbackAudioSearch(title, artist);
+            JSObject fb = fallbackAudioSearch(title, artist, quality);
             if (fb != null) {
                 out.put("streamUrl", fb.getString("streamUrl", ""));
                 out.put("mimeType", fb.getString("mimeType", "audio/mpeg"));
@@ -1174,7 +1288,7 @@ public class OnlineMusicPlugin extends Plugin {
                     durMs = parseDurationMs((String) durObj);
                 }
 
-                String bestStream = extractBestNctStream(pool, raw.opt("streamURL"));
+                String bestStream = extractBestNctStream(pool, raw.opt("streamURL"), "320");
                 JSObject item = new JSObject();
                 item.put("id", "nhaccuatui:" + key);
                 item.put("source", "nhaccuatui");
@@ -1192,11 +1306,12 @@ public class OnlineMusicPlugin extends Plugin {
         return out;
     }
 
-    private String extractBestNctStream(JSONArray pool, Object streamRef) {
+    private String extractBestNctStream(JSONArray pool, Object streamRef, String quality) {
         Object resolved = nuxtDeref(pool, streamRef, 0);
         if (!(resolved instanceof JSONArray)) return "";
         JSONArray arr = (JSONArray) resolved;
         String fallback = "";
+        boolean wantLow = "128".equals(quality);
         for (int i = 0; i < arr.length(); i++) {
             Object entryObj = nuxtDeref(pool, arr.opt(i), 0);
             if (!(entryObj instanceof JSONObject)) continue;
@@ -1205,13 +1320,14 @@ public class OnlineMusicPlugin extends Plugin {
             String dl = String.valueOf(nuxtDeref(pool, entry.opt("download"), 0));
             String url = st.startsWith("http") ? st : (dl.startsWith("http") ? dl : "");
             if (url.isEmpty()) continue;
-            if (url.contains("_hq.mp3")) return url;
+            if (wantLow && !url.contains("_hq.mp3")) return url;
+            if (!wantLow && url.contains("_hq.mp3")) return url;
             if (fallback.isEmpty()) fallback = url;
         }
         return fallback;
     }
 
-    private JSObject resolveNhacCuaTui(String key, String title, String artist) {
+    private JSObject resolveNhacCuaTui(String key, String title, String artist, String quality) {
         JSObject out = new JSObject();
         try {
             String html = httpGetText("https://www.nhaccuatui.com/song/" + URLEncoder.encode(key, "UTF-8"), UA_DESKTOP, null);
@@ -1233,7 +1349,7 @@ public class OnlineMusicPlugin extends Plugin {
                             if (o.has("key") && o.has("streamURL")) {
                                 String k = String.valueOf(nuxtDeref(pool, o.opt("key"), 0));
                                 if (key.equals(k)) {
-                                    stream = extractBestNctStream(pool, o.opt("streamURL"));
+                                    stream = extractBestNctStream(pool, o.opt("streamURL"), quality);
                                 }
                             }
                         }
@@ -1262,10 +1378,11 @@ public class OnlineMusicPlugin extends Plugin {
 
     // ==================== SHARED HELPERS ====================
 
-    private JSObject resolveTrackInternal(String source, String id, String title, String artist) {
-        if ("ytmusic".equals(source)) return resolveYouTubeMusic(id, title, artist);
-        if ("zingmp3".equals(source)) return resolveZingMp3(id, title, artist);
-        if ("nhaccuatui".equals(source)) return resolveNhacCuaTui(id, title, artist);
+    private JSObject resolveTrackInternal(String source, String id, String title, String artist, String quality) {
+        String q = (quality == null || quality.isEmpty()) ? "320" : quality;
+        if ("ytmusic".equals(source)) return resolveYouTubeMusic(id, title, artist, q);
+        if ("zingmp3".equals(source)) return resolveZingMp3(id, title, artist, q);
+        if ("nhaccuatui".equals(source)) return resolveNhacCuaTui(id, title, artist, q);
         return null;
     }
 
@@ -1276,7 +1393,8 @@ public class OnlineMusicPlugin extends Plugin {
                     source == null ? "" : source,
                     id == null ? "" : id,
                     title == null ? "" : title,
-                    artist == null ? "" : artist
+                    artist == null ? "" : artist,
+                    "320"
             );
             if (res != null) {
                 String u = res.getString("streamUrl", "");
@@ -1287,12 +1405,12 @@ public class OnlineMusicPlugin extends Plugin {
         return "";
     }
 
-    private JSObject fallbackAudioSearch(String title, String artist) {
+    private JSObject fallbackAudioSearch(String title, String artist, String quality) {
         String q = (title + " " + artist).trim();
         List<JSObject> nct = searchNhacCuaTui(q);
         for (JSObject item : nct) {
             String st = item.getString("streamUrl", "");
-            if (!st.isEmpty()) {
+            if (!st.isEmpty() && probeStreamUrl(st, UA_DESKTOP, "nhaccuatui")) {
                 JSObject res = new JSObject();
                 res.put("streamUrl", st);
                 res.put("mimeType", "audio/mpeg");
@@ -1302,7 +1420,7 @@ public class OnlineMusicPlugin extends Plugin {
         }
         List<JSObject> ytm = searchYouTubeMusic(q);
         if (!ytm.isEmpty()) {
-            return resolveYouTubeMusic(ytm.get(0).getString("externalId", ""), title, artist);
+            return resolveYouTubeMusic(ytm.get(0).getString("externalId", ""), title, artist, quality);
         }
         return null;
     }

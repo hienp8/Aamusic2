@@ -1,5 +1,5 @@
 import React from 'react';
-import { Disc3, Library, ListMusic, ScanSearch, Settings, Sliders } from 'lucide-react';
+import { Disc3, Library, ListMusic, Settings, Sliders } from 'lucide-react';
 import { MusicProvider, useMusic } from './context/MusicContext';
 import {
   DeleteConfirmDialog,
@@ -31,7 +31,7 @@ const NAV_ITEMS: Array<{
 ];
 
 const AppShell: React.FC = () => {
-  const { screen, setScreen, setScanVisible, dominantTint, current, isPlaying } = useMusic();
+  const { screen, setScreen, dominantTint, current, isPlaying } = useMusic();
 
   return (
     <div
@@ -83,17 +83,8 @@ const AppShell: React.FC = () => {
             })}
           </nav>
 
-          {/* Right: Single Primary Action */}
-          <div className="flex items-center shrink-0">
-            <button
-              type="button"
-              onClick={() => setScanVisible(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.12] border border-white/[0.1] text-xs font-semibold text-white whitespace-nowrap transition-all active:scale-95 cursor-pointer"
-            >
-              <ScanSearch size={14} className="text-[#FF7A18]" />
-              <span>Kiểm tra tag</span>
-            </button>
-          </div>
+          {/* Right spacer for balanced layout */}
+          <div className="hidden md:block w-8 shrink-0" />
         </div>
       </header>
 

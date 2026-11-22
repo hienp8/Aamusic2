@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Camera,
   Car,
@@ -6,6 +6,7 @@ import {
   FileAudio,
   FolderPlus,
   ImagePlus,
+  KeyRound,
   Maximize2,
   MonitorSmartphone,
   Play,
@@ -21,6 +22,8 @@ import {
   X,
 } from 'lucide-react';
 import { useMusic } from '../context/MusicContext';
+import { ScreenCapture } from '../lib/nativeCapture';
+import { isNativeAndroid } from '../lib/nativeMusic';
 import {
   CSection,
   CheckRow,
@@ -65,6 +68,7 @@ export const SettingsScreen: React.FC = () => {
     updateSettings,
     aaConnected,
     setScreen,
+    registerOverlayBackHandler,
     setLockLyricsOpen,
     importFiles,
     pickNativeFolder,
@@ -90,10 +94,39 @@ export const SettingsScreen: React.FC = () => {
   const [loadingApps, setLoadingApps] = useState(false);
   const [appSearch, setAppSearch] = useState('');
   const [customPkg, setCustomPkg] = useState('');
+  const [a11yEnabled, setA11yEnabled] = useState(false);
+  const [a11ySupported, setA11ySupported] = useState(true);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
   const screenshotInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!pickingApp) {
+      registerOverlayBackHandler(null);
+      return;
+    }
+    registerOverlayBackHandler(() => {
+      setPickingApp(false);
+      return true;
+    });
+    return () => registerOverlayBackHandler(null);
+  }, [pickingApp, registerOverlayBackHandler]);
+
+  useEffect(() => {
+    if (!isNativeAndroid()) return;
+    const refreshStatus = () => {
+      void ScreenCapture.getCaptureStatus()
+        .then((st) => {
+          setA11yEnabled(Boolean(st.accessibilityEnabled));
+          setA11ySupported(st.accessibilitySupported !== false);
+        })
+        .catch(() => {});
+    };
+    refreshStatus();
+    window.addEventListener('focus', refreshStatus);
+    return () => window.removeEventListener('focus', refreshStatus);
+  }, []);
 
   const openAppPicker = async () => {
     setPickingApp(true);
@@ -270,8 +303,19 @@ export const SettingsScreen: React.FC = () => {
               <ShieldCheck size={15} />
               <span>Kiểm tra root</span>
             </SoftBtn>
+            {a11ySupported && (
+              <SoftBtn onClick={() => void ScreenCapture.openAccessibilitySettings()}>
+                <KeyRound size={15} className={a11yEnabled ? 'text-[#4CD964]' : 'text-[#FF7A18]'} />
+                <span>{a11yEnabled ? 'Trợ năng: Đã bật' : 'Bật Trợ năng (không cần hỏi lại)'}</span>
+              </SoftBtn>
+            )}
             <SoftBtn onClick={setSpeedAppPreset}>Mẫu khung chuẩn</SoftBtn>
           </div>
+          {isNativeAndroid() && a11ySupported && !a11yEnabled && (
+            <p className="text-[11px] text-[#8B93A1] leading-relaxed">
+              Mẹo (Android 11+ chưa Root): Bật Trợ năng cho Amusic để tự đọc màn hình app tốc độ ngay khi kết nối Android Auto mà không hiện hộp thoại xác nhận &quot;Chụp, ghi hoặc chiếu màn hình&quot;.
+            </p>
+          )}
 
           <CheckRow
             text="Chế độ 2 kiểu: Dải ngang 2:1 (thông báo) + Vuông 1:1 (Full)"
@@ -355,9 +399,9 @@ export const SettingsScreen: React.FC = () => {
           )}
 
           <div className="flex flex-wrap items-center gap-2 pt-1">
-            <GradBtn onClick={() => void startNativeCapture()}>
+            <GradBtn onClick={() => void startNativeCapture(false, true)}>
               <Play size={14} />
-              <span>Bắt đầu chụp (Root)</span>
+              <span>Bắt đầu chụp</span>
             </GradBtn>
             <SoftBtn onClick={() => void startProjectionCapture()}>
               <Camera size={15} />

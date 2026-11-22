@@ -34,6 +34,7 @@ export class WebAudioEngine {
 
   private currentUrl: string | null = null;
   private lastEq: EqSettingsData | null = null;
+  private allowSeek = true;
 
   public onTimeUpdate?: (posMs: number, durMs: number) => void;
   public onEnded?: () => void;
@@ -46,7 +47,7 @@ export class WebAudioEngine {
     this.localAudio.preload = 'auto';
 
     this.streamAudio = new Audio();
-    this.streamAudio.preload = 'none';
+    this.streamAudio.preload = 'metadata';
 
     const wireEvents = (el: HTMLAudioElement, isStream: boolean) => {
       el.addEventListener('timeupdate', () => {
@@ -210,7 +211,7 @@ export class WebAudioEngine {
     }
   }
 
-  public async loadSource(url: string, isStream: boolean, startPosMs = 0, autoPlay = false) {
+  public async loadSource(url: string, isStream: boolean, startPosMs = 0, autoPlay = false, allowSeek = !isStream) {
     this.localAudio.pause();
     this.streamAudio.pause();
     if (this.currentUrl && this.currentUrl.startsWith('blob:')) {
@@ -218,10 +219,12 @@ export class WebAudioEngine {
     }
     this.currentUrl = url;
     this.usingStream = isStream;
+    this.allowSeek = allowSeek;
 
     const target = isStream ? this.streamAudio : this.localAudio;
+    target.preload = allowSeek ? 'metadata' : 'none';
     target.src = url;
-    if (!isStream && startPosMs > 0) {
+    if (allowSeek && startPosMs > 0) {
       const onLoaded = () => {
         target.currentTime = startPosMs / 1000;
         target.removeEventListener('loadedmetadata', onLoaded);
@@ -232,8 +235,11 @@ export class WebAudioEngine {
       if (!isStream) await this.ensureAudioGraph();
       try {
         await target.play();
-      } catch {
-        // autoplay may require user gesture on initial restore
+      } catch (err) {
+        const name = err instanceof Error ? err.name : '';
+        if (name === 'NotSupportedError' || target.error) {
+          this.onError?.();
+        }
       }
     }
   }
@@ -244,8 +250,11 @@ export class WebAudioEngine {
     if (target.src) {
       try {
         await target.play();
-      } catch {
-        // ignore play interruption
+      } catch (err) {
+        const name = err instanceof Error ? err.name : '';
+        if (name === 'NotSupportedError' || target.error) {
+          this.onError?.();
+        }
       }
     }
   }
@@ -261,9 +270,10 @@ export class WebAudioEngine {
   }
 
   public seekTo(posMs: number) {
-    if (this.usingStream) return;
-    if (Number.isFinite(this.localAudio.duration) && this.localAudio.duration > 0) {
-      this.localAudio.currentTime = Math.max(0, Math.min(posMs / 1000, this.localAudio.duration));
+    if (!this.allowSeek) return;
+    const el = this.usingStream ? this.streamAudio : this.localAudio;
+    if (Number.isFinite(el.duration) && el.duration > 0) {
+      el.currentTime = Math.max(0, Math.min(posMs / 1000, el.duration));
     }
   }
 

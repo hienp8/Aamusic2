@@ -13,7 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { useMusic } from '../context/MusicContext';
-import { Chinese, Lrc, guessFromPath, similar } from '../lib/lrc';
+import { Chinese, Lrc, guessFromPath, hasHan, sanitizeAudioFileBase, similar, splitViCnTag } from '../lib/lrc';
 import { Net } from '../lib/net';
 import type { TrackSearchResult } from '../types';
 import { Art, CheckRow, GradBtn, SoftBtn } from './UiPrimitives';
@@ -102,6 +102,18 @@ export const TagEditorModal: React.FC = () => {
   const runDeepSeek = async (textToAnnotate: string) => {
     setStatus('Đang gửi DeepSeek (có thể mất vài chục giây)...');
     const res = await Net.annotateDeepSeek(textToAnnotate, settings.deepseekKey);
+    if (res.result) {
+      setLyricsText(res.result);
+      setLyricsDirty(true);
+      setStatus(`${res.message}. Kiểm tra rồi bấm Lưu vào file.`);
+    } else {
+      setStatus(res.message);
+    }
+  };
+
+  const runFreeTranslate = async (textToTranslate: string) => {
+    setStatus('Đang dịch lời tiếng Trung sang tiếng Việt (miễn phí)...');
+    const res = await Net.annotateFreeZhToVi(textToTranslate);
     if (res.result) {
       setLyricsText(res.result);
       setLyricsDirty(true);
@@ -237,6 +249,19 @@ export const TagEditorModal: React.FC = () => {
                 <ClipboardPaste size={15} />
               </SoftBtn>
             </div>
+            {!s.streaming && title.trim() && (
+              <p className="text-[11px] text-[#8B93A1] truncate">
+                Tên file khi lưu:{' '}
+                <span className="text-white/90 font-mono-num">
+                  {(() => {
+                    const tVi = splitViCnTag(title).vi || title.trim();
+                    const aVi = splitViCnTag(artist).vi || artist.trim();
+                    const ext = s.path.match(/\.[^.]+$/)?.[0] || '.mp3';
+                    return `${sanitizeAudioFileBase(aVi ? `${tVi} - ${aVi}` : tVi)}${ext}`;
+                  })()}
+                </span>
+              </p>
+            )}
           </div>
 
           {/* Internet Track Search */}
@@ -299,7 +324,7 @@ export const TagEditorModal: React.FC = () => {
               <button
                 key={`${t.title}_${t.artist}_${idx}`}
                 type="button"
-                onClick={() => {
+                onClick={async () => {
                   setTitle(t.title);
                   setArtist(t.artist);
                   setAlbum(t.album);
@@ -308,7 +333,15 @@ export const TagEditorModal: React.FC = () => {
                   setPickedPreview(null);
                   setArtLink('');
                   setUseNewCover(t.artUrl !== null);
-                  setStatus('Đã chọn. Xem ảnh bìa bên dưới, chọn dùng hay không rồi bấm Lưu vào file.');
+                  if (hasHan(t.title) || hasHan(t.artist)) {
+                    setStatus('Đang dịch tên bài & ca sĩ tiếng Trung sang tiếng Việt...');
+                    const loc = await Net.localizeZhTrackMeta(t.title, t.artist);
+                    setTitle(loc.tagTitle);
+                    setArtist(loc.tagArtist);
+                    setStatus('Đã dịch Việt (Trung) và tự đổi tên file sang tiếng Việt khi Lưu.');
+                  } else {
+                    setStatus('Đã chọn. Sẽ tự đổi tên file theo "Tên bài - Ca sĩ" khi Lưu vào file.');
+                  }
                 }}
                 className="w-full rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.07] p-2.5 flex items-center gap-3 text-left cursor-pointer transition-colors"
               >
@@ -446,10 +479,14 @@ export const TagEditorModal: React.FC = () => {
             </div>
 
             <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
-              <GradBtn onClick={() => void runDeepSeek(lyricsText)}>
+              <GradBtn onClick={() => void runFreeTranslate(lyricsText)}>
                 <Languages size={15} />
-                <span>Phiên âm + dịch (DeepSeek)</span>
+                <span>Dịch lời (Miễn phí)</span>
               </GradBtn>
+              <SoftBtn onClick={() => void runDeepSeek(lyricsText)}>
+                <Languages size={15} />
+                <span>Pinyin + Dịch (DeepSeek)</span>
+              </SoftBtn>
               <SoftBtn
                 onClick={async () => {
                   setStatus('Đang tìm lời bài hát...');

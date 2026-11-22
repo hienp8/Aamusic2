@@ -4,4 +4,5 @@
     <string name="title_activity_main">Amusic</string>
     <string name="package_name">com.hud.amusic</string>
     <string name="custom_url_scheme">com.hud.amusic</string>
+    <string name="accessibility_capture_desc">Cho phép Amusic tự động chụp màn hình ứng dụng tốc độ để hiển thị lên HUD và Android Auto mà không cần hộp thoại xác nhận mỗi lần kết nối.</string>
 </resources>

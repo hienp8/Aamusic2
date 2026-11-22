@@ -38,9 +38,19 @@ export interface CaptureFrameEvent {
 export interface ScreenCapturePluginInterface {
   getInstalledApps(): Promise<{ apps: InstalledAppInfo[] }>;
   checkRoot(): Promise<{ granted: boolean; detail: string }>;
+  getCaptureStatus(): Promise<{
+    rootGranted: boolean;
+    accessibilityEnabled: boolean;
+    accessibilitySupported?: boolean;
+    capturing: boolean;
+    mode: string;
+  }>;
+  openAccessibilitySettings(): Promise<{ opened: boolean }>;
   startCapture(opts: CaptureConfigInput): Promise<{
     started: boolean;
     needProjection?: boolean;
+    needAccessibility?: boolean;
+    accessibilityEnabled?: boolean;
     mode?: string;
     message?: string;
   }>;
