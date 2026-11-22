@@ -138,33 +138,80 @@ export function alphaIndex(keys: string[]): Array<[string, number]> {
 }
 
 export function normCompare(s: string): string {
-  return s
+  return foldText(s.trim())
     .toLowerCase()
-    .normalize('NFD')
-    .replace(/[^a-z0-9]/g, '');
+    .replace(/[^\p{L}\p{N}]/gu, '');
+}
+
+export function splitCamelCase(s: string): string {
+  return s
+    .replace(/([\p{Ll}\p{N}])(\p{Lu})/gu, '$1 $2')
+    .replace(/(\p{Lu}+)(\p{Lu}\p{Ll})/gu, '$1 $2')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 export function similar(a: string, b: string): boolean {
   const x = normCompare(a);
   const y = normCompare(b);
-  return x.length > 0 && y.length > 0 && (x.includes(y) || y.includes(x));
+  if (!x || !y) return false;
+  if (x === y) return true;
+  const minLen = Math.min(x.length, y.length);
+  const bothHan = hasHan(x) && hasHan(y);
+  if (bothHan) {
+    return minLen >= 2 && (x.includes(y) || y.includes(x));
+  }
+  return minLen >= 3 && (x.includes(y) || y.includes(x));
 }
 
 export function guessFromPath(path: string): { artist: string; title: string } {
   const base = path.split('/').pop() ?? path;
-  const noExt = base.replace(/\.[^.]+$/, '');
-  const clean = noExt
-    .replace(/_/g, ' ')
+  let noExt = base.replace(/\.[^.]+$/, '');
+  noExt = noExt
+    .replace(/\s*\[[^\]]*(?:kbps|mp3|flac|lossless|320|128|m4a)[^\]]*\]/gi, '')
+    .replace(/__\d{2,4}$/i, '')
+    .replace(/[-_]\d{5,}$/, '')
     .replace(/^\d+[.\-\s]+/, '')
     .trim();
-  const idx = clean.indexOf(' - ');
-  if (idx >= 0) {
+
+  const normalizeSegment = (seg: string): string => {
+    const spaced = seg.replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!spaced) return '';
+    return spaced
+      .split(/\s+/)
+      .map((tok) => (/^[\p{L}\p{N}]+$/u.test(tok) && !hasHan(tok) ? splitCamelCase(tok) : tok))
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  };
+
+  let rawLeft = '';
+  let rawRight = '';
+  const dblUnder = noExt.indexOf('__');
+  const spacedDash = noExt.indexOf(' - ');
+  if (spacedDash >= 0) {
+    rawLeft = noExt.slice(0, spacedDash);
+    rawRight = noExt.slice(spacedDash + 3);
+  } else if (dblUnder >= 0) {
+    rawLeft = noExt.slice(0, dblUnder);
+    rawRight = noExt.slice(dblUnder + 2);
+  } else {
+    const plainDash = noExt.indexOf('-');
+    if (plainDash > 0 && plainDash < noExt.length - 1) {
+      rawLeft = noExt.slice(0, plainDash);
+      rawRight = noExt.slice(plainDash + 1);
+    }
+  }
+
+  if (rawLeft && rawRight) {
+    // Most Zing/NCT/CSN filenames follow "Title - Artist", while some use "Artist - Title".
+    // Put right side as artist and left side as title; suggestion scoring handles both directions cleanly.
     return {
-      artist: clean.slice(0, idx).trim(),
-      title: clean.slice(idx + 3).trim(),
+      title: normalizeSegment(rawLeft),
+      artist: normalizeSegment(rawRight.replace(/__/g, ' ')),
     };
   }
-  return { artist: '', title: clean };
+  return { artist: '', title: normalizeSegment(noExt.replace(/__/g, ' ')) };
 }
 
 export function missingTagsOf(st: TagState): string[] {
@@ -194,9 +241,18 @@ export function hasHan(text: string): boolean {
 
 export function splitViCnTag(raw: string): { vi: string; cn: string } {
   const trimmed = raw.trim();
-  const m = trimmed.match(/^(.+?)\s*\(([^()]+)\)\s*$/);
-  if (m && hasHan(m[2]) && !hasHan(m[1])) {
-    return { vi: m[1].trim(), cn: m[2].trim() };
+  const paren = trimmed.match(/^(.+?)\s*\(([^()]+)\)\s*$/);
+  if (paren && hasHan(paren[2]) && !hasHan(paren[1])) {
+    return { vi: paren[1].trim(), cn: paren[2].trim() };
+  }
+  const slash = trimmed.match(/^(.+?)\s*\/\s*(.+)$/);
+  if (slash) {
+    if (hasHan(slash[2]) && !hasHan(slash[1])) {
+      return { vi: slash[1].trim(), cn: slash[2].trim() };
+    }
+    if (hasHan(slash[1]) && !hasHan(slash[2])) {
+      return { vi: slash[2].trim(), cn: slash[1].trim() };
+    }
   }
   if (hasHan(trimmed)) {
     return { vi: '', cn: trimmed };
@@ -204,8 +260,16 @@ export function splitViCnTag(raw: string): { vi: string; cn: string } {
   return { vi: trimmed, cn: '' };
 }
 
+export function toTitleCaseWords(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) return '';
+  return trimmed.replace(/(^|[^\p{L}\p{N}'’])(\p{L})/gu, (_m, sep: string, ch: string) => {
+    return `${sep}${ch.toLocaleUpperCase('vi-VN')}`;
+  });
+}
+
 export function formatViWithCnTag(vi: string, cn: string): string {
-  const v = vi.trim();
+  const v = toTitleCaseWords(vi);
   const c = cn.trim();
   if (!c) return v;
   if (!v || v.toLowerCase() === c.toLowerCase()) return c;

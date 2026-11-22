@@ -250,13 +250,25 @@ function parseUslt(data: Uint8Array): string {
       const next = findNullTerminator(data, i, enc);
       if (next < data.length && hasNonNullBytes(data, next)) {
         i = next;
+      } else {
+        const scanLimit = Math.min(data.length - 3, i + 96);
+        for (let k = i; k <= scanLimit; k++) {
+          if (
+            data[k] === 0 &&
+            ((data[k + 1] === 0xff && data[k + 2] === 0xfe) ||
+              (data[k + 1] === 0xfe && data[k + 2] === 0xff))
+          ) {
+            i = k + 1;
+            break;
+          }
+        }
       }
     }
   } else {
     if (data[i] === 0x5b || data[i] === 0x0a || data[i] === 0x0d) {
       // Missing descriptor on enc 0/3 when text starts directly with LRC bracket/newline
     } else if (data[i] === 0) {
-      i += 1;
+      while (i < data.length && data[i] === 0 && i < 16) i++;
     } else {
       const next = findNullTerminator(data, i, enc);
       if (next < data.length && hasNonNullBytes(data, next)) {
@@ -412,7 +424,13 @@ function parseId3v2FramesFromBody(
   }
 
   while (pos + 10 <= end) {
-    if (body[pos] === 0) break;
+    if (body[pos] === 0) {
+      let z = 0;
+      while (pos + z < end && body[pos + z] === 0 && z < 64) z++;
+      if (z >= 64 || pos + z + 10 > end || !isValidFrameIdAt(body, pos + z)) break;
+      pos += z;
+      continue;
+    }
     const id = String.fromCharCode(body[pos], body[pos + 1], body[pos + 2], body[pos + 3]);
     const validSynchsafe = ((body[pos + 4] | body[pos + 5] | body[pos + 6] | body[pos + 7]) & 0x80) === 0;
     const synchSize = readSynchsafe(body, pos + 4);
@@ -478,6 +496,31 @@ function parseId3v2FramesFromBody(
         out.coverBytes = pic.bytes;
         out.coverMime = pic.mime;
       }
+    }
+  }
+  if (!out.lyrics) {
+    const isLangByte = (b: number) => (b >= 0x61 && b <= 0x7a) || (b >= 0x41 && b <= 0x5a) || b === 0;
+    for (let p = 0; p + 15 <= end; p++) {
+      const isUslt = body[p] === 0x55 && body[p + 1] === 0x53 && body[p + 2] === 0x4c && body[p + 3] === 0x54;
+      const isSylt = !isUslt && body[p] === 0x53 && body[p + 1] === 0x59 && body[p + 2] === 0x4c && body[p + 3] === 0x54;
+      if (!isUslt && !isSylt) continue;
+      const fFlags = (body[p + 8] << 8) | body[p + 9];
+      const ssValid = ((body[p + 4] | body[p + 5] | body[p + 6] | body[p + 7]) & 0x80) === 0;
+      const ssSize = ssValid ? readSynchsafe(body, p + 4) : -1;
+      const beSize = readUint32BE(body, p + 4);
+      let fSize = ver === 4 && ssSize > 4 && p + 10 + ssSize <= end ? ssSize : beSize;
+      if (fSize <= 4 || fSize > 1024 * 1024 || p + 10 + fSize > end) {
+        if (ssSize > 4 && ssSize <= 1024 * 1024 && p + 10 + ssSize <= end) fSize = ssSize;
+        else continue;
+      }
+      let data: Uint8Array = body.slice(p + 10, p + 10 + fSize);
+      if ((ver === 4 && (fFlags & 0x02) !== 0) || perFrameUnsync) data = undoUnsync(data);
+      if (ver === 4 && data.length > 5 && (fFlags & 0x01) !== 0 && data[4] <= 3) data = data.slice(4);
+      if (data.length < 5) continue;
+      if (data[0] > 3 || !isLangByte(data[1]) || !isLangByte(data[2]) || !isLangByte(data[3])) continue;
+      const cand = isUslt ? parseUslt(data) : parseSylt(data);
+      if (cand) out.lyrics = pickBetterLyrics(out.lyrics, cand);
+      p += 10 + fSize - 1;
     }
   }
   return out;
@@ -590,7 +633,11 @@ function parseMp4Ilst(buf: Uint8Array, start: number, end: number, out: Partial<
     if (type === 'moov' || type === 'udta' || type === 'ilst') {
       parseMp4Ilst(buf, pos + 8, innerEnd, out);
     } else if (type === 'meta' && pos + 12 <= innerEnd) {
+      const prevLyr = out.lyrics;
       parseMp4Ilst(buf, pos + 12, innerEnd, out);
+      if (out.lyrics === prevLyr && !out.coverBytes && pos + 8 < innerEnd) {
+        parseMp4Ilst(buf, pos + 8, innerEnd, out);
+      }
     } else if (type === '\xa9nam' || type === '\xa9ART' || type === '\xa9alb' || type === '\xa9lyr' || type === 'covr') {
       let dPos = pos + 8;
       while (dPos + 16 <= innerEnd) {

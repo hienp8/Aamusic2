@@ -10,10 +10,21 @@ import {
   Music2,
   Save,
   Search,
+  Sparkles,
   X,
 } from 'lucide-react';
 import { useMusic } from '../context/MusicContext';
-import { Chinese, Lrc, guessFromPath, hasHan, sanitizeAudioFileBase, similar, splitViCnTag } from '../lib/lrc';
+import {
+  Chinese,
+  Lrc,
+  guessFromPath,
+  hasHan,
+  sanitizeAudioFileBase,
+  similar,
+  splitViCnTag,
+  toTitleCaseWords,
+} from '../lib/lrc';
+import { LocalMusic, isNativeAndroid } from '../lib/nativeMusic';
 import { Net } from '../lib/net';
 import type { TrackSearchResult } from '../types';
 import { Art, CheckRow, GradBtn, SoftBtn } from './UiPrimitives';
@@ -45,8 +56,10 @@ export const TagEditorModal: React.FC = () => {
   const [useNewCover, setUseNewCover] = useState(true);
   const [status, setStatus] = useState('');
   const [query, setQuery] = useState('');
+  const [suggestingOne, setSuggestingOne] = useState(false);
 
   const coverInputRef = useRef<HTMLInputElement>(null);
+  const lyricsAreaRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     if (!editingSong) return;
@@ -89,15 +102,150 @@ export const TagEditorModal: React.FC = () => {
   const isMp3 = s.path.toLowerCase().endsWith('.mp3');
 
   const readClip = async (): Promise<string> => {
-    try {
-      return await navigator.clipboard.readText();
-    } catch {
-      setStatus('Trình duyệt không cho phép đọc clipboard tự động — hãy dán trực tiếp vào ô.');
-      return '';
+    if (isNativeAndroid()) {
+      try {
+        const res = await LocalMusic.readClipboard();
+        if (typeof res?.text === 'string' && res.text.length > 0) {
+          return res.text;
+        }
+      } catch {
+        // fallback to navigator clipboard
+      }
     }
+    try {
+      if (navigator.clipboard?.readText) {
+        return await navigator.clipboard.readText();
+      }
+    } catch {
+      // handled below
+    }
+    return '';
   };
 
   const firstLine = (x: string) => x.trim().split(/\r?\n/)[0]?.trim() ?? '';
+
+  const handleSuggestTrack = async () => {
+    if (suggestingOne) return;
+    setSuggestingOne(true);
+    setStatus('Đang tìm đề xuất thông tin, bìa và lời bài hát...');
+    try {
+      const guessed = s.path ? guessFromPath(s.path) : { title: '', artist: '' };
+      const prefViTitle = splitViCnTag(title).vi || splitViCnTag(guessed.title).vi;
+      const prefViArtist = splitViCnTag(artist).vi || splitViCnTag(guessed.artist).vi;
+      const checkEmpty =
+        title.trim() || artist.trim() || query.trim() || guessed.title || guessed.artist;
+      if (!checkEmpty) {
+        setStatus('Chưa có tên bài hoặc ca sĩ để tìm đề xuất. Hãy nhập từ khoá trước.');
+        return;
+      }
+
+      const outcome = await Net.suggestForTrack({
+        title: title.trim() || guessed.title,
+        artist: artist.trim() || guessed.artist,
+        album: album.trim(),
+        query: query.trim(),
+        path: s.path,
+      });
+      setResults(outcome.candidates);
+
+      const hit = outcome.best;
+      const appliedParts: string[] = [];
+      let nextT = title.trim() || guessed.title;
+      let nextA = artist.trim() || guessed.artist;
+      let nextB = album.trim();
+
+      if (hit) {
+        let rawT = hit.title || nextT;
+        let rawA = hit.artist || nextA;
+        if (!hasHan(rawT) && outcome.hanTitleHint) {
+          rawT = outcome.hanTitleHint;
+        }
+        if (!hasHan(rawA) && outcome.hanArtistHint) {
+          rawA = outcome.hanArtistHint;
+        }
+        if (hasHan(rawT) || hasHan(rawA)) {
+          const loc = await Net.localizeZhTrackMeta(rawT, rawA, prefViTitle, prefViArtist);
+          nextT = loc.tagTitle || rawT;
+          nextA = loc.tagArtist || rawA;
+        } else {
+          nextT = toTitleCaseWords(rawT);
+          nextA = toTitleCaseWords(rawA);
+        }
+        nextB = hit.album || nextB;
+
+        if (nextT && nextT !== title.trim()) {
+          setTitle(nextT);
+          appliedParts.push('tên bài');
+        }
+        if (nextA && nextA !== artist.trim()) {
+          setArtist(nextA);
+          appliedParts.push('ca sĩ');
+        }
+        if (nextB && nextB !== album.trim()) {
+          setAlbum(nextB);
+          appliedParts.push('album');
+        }
+        if (hit.artUrl && (!hasExistingCover || !artUrl)) {
+          setArtUrl(hit.artUrl);
+          setPickedBytes(null);
+          setPickedPreview(null);
+          setArtLink('');
+          setUseNewCover(true);
+          appliedParts.push('ảnh bìa');
+        }
+      } else {
+        // Do NOT overwrite title/artist/album with an unrelated track; still format Chinese tag if user already has Hanzi
+        if (hasHan(nextT) || hasHan(nextA)) {
+          const loc = await Net.localizeZhTrackMeta(nextT, nextA, prefViTitle, prefViArtist);
+          if (loc.tagTitle && loc.tagTitle !== title.trim()) {
+            nextT = loc.tagTitle;
+            setTitle(nextT);
+            appliedParts.push('chuẩn hoá tên bài');
+          }
+          if (loc.tagArtist && loc.tagArtist !== artist.trim()) {
+            nextA = loc.tagArtist;
+            setArtist(nextA);
+            appliedParts.push('chuẩn hoá ca sĩ');
+          }
+        }
+      }
+
+      const curKind = Lrc.kind(lyricsText);
+      const canAutoFetchLyrics = Boolean(hit || title.trim());
+      if (curKind < 2 && nextT && canAutoFetchLyrics) {
+        const lyrSearchT =
+          outcome.hanTitleHint || splitViCnTag(nextT).cn || splitViCnTag(nextT).vi || nextT;
+        const lyrSearchA =
+          outcome.hanArtistHint || splitViCnTag(nextA).cn || splitViCnTag(nextA).vi || nextA;
+        const lyr = await Net.lyricsAll(
+          lyrSearchT,
+          lyrSearchA,
+          nextB,
+          Math.round(s.durationMs / 1000),
+          settings.webSrc
+        );
+        if (lyr && (lyr.synced || curKind === 0)) {
+          setLyricsText(lyr.text);
+          setLyricsDirty(true);
+          appliedParts.push(lyr.synced ? 'lời đồng bộ' : 'lời thường');
+        }
+      }
+
+      if (appliedParts.length > 0) {
+        setStatus(`Đã đề xuất: ${appliedParts.join(', ')}. Kiểm tra rồi bấm Lưu vào file.`);
+      } else if (hit) {
+        setStatus('Thông tin hiện tại đã khớp và đầy đủ.');
+      } else if (outcome.candidates.length > 0) {
+        setStatus(
+          'Chưa tìm thấy bản khớp 100% — đã liệt kê gợi ý theo tên bài / ca sĩ bên dưới để bạn chọn.'
+        );
+      } else {
+        setStatus('Không tìm thấy đề xuất phù hợp. Hãy sửa từ khoá (chỉ để tên bài hoặc ca sĩ) rồi thử lại.');
+      }
+    } finally {
+      setSuggestingOne(false);
+    }
+  };
 
   const runDeepSeek = async (textToAnnotate: string) => {
     setStatus('Đang gửi DeepSeek (có thể mất vài chục giây)...');
@@ -187,6 +335,13 @@ export const TagEditorModal: React.FC = () => {
 
           {/* Metadata Section */}
           <div className="rounded-2xl bg-[#121620]/75 border border-white/[0.08] p-4 flex flex-col gap-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-semibold text-sm text-white">Thông tin bài hát</h3>
+              <GradBtn onClick={() => void handleSuggestTrack()} className="py-1.5 px-3 text-xs">
+                <Sparkles size={14} className={suggestingOne ? 'animate-spin' : ''} />
+                <span>{suggestingOne ? 'Đang đề xuất...' : 'Đề xuất'}</span>
+              </GradBtn>
+            </div>
             <div className="flex items-end gap-2">
               <div className="flex-1">
                 <label className="block text-xs text-[#8B93A1] mb-1">Tên bài</label>
@@ -201,7 +356,8 @@ export const TagEditorModal: React.FC = () => {
                 className="h-[42px]"
                 onClick={async () => {
                   const c = await readClip();
-                  if (c.trim()) setTitle(firstLine(c));
+                  if (c.trim()) setTitle(toTitleCaseWords(firstLine(c)));
+                  else setStatus('Bộ nhớ tạm đang trống.');
                 }}
               >
                 <ClipboardPaste size={15} />
@@ -222,7 +378,8 @@ export const TagEditorModal: React.FC = () => {
                 className="h-[42px]"
                 onClick={async () => {
                   const c = await readClip();
-                  if (c.trim()) setArtist(firstLine(c));
+                  if (c.trim()) setArtist(toTitleCaseWords(firstLine(c)));
+                  else setStatus('Bộ nhớ tạm đang trống.');
                 }}
               >
                 <ClipboardPaste size={15} />
@@ -244,6 +401,7 @@ export const TagEditorModal: React.FC = () => {
                 onClick={async () => {
                   const c = await readClip();
                   if (c.trim()) setAlbum(firstLine(c));
+                  else setStatus('Bộ nhớ tạm đang trống.');
                 }}
               >
                 <ClipboardPaste size={15} />
@@ -254,8 +412,8 @@ export const TagEditorModal: React.FC = () => {
                 Tên file khi lưu:{' '}
                 <span className="text-white/90 font-mono-num">
                   {(() => {
-                    const tVi = splitViCnTag(title).vi || title.trim();
-                    const aVi = splitViCnTag(artist).vi || artist.trim();
+                    const tVi = toTitleCaseWords(splitViCnTag(title).vi || title.trim());
+                    const aVi = toTitleCaseWords(splitViCnTag(artist).vi || artist.trim());
                     const ext = s.path.match(/\.[^.]+$/)?.[0] || '.mp3';
                     return `${sanitizeAudioFileBase(aVi ? `${tVi} - ${aVi}` : tVi)}${ext}`;
                   })()}
@@ -283,15 +441,15 @@ export const TagEditorModal: React.FC = () => {
                 onClick={async () => {
                   setStatus('Đang tìm...');
                   const q0 = query.trim();
-                  const r = await Net.searchLoose(q0);
+                  const r = await Net.smartSearchTracks(q0, title, artist);
                   setResults(r);
-                  const exact = r.some((t) => similar(q0, t.title));
+                  const exact = r.some((t) => similar(q0, t.title) || similar(title, t.title));
                   setStatus(
                     r.length === 0
                       ? 'Không tìm thấy gì. Hãy sửa từ khoá hoặc dùng nút tìm thủ công trên trình duyệt.'
                       : exact
                         ? 'Chọn một kết quả bên dưới:'
-                        : 'Không có kết quả khớp hoàn toàn. Đây là vài kết quả gần giống để bạn chọn:'
+                        : 'Kết quả gợi ý theo tên bài / nghệ sĩ:'
                   );
                 }}
               >
@@ -325,8 +483,10 @@ export const TagEditorModal: React.FC = () => {
                 key={`${t.title}_${t.artist}_${idx}`}
                 type="button"
                 onClick={async () => {
-                  setTitle(t.title);
-                  setArtist(t.artist);
+                  const prefViT = splitViCnTag(title).vi;
+                  const prefViA = splitViCnTag(artist).vi;
+                  setTitle(toTitleCaseWords(t.title));
+                  setArtist(toTitleCaseWords(t.artist));
                   setAlbum(t.album);
                   setArtUrl(t.artUrl);
                   setPickedBytes(null);
@@ -335,12 +495,12 @@ export const TagEditorModal: React.FC = () => {
                   setUseNewCover(t.artUrl !== null);
                   if (hasHan(t.title) || hasHan(t.artist)) {
                     setStatus('Đang dịch tên bài & ca sĩ tiếng Trung sang tiếng Việt...');
-                    const loc = await Net.localizeZhTrackMeta(t.title, t.artist);
+                    const loc = await Net.localizeZhTrackMeta(t.title, t.artist, prefViT, prefViA);
                     setTitle(loc.tagTitle);
                     setArtist(loc.tagArtist);
-                    setStatus('Đã dịch Việt (Trung) và tự đổi tên file sang tiếng Việt khi Lưu.');
+                    setStatus('Đã dịch Việt (Trung) và tự đổi tên file sang tiếng Việt viết hoa chữ cái đầu khi Lưu.');
                   } else {
-                    setStatus('Đã chọn. Sẽ tự đổi tên file theo "Tên bài - Ca sĩ" khi Lưu vào file.');
+                    setStatus('Đã chọn. Sẽ tự đổi tên file theo "Tên Bài - Ca Sĩ" khi Lưu vào file.');
                   }
                 }}
                 className="w-full rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.07] p-2.5 flex items-center gap-3 text-left cursor-pointer transition-colors"
@@ -525,6 +685,7 @@ export const TagEditorModal: React.FC = () => {
                   if (t.trim()) {
                     setLyricsText(t);
                     setLyricsDirty(true);
+                    setStatus('Đã dán lời bài hát. Kiểm tra rồi bấm Lưu vào file.');
                     if (
                       Chinese.isChinese(t) &&
                       settings.deepseekKey.trim() &&
@@ -532,6 +693,9 @@ export const TagEditorModal: React.FC = () => {
                     ) {
                       await runDeepSeek(t);
                     }
+                  } else {
+                    lyricsAreaRef.current?.focus();
+                    setStatus('Bộ nhớ tạm đang trống hoặc cần dán trực tiếp — nhấn giữ vào ô lời bên dưới để Dán.');
                   }
                 }}
               >
@@ -545,6 +709,7 @@ export const TagEditorModal: React.FC = () => {
                 Nội dung lời (sửa tay; lời đồng bộ có dạng [mm:ss.xx] dòng lời)
               </label>
               <textarea
+                ref={lyricsAreaRef}
                 rows={14}
                 value={lyricsText}
                 onChange={(e) => {

@@ -15,7 +15,7 @@ import type {
 import { EQ_FREQS, EQ_PRESETS, WebAudioEngine } from '../lib/audioEngine';
 import { dbStore, prefsStore, type EqSettingsData, type ListsData } from '../lib/db';
 import { extractDominantTint, probeAudioDuration, readAudioTags, writeId3ToMp3Blob } from '../lib/id3';
-import { Lrc, guessFromPath, hasHan, missingTagsOf, sanitizeAudioFileBase, similar } from '../lib/lrc';
+import { Lrc, guessFromPath, hasHan, missingTagsOf, sanitizeAudioFileBase, splitViCnTag, toTitleCaseWords } from '../lib/lrc';
 import { AndroidAuto } from '../lib/nativeAuto';
 import { LocalMusic, base64ToBytes, bytesToBase64, isNativeAndroid, type NativeScannedSong } from '../lib/nativeMusic';
 import { ScreenCapture, type CaptureConfigInput, type InstalledAppInfo } from '../lib/nativeCapture';
@@ -530,8 +530,22 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // Load lyrics for current track
   const loadSongLyricsText = useCallback(async (s: Song): Promise<string> => {
     if (s.source === 'radio') return '';
+    const syncScanLyricKind = (txt: string) => {
+      const k = Lrc.kind(txt);
+      if (k <= 0) return;
+      setScanStates((prev) => {
+        const idx = prev.findIndex((st) => st.id === s.id);
+        if (idx < 0 || prev[idx].lyricKind >= k) return prev;
+        const next = prev.map((st, i) => (i === idx ? { ...st, lyricKind: k } : st));
+        prefsStore.saveScan(next, proposals);
+        return next;
+      });
+    };
     const stored = (await dbStore.getLyricsText(s.id)) ?? '';
-    if (stored.trim()) return stored;
+    if (stored.trim()) {
+      syncScanLyricKind(stored);
+      return stored;
+    }
     if (s.streaming) return '';
     if (s.nativeUri && isNativeAndroid()) {
       try {
@@ -541,6 +555,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const lyr = res.results?.[0]?.lyrics?.trim() ?? '';
         if (lyr) {
           await dbStore.saveLyricsText(s.id, lyr);
+          syncScanLyricKind(lyr);
           return lyr;
         }
       } catch {
@@ -552,6 +567,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const parsed = await readAudioTags(new Blob([bytes as BlobPart]), s.path || 'track.mp3');
         if (parsed.lyrics.trim()) {
           await dbStore.saveLyricsText(s.id, parsed.lyrics);
+          syncScanLyricKind(parsed.lyrics);
           return parsed.lyrics;
         }
       } catch {
@@ -559,7 +575,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     }
     return '';
-  }, []);
+  }, [proposals]);
 
   const refreshLyricsForCurrent = useCallback(
     async (s: Song | null) => {
@@ -1663,15 +1679,16 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const nextAlbum = album?.trim() || prevEdit?.album || s.album;
 
       // Auto-localize Chinese track title & artist into "Việt (Trung)" for tags and pure Vietnamese for filename
+      // Capitalize every word's first letter when updating/renaming track title, artist, and filename
       const loc =
         hasHan(rawTitle) || hasHan(rawArtist)
           ? await Net.localizeZhTrackMeta(rawTitle, rawArtist)
           : {
               isChinese: false,
-              tagTitle: rawTitle,
-              tagArtist: rawArtist,
-              fileTitle: rawTitle,
-              fileArtist: rawArtist,
+              tagTitle: toTitleCaseWords(rawTitle),
+              tagArtist: toTitleCaseWords(rawArtist),
+              fileTitle: toTitleCaseWords(rawTitle),
+              fileArtist: toTitleCaseWords(rawArtist),
             };
 
       const nextTitle = loc.tagTitle;
@@ -2083,7 +2100,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const s = list[i];
       const probe = probedById.get(s.id);
       const cov = coversMap[s.id];
-      const lyr = lyricsMap[s.id] ?? probe?.lyrics ?? '';
+      const lyr = (lyricsMap[s.id]?.trim() ? lyricsMap[s.id] : '') || probe?.lyrics || '';
       const hasCover = Boolean(cov || (probe ? probe.hasCover : s.hasNativeCover) || s.artworkUrl);
       const e = edits[s.id];
       const safeTitle = (e?.title?.trim() && !isDirtyMeta(e.title) ? e.title.trim() : '') || probe?.title || (isDirtyMeta(s.title) ? guessFromPath(s.path).title : s.title);
@@ -2144,27 +2161,71 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           isDirtyMeta(st.album);
 
         let hit = null;
-        if (needMeta && baseTitle) {
-          const res = await Net.searchTracks(`${baseTitle} ${baseArtist}`.trim());
-          hit = res.find((t) => similar(t.title, baseTitle)) ?? null;
+        let hanTitleHint = '';
+        let hanArtistHint = '';
+        if ((needMeta || st.lyricKind !== 2) && (baseTitle || baseArtist)) {
+          const outcome = await Net.suggestForTrack({
+            title: baseTitle,
+            artist: baseArtist,
+            album: st.album,
+            path: st.path,
+          });
+          hit = outcome.best;
+          hanTitleHint = outcome.hanTitleHint || '';
+          hanArtistHint = outcome.hanArtistHint || '';
         }
-        let newTitle = !st.title.trim() || isDirtyMeta(st.title) ? (hit?.title || baseTitle || null) : null;
-        let newArtist = !st.artist.trim() || isDirtyMeta(st.artist) ? (hit?.artist || baseArtist || null) : null;
+
+        const prefViTitle = splitViCnTag(baseTitle).vi || splitViCnTag(guessed.title).vi;
+        const prefViArtist = splitViCnTag(baseArtist).vi || splitViCnTag(guessed.artist).vi;
+
+        let rawCandT = '';
+        let rawCandA = '';
+        if (hit) {
+          rawCandT = !hasHan(hit.title) && hanTitleHint ? hanTitleHint : hit.title || baseTitle;
+          rawCandA = !hasHan(hit.artist) && hanArtistHint ? hanArtistHint : hit.artist || baseArtist;
+        } else {
+          rawCandT = baseTitle;
+          rawCandA = baseArtist;
+        }
+
+        let locTagT = '';
+        let locTagA = '';
+        if ((rawCandT && hasHan(rawCandT) && !isDirtyMeta(rawCandT)) || (rawCandA && hasHan(rawCandA) && !isDirtyMeta(rawCandA))) {
+          const loc = await Net.localizeZhTrackMeta(rawCandT, rawCandA, prefViTitle, prefViArtist);
+          locTagT = loc.tagTitle;
+          locTagA = loc.tagArtist;
+        } else {
+          locTagT = toTitleCaseWords(rawCandT);
+          locTagA = toTitleCaseWords(rawCandA);
+        }
+
+        const newTitle =
+          !st.title.trim() || isDirtyMeta(st.title) || (locTagT && hasHan(locTagT) && !hasHan(st.title))
+            ? locTagT && !isDirtyMeta(locTagT) && locTagT !== st.title
+              ? locTagT
+              : null
+            : null;
+        const newArtist =
+          !st.artist.trim() || isDirtyMeta(st.artist) || (locTagA && hasHan(locTagA) && !hasHan(st.artist))
+            ? locTagA && !isDirtyMeta(locTagA) && locTagA !== st.artist
+              ? locTagA
+              : null
+            : null;
         const newAlbum = !st.album.trim() || isDirtyMeta(st.album) ? (hit?.album || null) : null;
         const artUrl = !st.hasCover ? (hit?.artUrl ?? null) : null;
 
-        const candT = newTitle && !isDirtyMeta(newTitle) ? newTitle : baseTitle;
-        const candA = newArtist && !isDirtyMeta(newArtist) ? newArtist : baseArtist;
-        if (((candT && hasHan(candT) && !isDirtyMeta(candT)) || (candA && hasHan(candA) && !isDirtyMeta(candA)))) {
-          const loc = await Net.localizeZhTrackMeta(candT, candA);
-          if (loc.tagTitle && loc.tagTitle !== st.title && !isDirtyMeta(loc.tagTitle)) newTitle = loc.tagTitle;
-          if (loc.tagArtist && loc.tagArtist !== st.artist && !isDirtyMeta(loc.tagArtist)) newArtist = loc.tagArtist;
-        }
-
         let lyr = null;
         if (st.lyricKind !== 2) {
-          const t = (newTitle && !isDirtyMeta(newTitle) ? newTitle : '') || baseTitle;
-          const a = (newArtist && !isDirtyMeta(newArtist) ? newArtist : '') || baseArtist;
+          const t =
+            hanTitleHint ||
+            splitViCnTag((newTitle || locTagT || baseTitle)).cn ||
+            splitViCnTag((newTitle || locTagT || baseTitle)).vi ||
+            baseTitle;
+          const a =
+            hanArtistHint ||
+            splitViCnTag((newArtist || locTagA || baseArtist)).cn ||
+            splitViCnTag((newArtist || locTagA || baseArtist)).vi ||
+            baseArtist;
           if (t) {
             const r = await Net.lyricsAll(t, a, newAlbum || st.album, Math.round(song.durationMs / 1000), settings.webSrc);
             if (r && (r.synced || st.lyricKind === 0)) lyr = r;
@@ -2890,10 +2951,12 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const quality = settings.dlQuality || '320';
         const resolved = await resolveOnlineTrack(track, quality);
         const loc = await Net.localizeZhTrackMeta(track.title, track.artist);
-        const tagTitle = loc.tagTitle || track.title;
-        const tagArtist = loc.tagArtist || track.artist;
+        const tagTitle = loc.tagTitle || toTitleCaseWords(track.title);
+        const tagArtist = loc.tagArtist || toTitleCaseWords(track.artist);
+        const fileTitle = toTitleCaseWords(loc.fileTitle || track.title);
+        const fileArtist = toTitleCaseWords(loc.fileArtist || track.artist);
         const fileBaseName = sanitizeAudioFileBase(
-          loc.fileArtist ? `${loc.fileTitle} - ${loc.fileArtist}` : loc.fileTitle || track.title
+          fileArtist ? `${fileTitle} - ${fileArtist}` : fileTitle
         );
 
         if (isNativeAndroid()) {

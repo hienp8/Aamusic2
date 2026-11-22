@@ -21,13 +21,17 @@ function norm(s: string): string {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/đ/g, 'd')
-    .replace(/[^a-z0-9]/g, '');
+    .replace(/[^\p{L}\p{N}]/gu, '');
 }
 
 function similar(a: string, b: string): boolean {
   const x = norm(a);
   const y = norm(b);
-  return x.length > 0 && y.length > 0 && (x.includes(y) || y.includes(x));
+  if (!x || !y) return false;
+  if (x === y) return true;
+  const minLen = Math.min(x.length, y.length);
+  const hasCjk = Array.from(x).some(isHan) && Array.from(y).some(isHan);
+  return minLen >= (hasCjk ? 2 : 3) && (x.includes(y) || y.includes(x));
 }
 
 function decodeHtmlEntities(html: string): string {
@@ -947,23 +951,25 @@ async function startServer() {
     res.json({ lyric: null, notes: notes.join('; ') });
   });
 
-  // Free translation proxy (Chinese -> Vietnamese, no API key required)
+  // Free translation + pinyin romanization proxy (Chinese -> Vietnamese, no API key required)
   app.get('/api/translate', async (req, res) => {
     const q = String(req.query.q ?? '').trim();
     const sl = String(req.query.sl ?? 'zh-CN').trim() || 'zh-CN';
     const tl = String(req.query.tl ?? 'vi').trim() || 'vi';
+    const wantRm = String(req.query.rm ?? '') === '1';
     if (!q) {
-      res.json({ translated: '' });
+      res.json({ translated: '', romanized: '' });
       return;
     }
     try {
-      const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(tl)}&dt=t&q=${encodeURIComponent(q)}`;
+      const dtParam = wantRm ? 'dt=t&dt=rm' : 'dt=t';
+      const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(tl)}&${dtParam}&q=${encodeURIComponent(q)}`;
       const upstream = await fetch(url, {
         signal: AbortSignal.timeout(8000),
         headers: { 'User-Agent': DESKTOP_UA },
       });
       if (!upstream.ok) {
-        res.status(upstream.status).json({ translated: '' });
+        res.status(upstream.status).json({ translated: '', romanized: '' });
         return;
       }
       const data = (await upstream.json()) as unknown[];
@@ -972,9 +978,14 @@ async function startServer() {
         .map((s) => (Array.isArray(s) && typeof s[0] === 'string' ? s[0] : ''))
         .join('')
         .trim();
-      res.json({ translated });
+      const romanized = segs
+        .map((s) => (Array.isArray(s) && s[0] === null && typeof s[3] === 'string' ? s[3] : ''))
+        .filter(Boolean)
+        .join('\n')
+        .trim();
+      res.json({ translated, romanized });
     } catch {
-      res.status(502).json({ translated: '' });
+      res.status(502).json({ translated: '', romanized: '' });
     }
   });
 

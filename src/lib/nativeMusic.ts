@@ -50,6 +50,7 @@ export interface LocalMusicPluginInterface {
   inspectTracks(opts: {
     tracks: Array<{ uri: string; name?: string }>;
   }): Promise<{ results: InspectTrackResult[] }>;
+  readClipboard(): Promise<{ text: string }>;
   addListener(
     eventName: 'scanProgress',
     listenerFunc: (event: ScanProgressEvent) => void
