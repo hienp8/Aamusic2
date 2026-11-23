@@ -459,3 +459,105 @@ export function polishViLyricLine(rawVi: string, zhSource = ''): string {
 export function formatTimePrefix(timeMs: number | null): string {
   return timeMs !== null ? Chinese.fmtTag(timeMs) : '';
 }
+
+export function formatLrcTag(ms: number): string {
+  return Chinese.fmtTag(Math.max(0, Math.round(ms)));
+}
+
+export function isLrcMetaTagLine(line: string): boolean {
+  return LRC_META_TAG_RE.test(line.trim());
+}
+
+export function extractLeadingLrcTag(line: string): string | null {
+  const m = TS_PREFIX_RE.exec(line.trim());
+  if (!m) return null;
+  const ms = parseFirstTsMs(m[1]);
+  return ms !== null ? formatLrcTag(ms) : null;
+}
+
+export function stripLeadingLrcTags(line: string): string {
+  const trimmed = line.trim();
+  const m = TS_PREFIX_RE.exec(trimmed);
+  return m ? m[2].trim() : trimmed;
+}
+
+/**
+ * Stamp `[mm:ss.xx]` onto the start of `lines[lineIndex]`.
+ * When `syncSublines` is true and the target line is Chinese (Hanzi),
+ * immediately following Pinyin / Vietnamese sub-lines that are untimed or shared
+ * the exact previous timestamp are stamped with the same timestamp automatically.
+ */
+export function stampLyricLineTimestamp(
+  text: string,
+  lineIndex: number,
+  timeMs: number,
+  syncSublines = true
+): string {
+  const lines = text.split(/\r?\n/);
+  if (lineIndex < 0 || lineIndex >= lines.length) return text;
+
+  const raw = lines[lineIndex];
+  const trimmed = raw.trim();
+  if (!trimmed || LRC_META_TAG_RE.test(trimmed)) return text;
+
+  const m = TS_PREFIX_RE.exec(trimmed);
+  const oldTimeMs = m ? parseFirstTsMs(m[1]) : null;
+  const content = m ? m[2].trim() : trimmed;
+  if (!content) return text;
+
+  const newTag = formatLrcTag(timeMs);
+  lines[lineIndex] = `${newTag}${content}`;
+
+  if (syncSublines && hasHan(content)) {
+    for (let j = lineIndex + 1; j < lines.length && j <= lineIndex + 2; j++) {
+      const subTrimmed = lines[j].trim();
+      if (!subTrimmed || LRC_META_TAG_RE.test(subTrimmed)) break;
+      const sm = TS_PREFIX_RE.exec(subTrimmed);
+      const subTimeMs = sm ? parseFirstTsMs(sm[1]) : null;
+      const subContent = sm ? sm[2].trim() : subTrimmed;
+      if (!subContent || hasHan(subContent)) break;
+      if (!isPinyinLine(subContent) && !isViTranslationLine(subContent)) break;
+
+      if (subTimeMs === null || (oldTimeMs !== null && subTimeMs === oldTimeMs)) {
+        lines[j] = `${newTag}${subContent}`;
+      }
+    }
+  }
+
+  return lines.join('\n');
+}
+
+/**
+ * Remove leading `[mm:ss.xx]` timestamp(s) from `lines[lineIndex]` (and matching sublines).
+ */
+export function clearLyricLineTimestamp(text: string, lineIndex: number): string {
+  const lines = text.split(/\r?\n/);
+  if (lineIndex < 0 || lineIndex >= lines.length) return text;
+
+  const trimmed = lines[lineIndex].trim();
+  if (!trimmed || LRC_META_TAG_RE.test(trimmed)) return text;
+
+  const m = TS_PREFIX_RE.exec(trimmed);
+  if (!m) return text;
+  const oldTimeMs = parseFirstTsMs(m[1]);
+  const content = m[2].trim();
+  lines[lineIndex] = content;
+
+  if (hasHan(content) && oldTimeMs !== null) {
+    for (let j = lineIndex + 1; j < lines.length && j <= lineIndex + 2; j++) {
+      const subTrimmed = lines[j].trim();
+      if (!subTrimmed || LRC_META_TAG_RE.test(subTrimmed)) break;
+      const sm = TS_PREFIX_RE.exec(subTrimmed);
+      if (!sm) break;
+      const subTimeMs = parseFirstTsMs(sm[1]);
+      const subContent = sm[2].trim();
+      if (!subContent || hasHan(subContent)) break;
+      if (subTimeMs === oldTimeMs && (isPinyinLine(subContent) || isViTranslationLine(subContent))) {
+        lines[j] = subContent;
+      }
+    }
+  }
+
+  return lines.join('\n');
+}
+

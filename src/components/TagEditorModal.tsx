@@ -8,9 +8,14 @@ import {
   ImagePlus,
   Languages,
   Music2,
+  Pause,
+  Play,
+  RotateCcw,
+  RotateCw,
   Save,
   Search,
   Sparkles,
+  Timer,
   X,
 } from 'lucide-react';
 import { useMusic } from '../context/MusicContext';
@@ -26,7 +31,17 @@ import {
 } from '../lib/lrc';
 import { LocalMusic, isNativeAndroid } from '../lib/nativeMusic';
 import { Net } from '../lib/net';
-import { ensurePinyinInLyrics } from '../lib/pinyinLyrics';
+import { isVietnameseText } from '../lib/lrc';
+import {
+  clearLyricLineTimestamp,
+  ensurePinyinInLyrics,
+  extractLeadingLrcTag,
+  formatLrcTag,
+  isLrcMetaTagLine,
+  isPinyinLine,
+  stampLyricLineTimestamp,
+  stripLeadingLrcTags,
+} from '../lib/pinyinLyrics';
 import type { TrackSearchResult } from '../types';
 import { Art, CheckRow, GradBtn, SoftBtn } from './UiPrimitives';
 
@@ -42,6 +57,15 @@ export const TagEditorModal: React.FC = () => {
     loadSongLyricsText,
     applyTags,
     downloadTaggedFile,
+    current,
+    isPlaying,
+    positionMs,
+    durationMs,
+    songs,
+    playList,
+    togglePlay,
+    seekTo,
+    getLivePositionMs,
   } = useMusic();
 
   const [title, setTitle] = useState('');
@@ -58,9 +82,13 @@ export const TagEditorModal: React.FC = () => {
   const [status, setStatus] = useState('');
   const [query, setQuery] = useState('');
   const [suggestingOne, setSuggestingOne] = useState(false);
+  const [syncMode, setSyncMode] = useState(false);
+  const [liveMs, setLiveMs] = useState(0);
+  const [lastStampedIdx, setLastStampedIdx] = useState<number | null>(null);
 
   const coverInputRef = useRef<HTMLInputElement>(null);
   const lyricsAreaRef = useRef<HTMLTextAreaElement>(null);
+  const syncRowRefs = useRef<Array<HTMLDivElement | null>>([]);
 
   useEffect(() => {
     if (!editingSong) return;
@@ -82,6 +110,8 @@ export const TagEditorModal: React.FC = () => {
     });
     setUseNewCover(true);
     setStatus('');
+    setSyncMode(false);
+    setLastStampedIdx(null);
 
     if (editingSong.path) {
       const g = guessFromPath(editingSong.path);
@@ -96,6 +126,22 @@ export const TagEditorModal: React.FC = () => {
       if (enriched !== txt) setLyricsDirty(true);
     });
   }, [editingSong?.id]);
+
+  const isEditingCurrent = Boolean(editingSong && current?.id === editingSong.id);
+
+  useEffect(() => {
+    if (!syncMode) return;
+    if (!isEditingCurrent) {
+      setLiveMs(0);
+      return;
+    }
+    setLiveMs(getLivePositionMs());
+    if (!isPlaying) return;
+    const id = window.setInterval(() => {
+      setLiveMs(getLivePositionMs());
+    }, 80);
+    return () => window.clearInterval(id);
+  }, [syncMode, isEditingCurrent, isPlaying, positionMs, getLivePositionMs]);
 
   if (!editingSong) return null;
 
@@ -303,6 +349,63 @@ export const TagEditorModal: React.FC = () => {
   const lyricKind = Lrc.kind(lyricsText);
   const googleSearchUrl = (q: string, images: boolean) =>
     `https://www.google.com/search?${images ? 'tbm=isch&' : ''}q=${encodeURIComponent(q)}`;
+
+  const ensureEditingTrackPlaying = (autoStart = true) => {
+    if (current?.id === s.id) {
+      if (autoStart && !isPlaying) togglePlay();
+      return;
+    }
+    const idx = songs.findIndex((x) => x.id === s.id);
+    if (idx >= 0) playList(songs, idx);
+    else playList([s], 0);
+  };
+
+  const handleToggleSyncMode = () => {
+    if (syncMode) {
+      setSyncMode(false);
+      return;
+    }
+    if (!lyricsText.trim()) {
+      setStatus('Chưa có lời bài hát — hãy dán hoặc tải lời trước khi sửa lời đồng bộ.');
+      return;
+    }
+    setSyncMode(true);
+    setLastStampedIdx(null);
+    ensureEditingTrackPlaying(true);
+    setStatus('Đang bật sửa lời đồng bộ — chạm vào đầu dòng bất kỳ khi câu đó vang lên để gắn giờ.');
+  };
+
+  const handleStampLine = (lineIdx: number) => {
+    let stampMs = 0;
+    if (current?.id === s.id) {
+      stampMs = getLivePositionMs();
+      if (!isPlaying) togglePlay();
+    } else {
+      ensureEditingTrackPlaying(true);
+      stampMs = 0;
+    }
+    const next = stampLyricLineTimestamp(lyricsText, lineIdx, stampMs, true);
+    setLyricsText(next);
+    setLyricsDirty(true);
+    setLastStampedIdx(lineIdx);
+    setLiveMs(stampMs);
+    const lines = next.split(/\r?\n/);
+    for (let j = lineIdx + 1; j < lines.length; j++) {
+      const cand = lines[j].trim();
+      if (cand && !isLrcMetaTagLine(cand)) {
+        syncRowRefs.current[j]?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        break;
+      }
+    }
+  };
+
+  const handleClearLineTag = (lineIdx: number) => {
+    const next = clearLyricLineTimestamp(lyricsText, lineIdx);
+    if (next !== lyricsText) {
+      setLyricsText(next);
+      setLyricsDirty(true);
+    }
+  };
 
   return (
     <div className="fixed inset-0 z-50 bg-[#090B10]/95 backdrop-blur-xl flex flex-col">
@@ -642,14 +745,23 @@ export const TagEditorModal: React.FC = () => {
             </div>
 
             <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
-              <GradBtn onClick={() => void runFreeTranslate(lyricsText)}>
-                <Languages size={15} />
-                <span>Dịch lời (Miễn phí)</span>
-              </GradBtn>
-              <SoftBtn onClick={() => void runDeepSeek(lyricsText)}>
-                <Languages size={15} />
-                <span>Pinyin + Dịch (DeepSeek)</span>
-              </SoftBtn>
+              <button
+                type="button"
+                onClick={handleToggleSyncMode}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-[13px] font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer border ${
+                  syncMode
+                    ? 'text-white border-[#FF7A18]/50 shadow-lg shadow-[#FF7A18]/20'
+                    : 'bg-white/[0.06] hover:bg-white/[0.11] border-white/[0.09] text-white/95'
+                }`}
+                style={
+                  syncMode
+                    ? { background: 'linear-gradient(90deg, #FF7A18, #FF3D81)' }
+                    : undefined
+                }
+              >
+                <Timer size={15} />
+                <span>{syncMode ? 'Đang sửa đồng bộ' : 'Sửa lời đồng bộ'}</span>
+              </button>
               <SoftBtn
                 onClick={async () => {
                   setStatus('Đang tìm lời bài hát...');
@@ -723,29 +835,175 @@ export const TagEditorModal: React.FC = () => {
               </SoftBtn>
             </div>
 
-            <div>
-              <label className="block text-xs text-[#8B93A1] mb-1">
-                Nội dung lời (sửa tay; lời đồng bộ có dạng [mm:ss.xx] dòng lời)
-              </label>
-              <textarea
-                ref={lyricsAreaRef}
-                rows={14}
-                value={lyricsText}
-                onChange={(e) => {
-                  setLyricsText(e.target.value);
-                  setLyricsDirty(true);
-                }}
-                onBlur={() => {
-                  if (hasHan(lyricsText)) {
-                    const enriched = ensurePinyinInLyrics(lyricsText);
-                    if (enriched !== lyricsText) {
-                      setLyricsText(enriched);
-                      setLyricsDirty(true);
+            {syncMode ? (
+              <div className="flex flex-col gap-2.5">
+                {/* Mini Playback Controls & Live Stamp Clock */}
+                <div className="rounded-xl bg-white/[0.05] border border-white/[0.1] p-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => ensureEditingTrackPlaying(true)}
+                      className="w-8 h-8 rounded-lg flex items-center justify-center text-white cursor-pointer shrink-0"
+                      style={{ background: 'linear-gradient(135deg, #FF7A18, #FF3D81)' }}
+                      title={isEditingCurrent && isPlaying ? 'Tạm dừng' : 'Phát bài này'}
+                    >
+                      {isEditingCurrent && isPlaying ? <Pause size={15} /> : <Play size={15} />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!isEditingCurrent) ensureEditingTrackPlaying(true);
+                        else {
+                          const next = Math.max(0, getLivePositionMs() - 3000);
+                          seekTo(next);
+                          setLiveMs(next);
+                        }
+                      }}
+                      className="px-2 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-xs font-medium text-white inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <RotateCcw size={12} />
+                      <span>3s</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!isEditingCurrent) ensureEditingTrackPlaying(true);
+                        else {
+                          const maxMs = durationMs > 0 ? durationMs : Number.MAX_SAFE_INTEGER;
+                          const next = Math.min(maxMs, getLivePositionMs() + 3000);
+                          seekTo(next);
+                          setLiveMs(next);
+                        }
+                      }}
+                      className="px-2 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-xs font-medium text-white inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <RotateCw size={12} />
+                      <span>3s</span>
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] text-[#8B93A1]">Đang phát:</span>
+                    <span className="px-2.5 py-1 rounded-lg bg-[#FF7A18]/15 border border-[#FF7A18]/40 text-xs font-bold text-[#FF7A18] font-mono-num">
+                      {formatLrcTag(liveMs)}
+                    </span>
+                  </div>
+                </div>
+                <p className="text-[11px] text-[#8B93A1] px-0.5">
+                  Chạm vào đầu dòng (ô <span className="text-[#FF7A18] font-medium">Gắn giờ</span>{' '}
+                  hoặc thời gian) để lấy đúng thời điểm đang phát gắn vào đầu dòng đó.
+                </p>
+
+                {/* Interactive Tap-Sync Lines */}
+                <div className="max-h-[380px] overflow-y-auto rounded-xl bg-white/[0.03] border border-white/[0.08] p-2 flex flex-col gap-1.5">
+                  {lyricsText.split(/\r?\n/).map((rawLine, idx) => {
+                    const trimmed = rawLine.trim();
+                    if (!trimmed) return null;
+                    if (isLrcMetaTagLine(trimmed)) {
+                      return (
+                        <div
+                          key={idx}
+                          className="px-2.5 py-1 text-[11px] text-[#8B93A1]/70 font-mono-num"
+                        >
+                          {trimmed}
+                        </div>
+                      );
                     }
-                  }
-                }}
-                className="w-full min-h-[300px] rounded-xl bg-white/[0.04] border border-white/[0.1] p-3 text-sm text-white font-mono-num leading-relaxed focus:border-[#FF7A18] focus:outline-none"
-              />
+                    const tag = extractLeadingLrcTag(rawLine);
+                    const content = stripLeadingLrcTags(rawLine);
+                    const isHanLine = hasHan(content);
+                    const isPy = !isHanLine && isPinyinLine(content);
+                    const isVi = !isHanLine && !isPy && isVietnameseText(content);
+                    const justStamped = lastStampedIdx === idx;
+
+                    return (
+                      <div
+                        key={idx}
+                        ref={(el) => {
+                          syncRowRefs.current[idx] = el;
+                        }}
+                        className={`flex items-center gap-2 rounded-xl px-2 py-1.5 border transition-colors ${
+                          justStamped
+                            ? 'bg-[#FF7A18]/15 border-[#FF7A18]/50'
+                            : 'bg-white/[0.02] hover:bg-white/[0.06] border-white/[0.06]'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleStampLine(idx)}
+                          className={`shrink-0 px-2 py-1 rounded-lg text-[11px] font-semibold font-mono-num cursor-pointer transition-all active:scale-95 ${
+                            tag
+                              ? 'bg-[#FF7A18]/20 border border-[#FF7A18]/45 text-[#FF7A18]'
+                              : 'bg-white/[0.06] border border-dashed border-white/25 text-[#CFD3D8] hover:border-[#FF7A18]/60 hover:text-white'
+                          }`}
+                          title="Chạm để gắn thời gian phát hiện tại vào đầu dòng"
+                        >
+                          {tag || '+ Gắn giờ'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleStampLine(idx)}
+                          className={`flex-1 min-w-0 text-left leading-snug cursor-pointer ${
+                            isPy
+                              ? 'text-xs italic text-[#FFB074]'
+                              : isVi
+                                ? 'text-xs text-[#CFD3D8]'
+                                : 'text-sm text-white font-medium'
+                          }`}
+                        >
+                          {content}
+                        </button>
+                        {tag && (
+                          <button
+                            type="button"
+                            onClick={() => handleClearLineTag(idx)}
+                            className="shrink-0 w-6 h-6 rounded-lg hover:bg-white/10 text-[#8B93A1] hover:text-white flex items-center justify-center cursor-pointer"
+                            title="Xoá mốc thời gian của dòng này"
+                          >
+                            <X size={13} />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              <div>
+                <label className="block text-xs text-[#8B93A1] mb-1">
+                  Nội dung lời (sửa tay; lời đồng bộ có dạng [mm:ss.xx] dòng lời)
+                </label>
+                <textarea
+                  ref={lyricsAreaRef}
+                  rows={14}
+                  value={lyricsText}
+                  onChange={(e) => {
+                    setLyricsText(e.target.value);
+                    setLyricsDirty(true);
+                  }}
+                  onBlur={() => {
+                    if (hasHan(lyricsText)) {
+                      const enriched = ensurePinyinInLyrics(lyricsText);
+                      if (enriched !== lyricsText) {
+                        setLyricsText(enriched);
+                        setLyricsDirty(true);
+                      }
+                    }
+                  }}
+                  className="w-full min-h-[300px] rounded-xl bg-white/[0.04] border border-white/[0.1] p-3 text-sm text-white font-mono-num leading-relaxed focus:border-[#FF7A18] focus:outline-none"
+                />
+              </div>
+            )}
+
+            {/* Translation & Pinyin buttons moved to the end of the Lyrics section */}
+            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pt-2 border-t border-white/[0.07]">
+              <GradBtn onClick={() => void runFreeTranslate(lyricsText)}>
+                <Languages size={15} />
+                <span>Dịch lời (Miễn phí)</span>
+              </GradBtn>
+              <SoftBtn onClick={() => void runDeepSeek(lyricsText)}>
+                <Languages size={15} />
+                <span>Pinyin + Dịch (DeepSeek)</span>
+              </SoftBtn>
             </div>
           </div>
         </div>

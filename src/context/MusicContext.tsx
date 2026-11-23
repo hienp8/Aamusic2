@@ -92,6 +92,7 @@ interface MusicContextValue {
   playNextTrack: () => void;
   playPrevTrack: () => void;
   seekTo: (ms: number) => void;
+  getLivePositionMs: () => number;
   toggleShuffle: () => void;
   cycleRepeat: () => void;
   playNextInQueue: (s: Song) => void;
@@ -1176,6 +1177,10 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const seekTo = useCallback((ms: number) => {
     setPositionMs(ms);
     engineRef.current?.seekTo(ms);
+  }, []);
+
+  const getLivePositionMs = useCallback(() => {
+    return engineRef.current?.positionMs ?? positionMsRef.current;
   }, []);
 
   const toggleShuffle = useCallback(() => {
@@ -3140,6 +3145,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     playNextTrack,
     playPrevTrack,
     seekTo,
+    getLivePositionMs,
     toggleShuffle,
     cycleRepeat,
     playNextInQueue,

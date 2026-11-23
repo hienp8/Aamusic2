@@ -8,13 +8,26 @@ import {
   Heart,
   Library,
   Maximize2,
+  Pause,
+  Play,
   RotateCcw,
+  RotateCw,
   Save,
+  Timer,
   X,
 } from 'lucide-react';
 import { useMusic } from '../context/MusicContext';
-import { fmtTime, isVietnameseText } from '../lib/lrc';
-import { isPinyinLine } from '../lib/pinyinLyrics';
+import { fmtTime, hasHan, isVietnameseText } from '../lib/lrc';
+import {
+  clearLyricLineTimestamp,
+  ensurePinyinInLyrics,
+  extractLeadingLrcTag,
+  formatLrcTag,
+  isLrcMetaTagLine,
+  isPinyinLine,
+  stampLyricLineTimestamp,
+  stripLeadingLrcTags,
+} from '../lib/pinyinLyrics';
 import {
   Art,
   GradBtn,
@@ -228,10 +241,21 @@ export const NowPlayingScreen: React.FC = () => {
     setPreviewPositionMs,
     toggleShuffle,
     cycleRepeat,
+    loadSongLyricsText,
+    applyTags,
+    getLivePositionMs,
   } = useMusic();
 
   const [showLyrics, setShowLyrics] = useState(false);
   const [offsetOpen, setOffsetOpen] = useState(false);
+  const [syncMode, setSyncMode] = useState(false);
+  const [syncDraft, setSyncDraft] = useState('');
+  const [syncDirty, setSyncDirty] = useState(false);
+  const [syncSaving, setSyncSaving] = useState(false);
+  const [syncSaveMsg, setSyncSaveMsg] = useState('');
+  const [liveMs, setLiveMs] = useState(0);
+  const [lastStampedIdx, setLastStampedIdx] = useState<number | null>(null);
+  const syncRowRefs = useRef<Array<HTMLDivElement | null>>([]);
   const [dragDx, setDragDx] = useState(0);
   const dragStartX = useRef<number | null>(null);
   const didSwipe = useRef(false);
@@ -243,6 +267,24 @@ export const NowPlayingScreen: React.FC = () => {
   useEffect(() => {
     if (!hasLyrics) setShowLyrics(false);
   }, [current?.id, hasLyrics]);
+
+  useEffect(() => {
+    setSyncMode(false);
+    setSyncDraft('');
+    setSyncDirty(false);
+    setSyncSaveMsg('');
+    setLastStampedIdx(null);
+  }, [current?.id]);
+
+  useEffect(() => {
+    if (!syncMode || !showLyrics) return;
+    setLiveMs(getLivePositionMs());
+    if (!isPlaying) return;
+    const id = window.setInterval(() => {
+      setLiveMs(getLivePositionMs());
+    }, 80);
+    return () => window.clearInterval(id);
+  }, [syncMode, showLyrics, isPlaying, positionMs, getLivePositionMs]);
 
   if (!current) {
     return (
@@ -288,7 +330,36 @@ export const NowPlayingScreen: React.FC = () => {
                   <span>Lời bài hát</span>
                 </div>
                 <div className="flex items-center gap-1">
-                  {lyricLines.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (syncMode) {
+                        setSyncMode(false);
+                        return;
+                      }
+                      setSyncSaveMsg('');
+                      setLastStampedIdx(null);
+                      const loaded = await loadSongLyricsText(current);
+                      const enriched = ensurePinyinInLyrics(loaded || plainLyrics || '');
+                      if (!enriched.trim()) {
+                        setSyncSaveMsg('Chưa có lời để sửa đồng bộ.');
+                        return;
+                      }
+                      setSyncDraft(enriched);
+                      setSyncDirty(false);
+                      setSyncMode(true);
+                      if (!isPlaying) togglePlay();
+                    }}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                      syncMode
+                        ? 'bg-[#FF7A18]/20 border-[#FF7A18]/50 text-[#FF7A18]'
+                        : 'bg-white/[0.04] border-white/[0.08] text-[#8B93A1] hover:text-white'
+                    }`}
+                  >
+                    <Timer size={12} />
+                    <span>{syncMode ? 'Đang sửa đồng bộ' : 'Sửa đồng bộ'}</span>
+                  </button>
+                  {lyricLines.length > 0 && !syncMode && (
                     <button
                       type="button"
                       onClick={() => setOffsetOpen((o) => !o)}
@@ -324,8 +395,194 @@ export const NowPlayingScreen: React.FC = () => {
                   </button>
                 </div>
               </div>
-              <div className="flex-1 min-h-0">
-                <LyricsView showOffsetBar={offsetOpen} />
+              <div className="flex-1 min-h-0 flex flex-col">
+                {syncMode ? (
+                  <div className="flex-1 min-h-0 flex flex-col gap-1.5 pt-1.5">
+                    <div className="rounded-xl bg-white/[0.04] border border-white/[0.08] px-2 py-1.5 flex items-center justify-between gap-1.5 shrink-0">
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={togglePlay}
+                          className="w-7 h-7 rounded-lg flex items-center justify-center text-white cursor-pointer shrink-0"
+                          style={{ background: 'linear-gradient(135deg, #FF7A18, #FF3D81)' }}
+                          title={isPlaying ? 'Tạm dừng' : 'Phát'}
+                        >
+                          {isPlaying ? <Pause size={13} /> : <Play size={13} />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = Math.max(0, getLivePositionMs() - 3000);
+                            seekTo(next);
+                            setLiveMs(next);
+                          }}
+                          className="px-1.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-[11px] font-medium text-white inline-flex items-center gap-0.5 cursor-pointer"
+                        >
+                          <RotateCcw size={11} />
+                          <span>3s</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const maxMs = durationMs > 0 ? durationMs : Number.MAX_SAFE_INTEGER;
+                            const next = Math.min(maxMs, getLivePositionMs() + 3000);
+                            seekTo(next);
+                            setLiveMs(next);
+                          }}
+                          className="px-1.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-[11px] font-medium text-white inline-flex items-center gap-0.5 cursor-pointer"
+                        >
+                          <RotateCw size={11} />
+                          <span>3s</span>
+                        </button>
+                        <span className="ml-1 px-2 py-0.5 rounded-md bg-[#FF7A18]/15 border border-[#FF7A18]/40 text-[11px] font-bold text-[#FF7A18] font-mono-num">
+                          {formatLrcTag(liveMs)}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={syncSaving || !syncDirty}
+                        onClick={async () => {
+                          setSyncSaving(true);
+                          setSyncSaveMsg('');
+                          try {
+                            const { err } = await applyTags(
+                              current,
+                              null,
+                              null,
+                              null,
+                              syncDraft,
+                              null
+                            );
+                            if (err) {
+                              setSyncSaveMsg(`Đã lưu trong app (${err}).`);
+                            } else {
+                              setSyncSaveMsg('Đã lưu lời đồng bộ!');
+                            }
+                            setSyncDirty(false);
+                          } finally {
+                            setSyncSaving(false);
+                          }
+                        }}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold text-white cursor-pointer transition-opacity ${
+                          !syncDirty ? 'opacity-50' : ''
+                        }`}
+                        style={{ background: 'linear-gradient(90deg, #FF7A18, #FF3D81)' }}
+                      >
+                        <Save size={11} />
+                        <span>{syncSaving ? 'Đang lưu...' : 'Lưu'}</span>
+                      </button>
+                    </div>
+                    {syncSaveMsg ? (
+                      <p className="text-[11px] text-[#FF7A18] text-center shrink-0">{syncSaveMsg}</p>
+                    ) : (
+                      <p className="text-[10px] text-[#8B93A1] text-center shrink-0">
+                        Chạm vào đầu dòng (hoặc dòng lời) để gắn giờ phát hiện tại
+                      </p>
+                    )}
+                    <div className="flex-1 min-h-0 overflow-y-auto px-0.5 pb-6 flex flex-col gap-1">
+                      {syncDraft.split(/\r?\n/).map((rawLine, idx) => {
+                        const trimmed = rawLine.trim();
+                        if (!trimmed) return null;
+                        if (isLrcMetaTagLine(trimmed)) {
+                          return (
+                            <div
+                              key={idx}
+                              className="px-2 py-0.5 text-[10px] text-[#8B93A1]/70 font-mono-num"
+                            >
+                              {trimmed}
+                            </div>
+                          );
+                        }
+                        const tag = extractLeadingLrcTag(rawLine);
+                        const content = stripLeadingLrcTags(rawLine);
+                        const isHanLine = hasHan(content);
+                        const isPy = !isHanLine && isPinyinLine(content);
+                        const isVi = !isHanLine && !isPy && isVietnameseText(content);
+                        const justStamped = lastStampedIdx === idx;
+
+                        const stampThisLine = () => {
+                          const ms = getLivePositionMs();
+                          if (!isPlaying) togglePlay();
+                          const next = stampLyricLineTimestamp(syncDraft, idx, ms, true);
+                          setSyncDraft(next);
+                          setSyncDirty(true);
+                          setSyncSaveMsg('');
+                          setLastStampedIdx(idx);
+                          setLiveMs(ms);
+                          const arr = next.split(/\r?\n/);
+                          for (let j = idx + 1; j < arr.length; j++) {
+                            const cand = arr[j].trim();
+                            if (cand && !isLrcMetaTagLine(cand)) {
+                              syncRowRefs.current[j]?.scrollIntoView({
+                                block: 'nearest',
+                                behavior: 'smooth',
+                              });
+                              break;
+                            }
+                          }
+                        };
+
+                        return (
+                          <div
+                            key={idx}
+                            ref={(el) => {
+                              syncRowRefs.current[idx] = el;
+                            }}
+                            className={`flex items-center gap-1.5 rounded-xl px-2 py-1 border transition-colors ${
+                              justStamped
+                                ? 'bg-[#FF7A18]/15 border-[#FF7A18]/50'
+                                : 'bg-white/[0.02] hover:bg-white/[0.06] border-white/[0.06]'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={stampThisLine}
+                              className={`shrink-0 px-1.5 py-0.5 rounded-md text-[10px] font-semibold font-mono-num cursor-pointer active:scale-95 ${
+                                tag
+                                  ? 'bg-[#FF7A18]/20 border border-[#FF7A18]/45 text-[#FF7A18]'
+                                  : 'bg-white/[0.06] border border-dashed border-white/25 text-[#CFD3D8]'
+                              }`}
+                            >
+                              {tag || '+ Gắn giờ'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={stampThisLine}
+                              className={`flex-1 min-w-0 text-left leading-snug cursor-pointer ${
+                                isPy
+                                  ? 'text-[11px] italic text-[#FFB074]'
+                                  : isVi
+                                    ? 'text-[11px] text-[#CFD3D8]'
+                                    : 'text-xs text-white font-medium'
+                              }`}
+                            >
+                              {content}
+                            </button>
+                            {tag && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const next = clearLyricLineTimestamp(syncDraft, idx);
+                                  if (next !== syncDraft) {
+                                    setSyncDraft(next);
+                                    setSyncDirty(true);
+                                    setSyncSaveMsg('');
+                                  }
+                                }}
+                                className="shrink-0 w-5 h-5 rounded-md hover:bg-white/10 text-[#8B93A1] hover:text-white flex items-center justify-center cursor-pointer"
+                                title="Xoá mốc giờ dòng này"
+                              >
+                                <X size={11} />
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : (
+                  <LyricsView showOffsetBar={offsetOpen} />
+                )}
               </div>
             </div>
           ) : (
