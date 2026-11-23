@@ -16,6 +16,7 @@
     "@capacitor/core": "^8.6.2",
     "express": "^4.21.2",
     "lucide-react": "^0.475.0",
+    "pinyin-pro": "^3.29.5",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

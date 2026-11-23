@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useMusic } from '../context/MusicContext';
 import { fmtTime, isVietnameseText } from '../lib/lrc';
+import { isPinyinLine } from '../lib/pinyinLyrics';
 import {
   Art,
   GradBtn,
@@ -169,7 +170,7 @@ export const LyricsView: React.FC<{ showOffsetBar?: boolean }> = ({ showOffsetBa
                 {l.text || '♪'}
               </span>
               {l.extras.map((ex, j) => {
-                const vn = isVietnameseText(ex);
+                const vn = !isPinyinLine(ex) && isVietnameseText(ex);
                 return (
                   <span
                     key={j}

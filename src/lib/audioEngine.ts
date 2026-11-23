@@ -33,6 +33,7 @@ export class WebAudioEngine {
   private limiterNode: DynamicsCompressorNode | null = null;
 
   private currentUrl: string | null = null;
+  private isStreamSource = false;
   private lastEq: EqSettingsData | null = null;
   private allowSeek = true;
   private loadGen = 0;
@@ -212,6 +213,18 @@ export class WebAudioEngine {
     }
   }
 
+  private hasActiveEq(eq: EqSettingsData | null): boolean {
+    if (!eq) return false;
+    const anyBand = eq.enabled && eq.bands.some((b) => Math.abs(b) > 0);
+    return (
+      anyBand ||
+      eq.bassStrength > 0 ||
+      eq.virtStrength > 0 ||
+      eq.loudGain !== 0 ||
+      eq.preamp !== 0
+    );
+  }
+
   public applyEq(eq: EqSettingsData) {
     this.lastEq = eq;
     if (!this.ctx) return;
@@ -263,22 +276,32 @@ export class WebAudioEngine {
       URL.revokeObjectURL(this.currentUrl);
     }
     this.currentUrl = url;
-    const useStreamEl = isStream || this.bypassWebAudioForLocal;
-    this.usingStream = useStreamEl;
+    this.isStreamSource = isStream;
     this.allowSeek = allowSeek;
 
-    if (!useStreamEl) {
+    // Only build WebAudio AudioContext when actually playing with an active EQ/effect (never on cold preloads without user gesture)
+    const wantWebAudio =
+      !isStream &&
+      !this.bypassWebAudioForLocal &&
+      (Boolean(this.ctx) || (autoPlay && this.hasActiveEq(this.lastEq)));
+
+    if (wantWebAudio) {
       try {
         await this.ensureAudioGraph();
       } catch {
-        // Fallback cleanly to streamAudio if WebAudio graph init fails on WebView
         this.bypassWebAudioForLocal = true;
-        this.usingStream = true;
       }
       if (gen !== this.loadGen) return;
+      if (this.ctx && this.ctx.state === 'suspended' && !autoPlay) {
+        // Suspended AudioContext without user gesture: use direct HTMLAudioElement until user taps play
+      }
     }
 
-    const activeUseStream = isStream || this.bypassWebAudioForLocal;
+    const activeUseStream =
+      isStream ||
+      this.bypassWebAudioForLocal ||
+      !wantWebAudio ||
+      Boolean(this.ctx && this.ctx.state === 'suspended' && !autoPlay);
     this.usingStream = activeUseStream;
     const target = activeUseStream ? this.streamAudio : this.localAudio;
     const other = activeUseStream ? this.localAudio : this.streamAudio;
@@ -292,7 +315,11 @@ export class WebAudioEngine {
     if (allowSeek && startPosMs > 0) {
       const onLoaded = () => {
         if (gen === this.loadGen && Number.isFinite(target.duration) && target.duration > 0) {
-          target.currentTime = Math.min(startPosMs / 1000, target.duration);
+          const targetSec = startPosMs / 1000;
+          target.currentTime =
+            targetSec >= target.duration - 1.5
+              ? 0
+              : Math.max(0, Math.min(targetSec, target.duration - 0.5));
         }
         target.removeEventListener('loadedmetadata', onLoaded);
       };
@@ -302,6 +329,21 @@ export class WebAudioEngine {
       this.armStallTimer(gen, target);
       try {
         await target.play();
+        if (!activeUseStream && this.ctx && this.ctx.state === 'suspended') {
+          await this.ctx.resume().catch(() => {});
+          if (gen === this.loadGen && this.ctx.state === 'suspended') {
+            // AudioContext refused to resume (autoplay lock) — switch to direct streamAudio so audio is audible
+            const pos = target.currentTime || 0;
+            this.bypassWebAudioForLocal = true;
+            this.usingStream = true;
+            this.localAudio.pause();
+            this.localAudio.removeAttribute('src');
+            this.streamAudio.preload = allowSeek ? 'auto' : 'none';
+            this.streamAudio.src = url;
+            if (pos > 0) this.streamAudio.currentTime = pos;
+            await this.streamAudio.play();
+          }
+        }
       } catch (err) {
         if (gen !== this.loadGen) return;
         this.clearStallTimer();
@@ -333,19 +375,53 @@ export class WebAudioEngine {
 
   public async play() {
     const gen = this.loadGen;
-    const target = this.usingStream ? this.streamAudio : this.localAudio;
-    if (!this.usingStream) {
+    // If user enabled EQ while paused on direct streamAudio, upgrade local track to localAudio + AudioContext inside user gesture
+    if (
+      this.usingStream &&
+      !this.isStreamSource &&
+      !this.bypassWebAudioForLocal &&
+      this.currentUrl &&
+      this.hasActiveEq(this.lastEq)
+    ) {
+      // Only upgrade local blob/file or loopback localhost URLs when EQ is actively enabled
       try {
+        const pos = this.streamAudio.currentTime || 0;
+        this.streamAudio.pause();
+        this.streamAudio.removeAttribute('src');
+        this.usingStream = false;
+        this.localAudio.preload = this.allowSeek ? 'auto' : 'none';
+        this.localAudio.src = this.currentUrl;
+        if (pos > 0) this.localAudio.currentTime = pos;
         await this.ensureAudioGraph();
       } catch {
         this.bypassWebAudioForLocal = true;
         this.usingStream = true;
+        this.streamAudio.src = this.currentUrl;
       }
+    }
+
+    const target = this.usingStream ? this.streamAudio : this.localAudio;
+    if (!this.usingStream && this.ctx && this.ctx.state === 'suspended') {
+      await this.ctx.resume().catch(() => {});
     }
     if (target.src) {
       this.armStallTimer(gen, target);
       try {
         await target.play();
+        if (!this.usingStream && this.ctx && this.ctx.state === 'suspended') {
+          await this.ctx.resume().catch(() => {});
+          if (gen === this.loadGen && this.ctx.state === 'suspended' && this.currentUrl) {
+            const pos = target.currentTime || 0;
+            this.bypassWebAudioForLocal = true;
+            this.usingStream = true;
+            this.localAudio.pause();
+            this.localAudio.removeAttribute('src');
+            this.streamAudio.preload = this.allowSeek ? 'auto' : 'none';
+            this.streamAudio.src = this.currentUrl;
+            if (pos > 0) this.streamAudio.currentTime = pos;
+            await this.streamAudio.play();
+          }
+        }
       } catch (err) {
         if (gen !== this.loadGen) return;
         this.clearStallTimer();

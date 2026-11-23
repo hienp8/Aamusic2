@@ -26,6 +26,7 @@ import {
 } from '../lib/lrc';
 import { LocalMusic, isNativeAndroid } from '../lib/nativeMusic';
 import { Net } from '../lib/net';
+import { ensurePinyinInLyrics } from '../lib/pinyinLyrics';
 import type { TrackSearchResult } from '../types';
 import { Art, CheckRow, GradBtn, SoftBtn } from './UiPrimitives';
 
@@ -90,7 +91,9 @@ export const TagEditorModal: React.FC = () => {
     }
 
     void loadSongLyricsText(editingSong).then((txt) => {
-      setLyricsText(txt);
+      const enriched = ensurePinyinInLyrics(txt);
+      setLyricsText(enriched);
+      if (enriched !== txt) setLyricsDirty(true);
     });
   }, [editingSong?.id]);
 
@@ -225,7 +228,7 @@ export const TagEditorModal: React.FC = () => {
           settings.webSrc
         );
         if (lyr && (lyr.synced || curKind === 0)) {
-          setLyricsText(lyr.text);
+          setLyricsText(ensurePinyinInLyrics(lyr.text));
           setLyricsDirty(true);
           appliedParts.push(lyr.synced ? 'lời đồng bộ' : 'lời thường');
         }
@@ -658,7 +661,7 @@ export const TagEditorModal: React.FC = () => {
                     settings.webSrc
                   );
                   if (lyr) {
-                    setLyricsText(lyr.text);
+                    setLyricsText(ensurePinyinInLyrics(lyr.text));
                     setLyricsDirty(true);
                     setStatus(`Đã tải lời (${lyr.source}${lyr.synced ? ', đồng bộ' : ''}).`);
                   } else {
@@ -681,21 +684,37 @@ export const TagEditorModal: React.FC = () => {
               </a>
               <SoftBtn
                 onClick={async () => {
+                  // Automatically clear old lyrics before pasting clipboard content
+                  setLyricsText('');
+                  setLyricsDirty(true);
                   const t = await readClip();
                   if (t.trim()) {
-                    setLyricsText(t);
+                    const withPinyin = ensurePinyinInLyrics(t);
+                    setLyricsText(withPinyin);
                     setLyricsDirty(true);
-                    setStatus('Đã dán lời bài hát. Kiểm tra rồi bấm Lưu vào file.');
+                    const addedPinyin = withPinyin !== t && hasHan(t);
+                    setStatus(
+                      addedPinyin
+                        ? 'Đã xoá lời cũ, dán lời mới và tự động thêm Pinyin dưới tiếng Trung. Kiểm tra rồi bấm Lưu vào file.'
+                        : 'Đã xoá lời cũ và dán lời bài hát mới. Kiểm tra rồi bấm Lưu vào file.'
+                    );
                     if (
-                      Chinese.isChinese(t) &&
+                      Chinese.isChinese(withPinyin) &&
                       settings.deepseekKey.trim() &&
                       settings.dsAuto
                     ) {
-                      await runDeepSeek(t);
+                      await runDeepSeek(withPinyin);
                     }
                   } else {
                     lyricsAreaRef.current?.focus();
-                    setStatus('Bộ nhớ tạm đang trống hoặc cần dán trực tiếp — nhấn giữ vào ô lời bên dưới để Dán.');
+                    try {
+                      document.execCommand('paste');
+                    } catch {
+                      // ignore restricted programmatic paste
+                    }
+                    setStatus(
+                      'Đã xoá lời cũ. Không đọc được tự động từ bộ nhớ tạm — nhấn giữ ô lời bên dưới để Dán.'
+                    );
                   }
                 }}
               >
@@ -715,6 +734,15 @@ export const TagEditorModal: React.FC = () => {
                 onChange={(e) => {
                   setLyricsText(e.target.value);
                   setLyricsDirty(true);
+                }}
+                onBlur={() => {
+                  if (hasHan(lyricsText)) {
+                    const enriched = ensurePinyinInLyrics(lyricsText);
+                    if (enriched !== lyricsText) {
+                      setLyricsText(enriched);
+                      setLyricsDirty(true);
+                    }
+                  }
                 }}
                 className="w-full min-h-[300px] rounded-xl bg-white/[0.04] border border-white/[0.1] p-3 text-sm text-white font-mono-num leading-relaxed focus:border-[#FF7A18] focus:outline-none"
               />

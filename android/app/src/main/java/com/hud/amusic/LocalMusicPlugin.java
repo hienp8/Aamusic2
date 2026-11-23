@@ -375,6 +375,7 @@ public class LocalMusicPlugin extends Plugin {
         }
         String mime = inferAudioMime(cr, uri, cr.getType(uri));
 
+        boolean hasRange = rangeHeader != null && rangeHeader.toLowerCase(Locale.ROOT).startsWith("bytes=");
         if (totalLen <= 0) {
             byte[] allBytes = readAllBytes(cr, uri);
             if (allBytes == null) {
@@ -382,42 +383,42 @@ public class LocalMusicPlugin extends Plugin {
                 return;
             }
             totalLen = allBytes.length;
-            long[] range = parseRange(rangeHeader, totalLen);
+            long[] range = parseRange(hasRange ? rangeHeader : null, totalLen);
             long start = range[0];
             long end = range[1];
-            long len = end - start + 1;
-            String status = rangeHeader != null ? "206 Partial Content" : "200 OK";
+            long len = Math.max(0, end - start + 1);
+            String status = hasRange ? "206 Partial Content" : "200 OK";
             StringBuilder hdr = new StringBuilder();
             hdr.append("HTTP/1.1 ").append(status).append("\r\n");
             hdr.append("Content-Type: ").append(mime).append("\r\n");
             hdr.append("Accept-Ranges: bytes\r\n");
             hdr.append("Content-Length: ").append(len).append("\r\n");
-            if (rangeHeader != null) {
+            if (hasRange) {
                 hdr.append("Content-Range: bytes ").append(start).append("-").append(end).append("/").append(totalLen).append("\r\n");
             }
             hdr.append("Access-Control-Allow-Origin: *\r\n");
             hdr.append("Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges, Content-Type\r\n");
             hdr.append("Connection: close\r\n\r\n");
             out.write(hdr.toString().getBytes(StandardCharsets.US_ASCII));
-            if (!"HEAD".equals(method)) {
+            if (!"HEAD".equals(method) && len > 0) {
                 out.write(allBytes, (int) start, (int) len);
             }
             out.flush();
             return;
         }
 
-        long[] range = parseRange(rangeHeader, totalLen);
+        long[] range = parseRange(hasRange ? rangeHeader : null, totalLen);
         long start = range[0];
         long end = range[1];
-        long len = end - start + 1;
-        String status = rangeHeader != null ? "206 Partial Content" : "200 OK";
+        long len = Math.max(0, end - start + 1);
+        String status = hasRange ? "206 Partial Content" : "200 OK";
 
         StringBuilder hdr = new StringBuilder();
         hdr.append("HTTP/1.1 ").append(status).append("\r\n");
         hdr.append("Content-Type: ").append(mime).append("\r\n");
         hdr.append("Accept-Ranges: bytes\r\n");
         hdr.append("Content-Length: ").append(len).append("\r\n");
-        if (rangeHeader != null) {
+        if (hasRange) {
             hdr.append("Content-Range: bytes ").append(start).append("-").append(end).append("/").append(totalLen).append("\r\n");
         }
         hdr.append("Access-Control-Allow-Origin: *\r\n");
@@ -477,7 +478,7 @@ public class LocalMusicPlugin extends Plugin {
     private static long[] parseRange(String rangeHeader, long totalLen) {
         long start = 0;
         long end = Math.max(0, totalLen - 1);
-        if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
+        if (rangeHeader != null && rangeHeader.toLowerCase(Locale.ROOT).startsWith("bytes=")) {
             String spec = rangeHeader.substring(6).trim();
             int comma = spec.indexOf(',');
             if (comma > 0) spec = spec.substring(0, comma);
@@ -721,12 +722,20 @@ public class LocalMusicPlugin extends Plugin {
         CountDownLatch latch = new CountDownLatch(1);
         new Handler(Looper.getMainLooper()).post(() -> {
             try {
-                ClipboardManager cm = (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
+                Context ctx = getActivity() != null ? getActivity() : getContext();
+                ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
                 if (cm != null && cm.hasPrimaryClip()) {
                     ClipData clip = cm.getPrimaryClip();
                     if (clip != null && clip.getItemCount() > 0) {
-                        CharSequence cs = clip.getItemAt(0).coerceToText(getContext());
-                        if (cs != null) ref.set(cs.toString());
+                        StringBuilder sb = new StringBuilder();
+                        for (int i = 0; i < clip.getItemCount(); i++) {
+                            CharSequence cs = clip.getItemAt(i).coerceToText(ctx);
+                            if (cs != null && cs.length() > 0) {
+                                if (sb.length() > 0) sb.append('\n');
+                                sb.append(cs);
+                            }
+                        }
+                        ref.set(sb.toString());
                     }
                 }
             } catch (Throwable ignored) {

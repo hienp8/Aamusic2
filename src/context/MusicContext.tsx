@@ -20,6 +20,7 @@ import { AndroidAuto } from '../lib/nativeAuto';
 import { LocalMusic, base64ToBytes, bytesToBase64, isNativeAndroid, type NativeScannedSong } from '../lib/nativeMusic';
 import { ScreenCapture, type CaptureConfigInput, type InstalledAppInfo } from '../lib/nativeCapture';
 import { Net } from '../lib/net';
+import { ensurePinyinInLyrics } from '../lib/pinyinLyrics';
 import {
   buildPlayableStreamUrl,
   downloadOnlineNative,
@@ -541,10 +542,18 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return next;
       });
     };
+    const enrichAndReturn = async (raw: string, alreadyStored: boolean): Promise<string> => {
+      const enriched = ensurePinyinInLyrics(raw);
+      syncScanLyricKind(enriched);
+      if (!alreadyStored || enriched !== raw) {
+        await dbStore.saveLyricsText(s.id, enriched).catch(() => {});
+      }
+      return enriched;
+    };
+
     const stored = (await dbStore.getLyricsText(s.id)) ?? '';
     if (stored.trim()) {
-      syncScanLyricKind(stored);
-      return stored;
+      return enrichAndReturn(stored, true);
     }
     if (s.streaming) return '';
     if (s.nativeUri && isNativeAndroid()) {
@@ -554,9 +563,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         });
         const lyr = res.results?.[0]?.lyrics?.trim() ?? '';
         if (lyr) {
-          await dbStore.saveLyricsText(s.id, lyr);
-          syncScanLyricKind(lyr);
-          return lyr;
+          return enrichAndReturn(lyr, false);
         }
       } catch {
         // ignore fast header inspect failure
@@ -566,9 +573,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const bytes = base64ToBytes(base64);
         const parsed = await readAudioTags(new Blob([bytes as BlobPart]), s.path || 'track.mp3');
         if (parsed.lyrics.trim()) {
-          await dbStore.saveLyricsText(s.id, parsed.lyrics);
-          syncScanLyricKind(parsed.lyrics);
-          return parsed.lyrics;
+          return enrichAndReturn(parsed.lyrics, false);
         }
       } catch {
         // ignore read fallback error
@@ -784,9 +789,14 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           0,
           restoredQueue.findIndex((s) => s.id === saved.lastId)
         );
+        const targetSong = restoredQueue[idx];
+        const safePosMs =
+          targetSong.durationMs > 0 && saved.lastPosMs >= targetSong.durationMs - 2000
+            ? 0
+            : Math.max(0, saved.lastPosMs || 0);
         setQueue(restoredQueue);
         setShuffleOrder(buildShuffleOrder(restoredQueue.length, idx));
-        await startTrackAt(restoredQueue, idx, saved.lastPosMs, false);
+        await startTrackAt(restoredQueue, idx, safePosMs, false);
       } else if (loaded.length > 0) {
         setQueue(loaded);
         setShuffleOrder(buildShuffleOrder(loaded.length, 0));
@@ -985,9 +995,17 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             } else if (cur.hasLocalBlob) {
               const blob = await dbStore.getAudioBlob(cur.id);
               if (blob && currentRef.current?.id === cur.id) {
-                eng.setLocalDirectFallback(true);
-                await eng.loadSource(URL.createObjectURL(blob), false, positionMsRef.current, true);
-                return;
+                try {
+                  await blob.slice(0, 16).arrayBuffer();
+                  eng.setLocalDirectFallback(true);
+                  await eng.loadSource(URL.createObjectURL(blob), false, positionMsRef.current, true);
+                  return;
+                } catch {
+                  if (currentRef.current?.id === cur.id) {
+                    setPlaybackError('Tệp nhạc vừa thêm đã hết quyền truy cập sau khi mở lại ứng dụng. Hãy dùng "Chọn thư mục nguồn" hoặc nhập lại bài hát.');
+                  }
+                  return;
+                }
               }
             }
             if (currentRef.current?.id === cur.id) {
@@ -1459,8 +1477,10 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           const existing = existingMap.get(fullPath);
           const id = existing?.id ?? `U:${Date.now()}_${i}_${Math.random().toString(36).slice(2, 7)}`;
 
-          const tags = await readAudioTags(f, f.name);
-          const duration = probeDuration ? await probeAudioDuration(f) : existing?.durationMs || 0;
+          const rawBuf = await f.arrayBuffer();
+          const ownedBlob = new Blob([rawBuf], { type: f.type || 'audio/mpeg' });
+          const tags = await readAudioTags(ownedBlob, f.name);
+          const duration = probeDuration ? await probeAudioDuration(ownedBlob) : existing?.durationMs || 0;
           const baseNoExt = rel.replace(/\.[^.]+$/, '');
           const sidecarLrc = lrcFiles.get(baseNoExt);
           let lyrics = tags.lyrics;
@@ -1470,6 +1490,9 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             } catch {
               // ignore lrc read failure
             }
+          }
+          if (lyrics) {
+            lyrics = ensurePinyinInLyrics(lyrics);
           }
 
           const guessed = guessFromPath(fullPath);
@@ -1485,7 +1508,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           };
 
           await dbStore.saveSong(song);
-          await dbStore.saveAudioBlob(id, f);
+          await dbStore.saveAudioBlob(id, ownedBlob);
           if (tags.coverBytes) {
             await dbStore.saveCoverBlob(id, new Blob([tags.coverBytes as BlobPart], { type: tags.coverMime }));
             await reloadCoverUrl(id);
@@ -1694,6 +1717,9 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const nextTitle = loc.tagTitle;
       const nextArtist = loc.tagArtist;
 
+      const normalizedLyrics =
+        lyrics !== null && lyrics.trim() !== '' ? ensurePinyinInLyrics(lyrics) : lyrics;
+
       // Write audio tags BEFORE renaming native URI so document URI remains stable during write
       let updatedBlob: Blob | undefined;
       if (!s.streaming && s.path.toLowerCase().endsWith('.mp3')) {
@@ -1711,7 +1737,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             title: nextTitle,
             artist: nextArtist,
             album: nextAlbum,
-            lyrics,
+            lyrics: normalizedLyrics,
             cover: coverBytes,
           });
           if (s.nativeUri && isNativeAndroid()) {
@@ -1812,21 +1838,21 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setArtVersion((v) => v + 1);
       }
 
-      if (lyrics !== null && lyrics.trim() !== '') {
-        await dbStore.saveLyricsText(s.id, lyrics);
+      if (normalizedLyrics !== null && normalizedLyrics.trim() !== '') {
+        await dbStore.saveLyricsText(s.id, normalizedLyrics);
         if (current?.id === s.id) {
-          const parsed = Lrc.parse(lyrics);
+          const parsed = Lrc.parse(normalizedLyrics);
           if (parsed.length > 0) {
             setLyricLines(parsed);
             setPlainLyrics('');
           } else {
             setLyricLines([]);
-            setPlainLyrics(lyrics);
+            setPlainLyrics(normalizedLyrics);
           }
         }
       }
 
-      const lyrText = lyrics ?? (await dbStore.getLyricsText(s.id)) ?? '';
+      const lyrText = normalizedLyrics ?? (await dbStore.getLyricsText(s.id)) ?? '';
       const hasCov = Boolean(coverBytes || (await dbStore.getCoverBlob(s.id)) || updatedSong.hasNativeCover);
       setScanStates((prev) => {
         const exists = prev.some((st) => st.id === s.id || st.path === s.path);

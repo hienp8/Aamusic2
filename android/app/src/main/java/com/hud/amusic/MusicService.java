@@ -97,8 +97,6 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
                     }
                 } catch (Exception ignored) {
                 }
-            } else if (AutoBridge.get().isJsReady()) {
-                AutoBridge.get().dispatchActionFromAuto("pause", "", -1);
             }
         }
     };
@@ -498,10 +496,6 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
 
     private void dispatchTransport(String action, String mediaId, long seekPosMs) {
         cancelPendingVerify();
-        if ("play".equals(action) || "togglePlay".equals(action) || "playMediaId".equals(action)
-                || "next".equals(action) || "prev".equals(action)) {
-            requestAudioFocus();
-        }
 
         boolean jsReady = AutoBridge.get().isJsReady();
         boolean jsFg = AutoBridge.get().isAppInForeground();
@@ -918,8 +912,14 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
             cancelPendingVerify();
             releaseFallbackPlayer();
         }
+        if (!st.fromFallback) {
+            // Let WebView Chromium manage Android AudioFocus natively without MusicService stealing focus after 1s
+            abandonAudioFocus();
+        }
         if (st.isPlaying) {
-            requestAudioFocus();
+            if (st.fromFallback) {
+                requestAudioFocus();
+            }
             acquireWakeLock();
             lastErrorMessage = "";
         } else if (!fallbackActive) {

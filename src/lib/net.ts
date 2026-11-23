@@ -14,6 +14,13 @@ import {
   toTitleCaseWords,
 } from './lrc';
 import { searchOnlineTracks } from './onlineMusic';
+import {
+  extractSourceLyricLines,
+  formatTimePrefix,
+  lyricsAlreadyTranslated,
+  polishViLyricLine,
+  zhToPinyinLine,
+} from './pinyinLyrics';
 
 const isNative = () => Capacitor.isNativePlatform();
 
@@ -731,21 +738,16 @@ export const Net = {
   },
 
   async annotateDeepSeek(text: string, apiKey: string): Promise<{ result: string | null; message: string }> {
-    const parsed = Lrc.parse(text);
-    const synced = parsed.length > 0;
-    if (synced && parsed.some((l) => l.extras.length > 0)) {
-      return { result: null, message: 'Lời đã có phiên âm và dịch' };
-    }
-    const src: Array<{ timeMs: number | null; text: string }> = synced
-      ? parsed.map((l) => ({ timeMs: l.timeMs, text: l.text }))
-      : text.split(/\r?\n/).map((line) => ({ timeMs: null, text: line.trim() }));
-
+    const { items: src } = extractSourceLyricLines(text);
     const hanIdx = src
-      .map((item, idx) => (Array.from(item.text).some((ch) => Chinese.isHan(ch)) ? idx : -1))
+      .map((item, idx) => (hasHan(item.text) ? idx : -1))
       .filter((idx) => idx >= 0);
 
     if (hanIdx.length === 0) {
       return { result: null, message: 'Không có chữ Hán trong lời' };
+    }
+    if (lyricsAlreadyTranslated(text)) {
+      return { result: null, message: 'Lời đã có phiên âm và bản dịch tiếng Việt' };
     }
 
     const py = new Map<number, string>();
@@ -757,10 +759,17 @@ export const Net = {
       try {
         if (isNative()) {
           if (!apiKey.trim()) {
-            return { result: null, message: 'Chưa nhập DeepSeek API key trong Cài đặt' };
+            return {
+              result: null,
+              message: 'Chưa nhập DeepSeek API key trong Cài đặt (bạn có thể dùng nút Dịch lời Miễn phí bên cạnh)',
+            };
           }
+          const sys =
+            'Bạn là chuyên gia dịch lời bài hát tiếng Trung sang tiếng Việt. ' +
+            'Trả về JSON {"items":[{"pinyin":"...","vi":"..."}]} giữ nguyên thứ tự và số lượng phần tử. ' +
+            'Bản dịch tiếng Việt mượt mà, giàu chất thơ và đúng ngữ cảnh bài hát.';
           const prompt =
-            'Với mỗi dòng lời bài hát tiếng Trung được đánh số dưới đây, trả về JSON dạng {"items":[{"pinyin":"...","vi":"..."}]} giữ nguyên thứ tự và số lượng phần tử:\n' +
+            'Với mỗi dòng lời bài hát tiếng Trung được đánh số dưới đây, trả về {"items":[{"pinyin":"...","vi":"..."}]}:\n' +
             payloadLines.map((l, idx) => `${idx + 1}. ${l}`).join('\n');
           const res = await fetch('https://api.deepseek.com/chat/completions', {
             method: 'POST',
@@ -770,12 +779,24 @@ export const Net = {
             },
             body: JSON.stringify({
               model: 'deepseek-chat',
-              messages: [{ role: 'user', content: prompt }],
+              temperature: 0.9,
+              messages: [
+                { role: 'system', content: sys },
+                { role: 'user', content: prompt },
+              ],
               response_format: { type: 'json_object' },
             }),
           });
           if (!res.ok) {
-            return { result: null, message: `DeepSeek: HTTP ${res.status}` };
+            const detail =
+              res.status === 401
+                ? ' (API key không hợp lệ)'
+                : res.status === 402
+                  ? ' (tài khoản API hết số dư — hãy dùng nút Dịch lời Miễn phí bên cạnh)'
+                  : res.status === 429
+                    ? ' (gửi quá nhanh, thử lại sau)'
+                    : '';
+            return { result: null, message: `DeepSeek: HTTP ${res.status}${detail}` };
           }
           const json = (await res.json()) as {
             choices?: Array<{ message?: { content?: string } }>;
@@ -784,8 +805,8 @@ export const Net = {
           const parsedBody = JSON.parse(raw) as { items?: Array<{ pinyin?: string; vi?: string }> };
           const items = parsedBody.items ?? [];
           chunk.forEach((idx, k) => {
-            py.set(idx, items[k]?.pinyin ?? '');
-            vi.set(idx, items[k]?.vi ?? '');
+            py.set(idx, items[k]?.pinyin?.trim() || src[idx].existingPy || zhToPinyinLine(src[idx].text));
+            vi.set(idx, polishViLyricLine(items[k]?.vi ?? '', src[idx].text));
           });
         } else {
           const res = await fetch('/api/deepseek', {
@@ -801,8 +822,8 @@ export const Net = {
             return { result: null, message: data.error || `DeepSeek: HTTP ${res.status}` };
           }
           chunk.forEach((idx, k) => {
-            py.set(idx, data.lines![k]?.pinyin ?? '');
-            vi.set(idx, data.lines![k]?.vi ?? '');
+            py.set(idx, data.lines![k]?.pinyin?.trim() || src[idx].existingPy || zhToPinyinLine(src[idx].text));
+            vi.set(idx, polishViLyricLine(data.lines![k]?.vi ?? '', src[idx].text));
           });
         }
       } catch (err) {
@@ -815,13 +836,16 @@ export const Net = {
 
     const out: string[] = [];
     src.forEach((p, i) => {
-      const prefix = p.timeMs !== null ? Chinese.fmtTag(p.timeMs) : '';
+      const prefix = formatTimePrefix(p.timeMs);
       out.push(`${prefix}${p.text}`);
-      if (py.has(i)) {
-        const pLine = py.get(i)?.trim();
-        const vLine = vi.get(i)?.trim();
+      if (py.has(i) || vi.has(i)) {
+        const pLine = (py.get(i) || p.existingPy || zhToPinyinLine(p.text)).trim();
+        const vLine = (vi.get(i) || p.existingVi || '').trim();
         if (pLine) out.push(`${prefix}${pLine}`);
         if (vLine) out.push(`${prefix}${vLine}`);
+      } else if (p.existingPy || p.existingVi) {
+        if (p.existingPy) out.push(`${prefix}${p.existingPy}`);
+        if (p.existingVi) out.push(`${prefix}${p.existingVi}`);
       }
     });
 
@@ -911,41 +935,50 @@ export const Net = {
   },
 
   async annotateFreeZhToVi(text: string): Promise<{ result: string | null; message: string }> {
-    const parsed = Lrc.parse(text);
-    const synced = parsed.length > 0;
-    if (synced && parsed.some((l) => l.extras.length > 0)) {
-      return { result: null, message: 'Lời đã có bản dịch' };
-    }
-    const src: Array<{ timeMs: number | null; text: string }> = synced
-      ? parsed.map((l) => ({ timeMs: l.timeMs, text: l.text }))
-      : text.split(/\r?\n/).map((line) => ({ timeMs: null, text: line.trim() }));
-
+    const { items: src } = extractSourceLyricLines(text);
     const hanIdx = src
-      .map((item, idx) => (Array.from(item.text).some((ch) => Chinese.isHan(ch)) ? idx : -1))
+      .map((item, idx) => (hasHan(item.text) ? idx : -1))
       .filter((idx) => idx >= 0);
 
     if (hanIdx.length === 0) {
       return { result: null, message: 'Không có chữ Hán trong lời' };
     }
 
+    // Translate in cohesive 8-line stanzas so pronouns and poetic mood stay consistent across lines
     const viMap = new Map<number, string>();
-    for (let start = 0; start < hanIdx.length; start += 18) {
-      const chunk = hanIdx.slice(start, start + 18);
+    for (let start = 0; start < hanIdx.length; start += 8) {
+      const chunk = hanIdx.slice(start, start + 8);
       const joined = chunk.map((idx) => src[idx].text).join('\n');
       const translatedBlock = await this.translateZhToVi(joined);
       const split = translatedBlock ? translatedBlock.split(/\r?\n/) : [];
       if (split.length === chunk.length) {
         chunk.forEach((idx, k) => {
-          const lineVi = split[k]?.trim() ?? '';
+          const lineVi = polishViLyricLine(split[k] ?? '', src[idx].text);
           if (lineVi && lineVi !== src[idx].text) viMap.set(idx, lineVi);
         });
       } else {
-        await Promise.all(
-          chunk.map(async (idx) => {
-            const lineVi = (await this.translateZhToVi(src[idx].text)).trim();
-            if (lineVi && lineVi !== src[idx].text) viMap.set(idx, lineVi);
-          })
-        );
+        // Retry in pairs of 2 for context, falling back cleanly per line
+        for (let p = 0; p < chunk.length; p += 2) {
+          const pair = chunk.slice(p, p + 2);
+          if (pair.length === 2) {
+            const pairBlock = await this.translateZhToVi(`${src[pair[0]].text}\n${src[pair[1]].text}`);
+            const pairSplit = pairBlock ? pairBlock.split(/\r?\n/) : [];
+            if (pairSplit.length === 2) {
+              pair.forEach((idx, k) => {
+                const lineVi = polishViLyricLine(pairSplit[k] ?? '', src[idx].text);
+                if (lineVi && lineVi !== src[idx].text) viMap.set(idx, lineVi);
+              });
+              continue;
+            }
+          }
+          await Promise.all(
+            pair.map(async (idx) => {
+              const rawVi = (await this.translateZhToVi(src[idx].text)).trim();
+              const lineVi = polishViLyricLine(rawVi, src[idx].text);
+              if (lineVi && lineVi !== src[idx].text) viMap.set(idx, lineVi);
+            })
+          );
+        }
       }
     }
 
@@ -955,15 +988,18 @@ export const Net = {
 
     const out: string[] = [];
     src.forEach((p, i) => {
-      const prefix = p.timeMs !== null ? Chinese.fmtTag(p.timeMs) : '';
+      const prefix = formatTimePrefix(p.timeMs);
       out.push(`${prefix}${p.text}`);
-      const vLine = viMap.get(i)?.trim();
+      const isHanLine = hasHan(p.text);
+      const pyLine = isHanLine ? (p.existingPy || zhToPinyinLine(p.text)).trim() : '';
+      const vLine = (viMap.get(i) || p.existingVi || '').trim();
+      if (pyLine) out.push(`${prefix}${pyLine}`);
       if (vLine) out.push(`${prefix}${vLine}`);
     });
 
     return {
       result: out.join('\n').trimEnd(),
-      message: 'Đã dịch lời tiếng Trung sang tiếng Việt',
+      message: 'Đã thêm Pinyin và bản dịch tiếng Việt mượt mà (miễn phí)',
     };
   },
 };
