@@ -487,7 +487,7 @@ public class ScreenCapturePlugin extends Plugin {
                 bmp = grabViaRootScreencap(vdDisplayId);
                 if (bmp != null && !isMostlyBlack(bmp)) modeUsed = "root-vd";
             }
-            if ((bmp == null || isMostlyBlack(bmp)) && (activePkg.isEmpty() || isAppVisibleOnMainDisplay(activePkg))) {
+            if (bmp == null || isMostlyBlack(bmp)) {
                 if (bmp != null) bmp.recycle();
                 bmp = grabViaRootScreencap(-1);
                 if (bmp != null && !isMostlyBlack(bmp)) modeUsed = "root-screencap";
