@@ -260,8 +260,13 @@ export const ScreenHeader: React.FC<{
   title: string;
   onBack?: () => void;
   trailing?: React.ReactNode;
-}> = ({ title, onBack, trailing }) => (
-  <div className="w-full flex items-center gap-3 px-4 pt-3 pb-2 shrink-0">
+  collapsed?: boolean;
+}> = ({ title, onBack, trailing, collapsed = false }) => (
+  <div
+    className={`w-full flex items-center gap-3 px-4 shrink-0 overflow-hidden transition-all duration-200 ${
+      collapsed ? 'max-h-0 pt-0 pb-0 opacity-0 pointer-events-none' : 'max-h-20 pt-3 pb-2 opacity-100'
+    }`}
+  >
     {onBack && (
       <button
         type="button"
@@ -277,6 +282,48 @@ export const ScreenHeader: React.FC<{
     {trailing && <div className="flex items-center gap-2 shrink-0">{trailing}</div>}
   </div>
 );
+
+export function useAutoHideOnScroll() {
+  const [collapsed, setCollapsed] = useState(false);
+  const collapsedRef = useRef(false);
+  const lastTopRef = useRef(0);
+  const cooldownUntilRef = useRef(0);
+
+  const onScrollEl = useCallback((el: HTMLElement) => {
+    const now = performance.now();
+    const st = Math.max(0, el.scrollTop);
+    if (now < cooldownUntilRef.current) {
+      lastTopRef.current = st;
+      return;
+    }
+    const dy = st - lastTopRef.current;
+    lastTopRef.current = st;
+    const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+    if (!collapsedRef.current) {
+      if (maxScroll > 120 && st > 56 && dy > 6) {
+        collapsedRef.current = true;
+        cooldownUntilRef.current = now + 260;
+        setCollapsed(true);
+      }
+    } else {
+      const awayFromBottom = st < maxScroll - 12 || maxScroll <= 120;
+      if (st <= 16 || (dy < -12 && awayFromBottom)) {
+        collapsedRef.current = false;
+        cooldownUntilRef.current = now + 260;
+        setCollapsed(false);
+      }
+    }
+  }, []);
+
+  const reset = useCallback(() => {
+    collapsedRef.current = false;
+    lastTopRef.current = 0;
+    cooldownUntilRef.current = 0;
+    setCollapsed(false);
+  }, []);
+
+  return { collapsed, onScrollEl, reset };
+}
 
 export const CheckRow: React.FC<{
   text: string;
@@ -345,8 +392,9 @@ export const AlphabetScrollContainer: React.FC<{
   letters: Array<[string, number]>;
   onJumpToIndex: (index: number) => void;
   scrollRef: React.RefObject<HTMLDivElement | null>;
+  onScroll?: (el: HTMLDivElement) => void;
   children: React.ReactNode;
-}> = ({ itemCount, letters, onJumpToIndex, scrollRef, children }) => {
+}> = ({ itemCount, letters, onJumpToIndex, scrollRef, onScroll: onScrollCb, children }) => {
   const [bubble, setBubble] = useState<string | null>(null);
   const [scrollFrac, setScrollFrac] = useState(0);
   const [scrolling, setScrolling] = useState(false);
@@ -362,12 +410,13 @@ export const AlphabetScrollContainer: React.FC<{
       const max = el.scrollHeight - el.clientHeight;
       setScrollFrac(max > 0 ? el.scrollTop / max : 0);
       setScrolling(true);
+      onScrollCb?.(el);
       if (hideTimer.current) window.clearTimeout(hideTimer.current);
       hideTimer.current = window.setTimeout(() => setScrolling(false), 700);
     };
     el.addEventListener('scroll', onScroll, { passive: true });
     return () => el.removeEventListener('scroll', onScroll);
-  }, [scrollRef]);
+  }, [scrollRef, onScrollCb]);
 
   const pickLetter = useCallback(
     (clientY: number) => {
@@ -394,18 +443,18 @@ export const AlphabetScrollContainer: React.FC<{
     <div className="relative flex-1 min-h-0 flex flex-col">
       <div
         ref={scrollRef}
-        className={`flex-1 overflow-y-auto pb-40 ${showLetters ? 'pr-12' : 'pr-2'}`}
+        className={`flex-1 overflow-y-auto pb-40 ${showLetters ? 'pr-7' : 'pr-1'}`}
       >
         {children}
       </div>
 
       {itemCount >= 20 && (
         <div
-          className="absolute right-1.5 top-2 bottom-28 w-2 pointer-events-none"
+          className="absolute right-0.5 top-2 bottom-28 w-1.5 pointer-events-none"
           aria-hidden="true"
         >
           <div
-            className="w-[4px] h-14 rounded-full bg-[#FF7A18] transition-opacity duration-200"
+            className="w-[3px] h-14 rounded-full bg-[#FF7A18] transition-opacity duration-200"
             style={{
               opacity: scrolling || bubble ? 1 : 0.3,
               transform: `translateY(${scrollFrac * 240}px)`,
@@ -426,12 +475,12 @@ export const AlphabetScrollContainer: React.FC<{
           }}
           onPointerUp={() => setBubble(null)}
           onPointerCancel={() => setBubble(null)}
-          className="absolute right-4 top-1/2 -translate-y-1/2 h-[76%] w-6 rounded-xl bg-[#121620]/85 border border-white/[0.08] flex flex-col items-center justify-evenly py-1 select-none touch-none cursor-pointer z-10"
+          className="absolute right-1.5 top-1/2 -translate-y-1/2 h-[76%] w-5 rounded-xl bg-[#121620]/85 border border-white/[0.08] flex flex-col items-center justify-evenly py-1 select-none touch-none cursor-pointer z-10"
         >
           {Array.from(ALPHABET).map((ch) => (
             <span
               key={ch}
-              className={`text-[10px] leading-none font-medium ${
+              className={`text-[9.5px] leading-none font-medium ${
                 avail.has(ch) ? 'text-[#FF7A18]' : 'text-[#8B93A1]'
               }`}
             >

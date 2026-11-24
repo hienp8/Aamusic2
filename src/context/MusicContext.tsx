@@ -40,6 +40,9 @@ interface MusicContextValue {
   setLibrarySub: (t: LibrarySubTab) => void;
   libraryFilter: LibraryFilterState;
   setLibraryFilter: (f: LibraryFilterState) => void;
+  topChromeCollapsed: boolean;
+  handleListScroll: (el: HTMLElement) => void;
+  resetTopChrome: () => void;
   registerOverlayBackHandler: (fn: (() => boolean) | null) => void;
   scanVisible: boolean;
   setScanVisible: (v: boolean) => void;
@@ -299,6 +302,49 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, []);
   const [librarySub, setLibrarySub] = useState<LibrarySubTab>(0);
   const [libraryFilter, setLibraryFilter] = useState<LibraryFilterState>(null);
+  const [topChromeCollapsed, setTopChromeCollapsed] = useState(false);
+  const topChromeCollapsedRef = useRef(false);
+  const lastScrollTopRef = useRef(0);
+  const scrollCooldownUntilRef = useRef(0);
+
+  const resetTopChrome = useCallback(() => {
+    topChromeCollapsedRef.current = false;
+    lastScrollTopRef.current = 0;
+    scrollCooldownUntilRef.current = 0;
+    setTopChromeCollapsed(false);
+  }, []);
+
+  const handleListScroll = useCallback((el: HTMLElement) => {
+    const now = performance.now();
+    const st = Math.max(0, el.scrollTop);
+    if (now < scrollCooldownUntilRef.current) {
+      lastScrollTopRef.current = st;
+      return;
+    }
+    const dy = st - lastScrollTopRef.current;
+    lastScrollTopRef.current = st;
+    const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+
+    if (!topChromeCollapsedRef.current) {
+      if (maxScroll > 120 && st > 56 && dy > 6) {
+        topChromeCollapsedRef.current = true;
+        scrollCooldownUntilRef.current = now + 260;
+        setTopChromeCollapsed(true);
+      }
+    } else {
+      const awayFromBottom = st < maxScroll - 12 || maxScroll <= 120;
+      if (st <= 16 || (dy < -12 && awayFromBottom)) {
+        topChromeCollapsedRef.current = false;
+        scrollCooldownUntilRef.current = now + 260;
+        setTopChromeCollapsed(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    resetTopChrome();
+  }, [screen, librarySub, libraryFilter, resetTopChrome]);
+
   const overlayBackHandlerRef = useRef<(() => boolean) | null>(null);
   const registerOverlayBackHandler = useCallback((fn: (() => boolean) | null) => {
     overlayBackHandlerRef.current = fn;
@@ -3095,6 +3141,9 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setLibrarySub,
     libraryFilter,
     setLibraryFilter,
+    topChromeCollapsed,
+    handleListScroll,
+    resetTopChrome,
     registerOverlayBackHandler,
     scanVisible,
     setScanVisible,

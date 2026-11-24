@@ -6,6 +6,7 @@ import {
   FileAudio,
   FolderPlus,
   ImagePlus,
+  Info,
   KeyRound,
   Maximize2,
   MonitorSmartphone,
@@ -87,6 +88,8 @@ export const SettingsScreen: React.FC = () => {
     triggerMockCapture,
     stopCapture,
     quitApp,
+    topChromeCollapsed,
+    handleListScroll,
   } = useMusic();
 
   const [streamsText, setStreamsText] = useState(settings.streams);
@@ -166,7 +169,7 @@ export const SettingsScreen: React.FC = () => {
 
   return (
     <div className="w-full h-full flex flex-col max-w-5xl mx-auto">
-      <ScreenHeader title="Cài đặt" onBack={() => setScreen(0)} />
+      <ScreenHeader title="Cài đặt" onBack={() => setScreen(0)} collapsed={topChromeCollapsed} />
 
       <input
         ref={fileInputRef}
@@ -206,7 +209,10 @@ export const SettingsScreen: React.FC = () => {
         }}
       />
 
-      <div className="flex-1 overflow-y-auto px-4 py-2 flex flex-col gap-3 pb-10">
+      <div
+        onScroll={(e) => handleListScroll(e.currentTarget)}
+        className="flex-1 overflow-y-auto px-4 py-2 flex flex-col gap-3 pb-10"
+      >
         <CSection
           title="Android Auto, thông báo, màn hình khoá"
           icon={<Car size={18} />}
@@ -664,6 +670,25 @@ export const SettingsScreen: React.FC = () => {
           <p className="text-[11px] text-[#8B93A1]">
             Lời bài hát được gửi tới máy chủ DeepSeek và tính phí theo tài khoản của bạn.
           </p>
+        </CSection>
+
+        <CSection title="Giới thiệu ứng dụng (About)" icon={<Info size={18} />}>
+          <div className="flex items-center gap-3.5 p-3 rounded-2xl bg-white/[0.04] border border-white/[0.08]">
+            <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#FF7A18] to-[#FF3D81] flex items-center justify-center text-black font-extrabold text-xl shadow-lg shrink-0">
+              A
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-bold text-white">Amusic (AA Music HUD)</p>
+              <p className="text-xs text-[#8B93A1]">Phiên bản v3.0.0 (Build 2026)</p>
+            </div>
+          </div>
+          <p className="text-xs text-[#8B93A1] leading-relaxed">
+            Trình phát nhạc thông minh đa nền tảng (Web & Android / Android Auto). Hỗ trợ phát nhạc cục bộ, nghe & tải nhạc trực tuyến từ YouTube Music, Zing MP3, NhacCuaTui kèm lời bài hát đồng bộ, phiên âm pinyin và dịch thuật DeepSeek/Google.
+          </p>
+          <div className="flex items-center justify-between text-xs text-[#8B93A1] border-t border-white/[0.06] pt-2.5">
+            <span>Phát triển bởi Hud Music Team</span>
+            <span className="text-white/80 font-medium">Bản quyền © 2026</span>
+          </div>
         </CSection>
 
         <button

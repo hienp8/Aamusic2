@@ -206,6 +206,20 @@ interface OnlineTrackDto {
   streamUrl: string;
 }
 
+interface OnlinePlaylistDto {
+  id: string;
+  source: 'ytmusic' | 'zingmp3' | 'nhaccuatui';
+  externalId: string;
+  title: string;
+  subtitle?: string;
+  artworkUrl: string;
+}
+
+interface OnlineExploreDto {
+  charts: OnlineTrackDto[];
+  playlists: OnlinePlaylistDto[];
+}
+
 function parseDurStrMs(s: string): number {
   if (!s || !s.includes(':')) return 0;
   const parts = s.trim().split(':').map((p) => Number(p.replace(/[^0-9]/g, '')));
@@ -215,9 +229,62 @@ function parseDurStrMs(s: string): number {
   return sec * 1000;
 }
 
-async function searchYouTubeMusic(query: string): Promise<OnlineTrackDto[]> {
+function readYtRuns(obj?: Record<string, unknown>): string {
+  const runs = (obj?.runs as Array<{ text?: string }> | undefined) ?? [];
+  return Array.isArray(runs) ? runs.map((x) => x.text ?? '').join('').trim() : '';
+}
+
+function readYtThumbs(thumbObj?: Record<string, unknown>): string {
+  const thumbs =
+    (
+      thumbObj as
+        | { musicThumbnailRenderer?: { thumbnail?: { thumbnails?: Array<{ url?: string }> } } }
+        | undefined
+    )?.musicThumbnailRenderer?.thumbnail?.thumbnails ??
+    ((thumbObj as { thumbnails?: Array<{ url?: string }> } | undefined)?.thumbnails ?? []);
+  let url = thumbs[thumbs.length - 1]?.url ?? '';
+  if (url.includes('=w120-h120')) url = url.replace('=w120-h120', '=w544-h544');
+  if (url.includes('=w60-h60')) url = url.replace('=w60-h60', '=w544-h544');
+  return url;
+}
+
+function parseYtTrackRenderer(ren: Record<string, unknown> | undefined): OnlineTrackDto | null {
+  if (!ren) return null;
+  const vid = String((ren.playlistItemData as { videoId?: string } | undefined)?.videoId ?? '');
+  if (!vid) return null;
+  const flex = (ren.flexColumns as Array<Record<string, unknown>> | undefined) ?? [];
+  const colText = (col?: Record<string, unknown>) =>
+    readYtRuns((col?.musicResponsiveListItemFlexColumnRenderer as { text?: Record<string, unknown> } | undefined)?.text);
+  const title = colText(flex[0]);
+  if (!title) return null;
+  const sub = colText(flex[1]);
+  const parts = sub.split('•').map((p) => p.trim()).filter(Boolean);
+  const last = parts[parts.length - 1] ?? '';
+  const durFromSub = last.includes(':') ? parseDurStrMs(last) : 0;
+  const fixedCols = (ren.fixedColumns as Array<Record<string, unknown>> | undefined) ?? [];
+  const fixedText = readYtRuns(
+    (fixedCols[0]?.musicResponsiveListItemFixedColumnRenderer as { text?: Record<string, unknown> } | undefined)?.text
+  );
+  const durationMs = durFromSub || parseDurStrMs(fixedText);
+  const artist = parts[0] && !parts[0].includes('lượt xem') ? parts[0] : '';
+  const album = parts.length > 2 && !parts[1].includes(':') ? parts[1] : '';
+  const artworkUrl = readYtThumbs(ren.thumbnail as Record<string, unknown> | undefined);
+  return {
+    id: `ytmusic:${vid}`,
+    source: 'ytmusic',
+    externalId: vid,
+    title,
+    artist,
+    album,
+    durationMs,
+    artworkUrl,
+    streamUrl: '',
+  };
+}
+
+async function postYtMusic(endpoint: string, body: Record<string, unknown>): Promise<Record<string, unknown> | null> {
   try {
-    const r = await fetch('https://music.youtube.com/youtubei/v1/search?prettyPrint=false', {
+    const r = await fetch(`https://music.youtube.com/youtubei/v1/${endpoint}?prettyPrint=false`, {
       method: 'POST',
       signal: AbortSignal.timeout(10000),
       headers: {
@@ -230,73 +297,218 @@ async function searchYouTubeMusic(query: string): Promise<OnlineTrackDto[]> {
         context: {
           client: { clientName: 'WEB_REMIX', clientVersion: '1.20241127.01.00', hl: 'vi', gl: 'VN' },
         },
-        query,
-        params: 'EgWKAQIIAWoKEAMQBBAJEAoQBQ%3D%3D',
+        ...body,
       }),
     });
-    if (!r.ok) return [];
-    const data = (await r.json()) as Record<string, unknown>;
-    const tabs = (
-      (data.contents as Record<string, unknown> | undefined)?.tabbedSearchResultsRenderer as
-        | { tabs?: Array<Record<string, unknown>> }
-        | undefined
-    )?.tabs;
-    const sections = (
-      tabs?.[0]?.tabRenderer as
-        | { content?: { sectionListRenderer?: { contents?: Array<Record<string, unknown>> } } }
-        | undefined
-    )?.content?.sectionListRenderer?.contents;
-    if (!Array.isArray(sections)) return [];
+    if (!r.ok) return null;
+    return (await r.json()) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
 
-    const out: OnlineTrackDto[] = [];
-    for (const sec of sections) {
-      const shelf = (sec.musicShelfRenderer as { contents?: Array<Record<string, unknown>> } | undefined)?.contents;
-      if (!Array.isArray(shelf)) continue;
-      for (const item of shelf) {
-        if (out.length >= 15) break;
-        const ren = item.musicResponsiveListItemRenderer as Record<string, unknown> | undefined;
-        if (!ren) continue;
-        const vid = String((ren.playlistItemData as { videoId?: string } | undefined)?.videoId ?? '');
-        if (!vid) continue;
-        const flex = (ren.flexColumns as Array<Record<string, unknown>> | undefined) ?? [];
-        const readRuns = (col?: Record<string, unknown>) => {
-          const runs = (
-            col?.musicResponsiveListItemFlexColumnRenderer as
-              | { text?: { runs?: Array<{ text?: string }> } }
-              | undefined
-          )?.text?.runs;
-          return Array.isArray(runs) ? runs.map((x) => x.text ?? '').join('').trim() : '';
-        };
-        const title = readRuns(flex[0]);
-        const sub = readRuns(flex[1]);
-        const parts = sub.split('•').map((p) => p.trim());
-        const artist = parts[0] ?? '';
-        const album = parts.length > 2 ? parts[1] : '';
-        const durationMs = parseDurStrMs(parts[parts.length - 1] ?? '');
-        const thumbs = (
-          ren.thumbnail as
-            | { musicThumbnailRenderer?: { thumbnail?: { thumbnails?: Array<{ url?: string }> } } }
-            | undefined
-        )?.musicThumbnailRenderer?.thumbnail?.thumbnails;
-        let artworkUrl = thumbs?.[thumbs.length - 1]?.url ?? '';
-        if (artworkUrl.includes('=w120-h120')) artworkUrl = artworkUrl.replace('=w120-h120', '=w544-h544');
-        out.push({
-          id: `ytmusic:${vid}`,
-          source: 'ytmusic',
-          externalId: vid,
-          title,
-          artist,
-          album,
-          durationMs,
-          artworkUrl,
-          streamUrl: '',
-        });
+async function searchYouTubeMusic(query: string): Promise<OnlineTrackDto[]> {
+  const data = await postYtMusic('search', {
+    query,
+    params: 'EgWKAQIIAWoKEAMQBBAJEAoQBQ%3D%3D',
+  });
+  if (!data) return [];
+  const tabs = (
+    (data.contents as Record<string, unknown> | undefined)?.tabbedSearchResultsRenderer as
+      | { tabs?: Array<Record<string, unknown>> }
+      | undefined
+  )?.tabs;
+  const sections = (
+    tabs?.[0]?.tabRenderer as
+      | { content?: { sectionListRenderer?: { contents?: Array<Record<string, unknown>> } } }
+      | undefined
+  )?.content?.sectionListRenderer?.contents;
+  if (!Array.isArray(sections)) return [];
+
+  const out: OnlineTrackDto[] = [];
+  for (const sec of sections) {
+    const shelf = (sec.musicShelfRenderer as { contents?: Array<Record<string, unknown>> } | undefined)?.contents;
+    if (!Array.isArray(shelf)) continue;
+    for (const item of shelf) {
+      if (out.length >= 15) break;
+      const track = parseYtTrackRenderer(item.musicResponsiveListItemRenderer as Record<string, unknown> | undefined);
+      if (track) out.push(track);
+    }
+  }
+  return out;
+}
+
+async function fetchYouTubeMusicPlaylistTracks(browseId: string): Promise<OnlineTrackDto[]> {
+  let targetId = browseId.trim();
+  if (!targetId) return [];
+  if (targetId.startsWith('PL') || targetId.startsWith('OLAK')) {
+    targetId = `VL${targetId}`;
+  }
+  const data = await postYtMusic('browse', { browseId: targetId });
+  if (!data) return [];
+
+  const twoCol = (data.contents as Record<string, unknown> | undefined)?.twoColumnBrowseResultsRenderer as
+    | { secondaryContents?: { sectionListRenderer?: { contents?: Array<Record<string, unknown>> } } }
+    | undefined;
+  const singleCol = (data.contents as Record<string, unknown> | undefined)?.singleColumnBrowseResultsRenderer as
+    | { tabs?: Array<{ tabRenderer?: { content?: { sectionListRenderer?: { contents?: Array<Record<string, unknown>> } } } }> }
+    | undefined;
+  const sections =
+    twoCol?.secondaryContents?.sectionListRenderer?.contents ??
+    singleCol?.tabs?.[0]?.tabRenderer?.content?.sectionListRenderer?.contents ??
+    [];
+
+  const out: OnlineTrackDto[] = [];
+  const seen = new Set<string>();
+  for (const sec of sections) {
+    const items =
+      (sec.musicPlaylistShelfRenderer as { contents?: Array<Record<string, unknown>> } | undefined)?.contents ??
+      (sec.musicShelfRenderer as { contents?: Array<Record<string, unknown>> } | undefined)?.contents ??
+      [];
+    for (const item of items) {
+      if (out.length >= 60) break;
+      const track = parseYtTrackRenderer(item.musicResponsiveListItemRenderer as Record<string, unknown> | undefined);
+      if (track && !seen.has(track.externalId)) {
+        seen.add(track.externalId);
+        out.push(track);
       }
     }
-    return out;
-  } catch {
-    return [];
   }
+  return out;
+}
+
+async function exploreYouTubeMusic(): Promise<OnlineExploreDto> {
+  const [chartsData, exploreData, vnPlData] = await Promise.all([
+    postYtMusic('browse', { browseId: 'FEmusic_charts' }),
+    postYtMusic('browse', { browseId: 'FEmusic_explore' }),
+    postYtMusic('search', { query: 'Top Hits Nhạc Việt', params: 'EgeKAQQoAEABagwQDhAKEAMQBRAJEAQ%3D' }),
+  ]);
+
+  const playlists: OnlinePlaylistDto[] = [];
+  const seenPl = new Set<string>();
+  const addPlaylist = (pl: OnlinePlaylistDto) => {
+    if (!pl.externalId || !pl.title || seenPl.has(pl.externalId)) return;
+    seenPl.add(pl.externalId);
+    playlists.push(pl);
+  };
+
+  const charts: OnlineTrackDto[] = [];
+  const seenTracks = new Set<string>();
+  const addTrack = (tr: OnlineTrackDto | null) => {
+    if (!tr || seenTracks.has(tr.externalId)) return;
+    seenTracks.add(tr.externalId);
+    charts.push(tr);
+  };
+
+  // 1) VN curated playlists from search
+  const vnTabs = (
+    (vnPlData?.contents as Record<string, unknown> | undefined)?.tabbedSearchResultsRenderer as
+      | { tabs?: Array<Record<string, unknown>> }
+      | undefined
+  )?.tabs;
+  const vnSecs =
+    (
+      vnTabs?.[0]?.tabRenderer as
+        | { content?: { sectionListRenderer?: { contents?: Array<Record<string, unknown>> } } }
+        | undefined
+    )?.content?.sectionListRenderer?.contents ?? [];
+  for (const sec of vnSecs) {
+    const shelf = (sec.musicShelfRenderer as { contents?: Array<Record<string, unknown>> } | undefined)?.contents ?? [];
+    for (const item of shelf.slice(0, 8)) {
+      const ren = item.musicResponsiveListItemRenderer as Record<string, unknown> | undefined;
+      if (!ren) continue;
+      const bid = String(
+        (ren.navigationEndpoint as { browseEndpoint?: { browseId?: string } } | undefined)?.browseEndpoint?.browseId ?? ''
+      );
+      if (!bid) continue;
+      const flex = (ren.flexColumns as Array<Record<string, unknown>> | undefined) ?? [];
+      const colText = (col?: Record<string, unknown>) =>
+        readYtRuns((col?.musicResponsiveListItemFlexColumnRenderer as { text?: Record<string, unknown> } | undefined)?.text);
+      addPlaylist({
+        id: `ytmusic:${bid}`,
+        source: 'ytmusic',
+        externalId: bid,
+        title: colText(flex[0]),
+        subtitle: colText(flex[1]) || 'YouTube Music',
+        artworkUrl: readYtThumbs(ren.thumbnail as Record<string, unknown> | undefined),
+      });
+    }
+  }
+
+  // 2) Official YouTube Music Charts (FEmusic_charts)
+  const chartSecs =
+    (
+      (chartsData?.contents as Record<string, unknown> | undefined)?.singleColumnBrowseResultsRenderer as
+        | { tabs?: Array<{ tabRenderer?: { content?: { sectionListRenderer?: { contents?: Array<Record<string, unknown>> } } } }> }
+        | undefined
+    )?.tabs?.[0]?.tabRenderer?.content?.sectionListRenderer?.contents ?? [];
+  let firstChartPlaylistId = '';
+  for (const sec of chartSecs) {
+    const car = sec.musicCarouselShelfRenderer as { contents?: Array<Record<string, unknown>> } | undefined;
+    if (!car?.contents) continue;
+    for (const item of car.contents) {
+      const two = item.musicTwoRowItemRenderer as Record<string, unknown> | undefined;
+      if (two) {
+        const bid = String(
+          (two.navigationEndpoint as { browseEndpoint?: { browseId?: string } } | undefined)?.browseEndpoint?.browseId ?? ''
+        );
+        if (!bid) continue;
+        if (!firstChartPlaylistId) firstChartPlaylistId = bid;
+        addPlaylist({
+          id: `ytmusic:${bid}`,
+          source: 'ytmusic',
+          externalId: bid,
+          title: readYtRuns(two.title as Record<string, unknown> | undefined),
+          subtitle: readYtRuns(two.subtitle as Record<string, unknown> | undefined) || 'Bảng xếp hạng YT Music',
+          artworkUrl: readYtThumbs(two.thumbnailRenderer as Record<string, unknown> | undefined),
+        });
+      } else if (item.musicResponsiveListItemRenderer) {
+        addTrack(parseYtTrackRenderer(item.musicResponsiveListItemRenderer as Record<string, unknown>));
+      }
+    }
+  }
+
+  // 3) Explore Trending tracks + new releases (FEmusic_explore)
+  const expSecs =
+    (
+      (exploreData?.contents as Record<string, unknown> | undefined)?.singleColumnBrowseResultsRenderer as
+        | { tabs?: Array<{ tabRenderer?: { content?: { sectionListRenderer?: { contents?: Array<Record<string, unknown>> } } } }> }
+        | undefined
+    )?.tabs?.[0]?.tabRenderer?.content?.sectionListRenderer?.contents ?? [];
+  for (const sec of expSecs) {
+    const car = sec.musicCarouselShelfRenderer as { contents?: Array<Record<string, unknown>> } | undefined;
+    if (!car?.contents) continue;
+    for (const item of car.contents) {
+      if (item.musicResponsiveListItemRenderer) {
+        addTrack(parseYtTrackRenderer(item.musicResponsiveListItemRenderer as Record<string, unknown>));
+      } else if (item.musicTwoRowItemRenderer && playlists.length < 16) {
+        const two = item.musicTwoRowItemRenderer as Record<string, unknown>;
+        const bid = String(
+          (two.navigationEndpoint as { browseEndpoint?: { browseId?: string } } | undefined)?.browseEndpoint?.browseId ?? ''
+        );
+        if (bid) {
+          addPlaylist({
+            id: `ytmusic:${bid}`,
+            source: 'ytmusic',
+            externalId: bid,
+            title: readYtRuns(two.title as Record<string, unknown> | undefined),
+            subtitle: readYtRuns(two.subtitle as Record<string, unknown> | undefined) || 'Đề xuất YT Music',
+            artworkUrl: readYtThumbs(two.thumbnailRenderer as Record<string, unknown> | undefined),
+          });
+        }
+      }
+    }
+  }
+
+  if (charts.length < 15 && firstChartPlaylistId) {
+    const extra = await fetchYouTubeMusicPlaylistTracks(firstChartPlaylistId);
+    for (const tr of extra) {
+      if (charts.length >= 30) break;
+      addTrack(tr);
+    }
+  }
+
+  return { charts: charts.slice(0, 30), playlists: playlists.slice(0, 18) };
 }
 
 const IOS_UA = 'com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X)';
@@ -588,6 +800,20 @@ async function callZingApi(apiPath: string, extra: Record<string, string>) {
   return (await res.json()) as Record<string, unknown>;
 }
 
+function mapZingSong(it: Record<string, unknown>): OnlineTrackDto {
+  return {
+    id: `zingmp3:${String(it.encodeId ?? '')}`,
+    source: 'zingmp3',
+    externalId: String(it.encodeId ?? ''),
+    title: String(it.title ?? ''),
+    artist: String(it.artistsNames ?? ''),
+    album: String((it.album as { title?: string } | undefined)?.title ?? ''),
+    durationMs: Number(it.duration ?? 0) * 1000,
+    artworkUrl: String(it.thumbnailM ?? it.thumbnail ?? ''),
+    streamUrl: '',
+  };
+}
+
 async function searchZingMp3(query: string): Promise<OnlineTrackDto[]> {
   try {
     const j = await callZingApi('/api/v2/search', { q: query, type: 'song', page: '1', count: '15' });
@@ -595,20 +821,155 @@ async function searchZingMp3(query: string): Promise<OnlineTrackDto[]> {
     const items = (j.data as { items?: Array<Record<string, unknown>> } | undefined)?.items ?? [];
     return items
       .filter((it) => typeof it.encodeId === 'string' && it.encodeId)
-      .map((it) => ({
-        id: `zingmp3:${String(it.encodeId)}`,
-        source: 'zingmp3' as const,
-        externalId: String(it.encodeId),
-        title: String(it.title ?? ''),
-        artist: String(it.artistsNames ?? ''),
-        album: String((it.album as { title?: string } | undefined)?.title ?? ''),
-        durationMs: Number(it.duration ?? 0) * 1000,
-        artworkUrl: String(it.thumbnailM ?? it.thumbnail ?? ''),
-        streamUrl: '',
-      }));
+      .map(mapZingSong);
   } catch {
     return [];
   }
+}
+
+async function fetchZingPlaylistTracks(id: string): Promise<OnlineTrackDto[]> {
+  try {
+    const j = await callZingApi('/api/v2/page/get/playlist', { id });
+    if (j.err !== 0) return [];
+    const songObj = (j.data as { song?: { items?: Array<Record<string, unknown>> } } | undefined)?.song;
+    const items = songObj?.items ?? [];
+    return items
+      .filter((it) => typeof it.encodeId === 'string' && it.encodeId)
+      .slice(0, 60)
+      .map(mapZingSong);
+  } catch {
+    return [];
+  }
+}
+
+async function exploreZingMp3(): Promise<OnlineExploreDto> {
+  const [chartRes, homeRes] = await Promise.all([
+    callZingApi('/api/v2/page/get/chart-home', {}).catch(() => null),
+    callZingApi('/api/v2/page/get/home', { page: '1', count: '30' }).catch(() => null),
+  ]);
+
+  const charts: OnlineTrackDto[] = [];
+  const playlists: OnlinePlaylistDto[] = [];
+  const seenPl = new Set<string>();
+  const addPl = (pl: OnlinePlaylistDto) => {
+    if (!pl.externalId || !pl.title || seenPl.has(pl.externalId)) return;
+    seenPl.add(pl.externalId);
+    playlists.push(pl);
+  };
+
+  if (chartRes && chartRes.err === 0 && chartRes.data && typeof chartRes.data === 'object') {
+    const d = chartRes.data as Record<string, unknown>;
+    const rtItems = ((d.RTChart as { items?: Array<Record<string, unknown>> } | undefined)?.items ?? []).slice(0, 40);
+    for (const it of rtItems) {
+      if (typeof it.encodeId === 'string' && it.encodeId) charts.push(mapZingSong(it));
+    }
+    const wc = d.weekChart as Record<string, { playlistId?: string; items?: Array<Record<string, unknown>> }> | undefined;
+    if (wc) {
+      const labels: Array<[string, string]> = [
+        ['vn', 'BXH Tuần Nhạc Việt'],
+        ['us', 'BXH Tuần Âu Mỹ'],
+        ['korea', 'BXH Tuần K-Pop'],
+      ];
+      for (const [k, label] of labels) {
+        const blk = wc[k];
+        if (blk?.playlistId) {
+          const thumb = String(blk.items?.[0]?.thumbnailM ?? blk.items?.[0]?.thumbnail ?? '');
+          addPl({
+            id: `zingmp3:${blk.playlistId}`,
+            source: 'zingmp3',
+            externalId: blk.playlistId,
+            title: label,
+            subtitle: 'Bảng xếp hạng Zing MP3',
+            artworkUrl: thumb,
+          });
+        }
+      }
+    }
+  }
+
+  if (homeRes && homeRes.err === 0 && homeRes.data && typeof homeRes.data === 'object') {
+    const sections = ((homeRes.data as { items?: Array<Record<string, unknown>> }).items ?? []);
+    for (const sec of sections) {
+      if (sec.sectionType !== 'playlist') continue;
+      const secTitle = String(sec.title ?? 'Gợi ý Zing MP3');
+      const items = (sec.items as Array<Record<string, unknown>> | undefined) ?? [];
+      for (const it of items) {
+        const pid = String(it.encodeId ?? '');
+        const title = String(it.title ?? '');
+        if (!pid || !title) continue;
+        addPl({
+          id: `zingmp3:${pid}`,
+          source: 'zingmp3',
+          externalId: pid,
+          title,
+          subtitle: String(it.artistsNames ?? '') || secTitle,
+          artworkUrl: String(it.thumbnailM ?? it.thumbnail ?? ''),
+        });
+      }
+    }
+  }
+
+  return { charts: charts.slice(0, 30), playlists: playlists.slice(0, 18) };
+}
+
+function parseNctNuxtTracks(html: string, limit = 25): OnlineTrackDto[] {
+  const m = html.match(/<script[^>]+id="__NUXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
+  if (!m) return [];
+  const pool = JSON.parse(m[1]) as unknown[];
+  const deref = (v: unknown, depth = 0): unknown => {
+    if (depth > 6) return v;
+    if (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v < pool.length) {
+      return deref(pool[v], depth + 1);
+    }
+    return v;
+  };
+  const out: OnlineTrackDto[] = [];
+  const seen = new Set<string>();
+  for (const raw of pool) {
+    if (out.length >= limit) break;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const obj = raw as Record<string, unknown>;
+    if (!('key' in obj && 'name' in obj && 'streamURL' in obj)) continue;
+    const key = String(deref(obj.key) ?? '');
+    const title = String(deref(obj.name) ?? '');
+    if (!key || !title || seen.has(key)) continue;
+    seen.add(key);
+    const artist = String(deref(obj.artistName) ?? '');
+    const image = String(deref(obj.image) ?? '');
+    const durVal = deref(obj.duration);
+    const durationMs =
+      typeof durVal === 'number' ? durVal * 1000 : typeof durVal === 'string' ? parseDurStrMs(durVal) : 0;
+
+    let streamUrl = '';
+    const sArr = deref(obj.streamURL);
+    if (Array.isArray(sArr)) {
+      for (const entryRef of sArr) {
+        const entry = deref(entryRef) as Record<string, unknown> | undefined;
+        if (!entry || typeof entry !== 'object') continue;
+        const st = String(deref(entry.stream) ?? '');
+        const dl = String(deref(entry.download) ?? '');
+        const u = st.startsWith('http') ? st : dl.startsWith('http') ? dl : '';
+        if (!u) continue;
+        if (u.includes('_hq.mp3')) {
+          streamUrl = u;
+          break;
+        }
+        if (!streamUrl) streamUrl = u;
+      }
+    }
+    out.push({
+      id: `nhaccuatui:${key}`,
+      source: 'nhaccuatui',
+      externalId: key,
+      title,
+      artist: artist === 'null' ? '' : artist,
+      album: 'NhacCuaTui',
+      durationMs,
+      artworkUrl: image.startsWith('http') ? image : '',
+      streamUrl,
+    });
+  }
+  return out;
 }
 
 async function searchNhacCuaTui(query: string): Promise<OnlineTrackDto[]> {
@@ -619,65 +980,123 @@ async function searchNhacCuaTui(query: string): Promise<OnlineTrackDto[]> {
     });
     if (!res.ok) return [];
     const html = await res.text();
-    const m = html.match(/<script[^>]+id="__NUXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
-    if (!m) return [];
-    const pool = JSON.parse(m[1]) as unknown[];
-    const deref = (v: unknown, depth = 0): unknown => {
-      if (depth > 6) return v;
-      if (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v < pool.length) {
-        return deref(pool[v], depth + 1);
-      }
-      return v;
-    };
-    const out: OnlineTrackDto[] = [];
-    const seen = new Set<string>();
-    for (const raw of pool) {
-      if (out.length >= 15) break;
-      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
-      const obj = raw as Record<string, unknown>;
-      if (!('key' in obj && 'name' in obj && 'streamURL' in obj)) continue;
-      const key = String(deref(obj.key) ?? '');
-      const title = String(deref(obj.name) ?? '');
-      if (!key || !title || seen.has(key)) continue;
-      seen.add(key);
-      const artist = String(deref(obj.artistName) ?? '');
-      const image = String(deref(obj.image) ?? '');
-      const durVal = deref(obj.duration);
-      const durationMs =
-        typeof durVal === 'number' ? durVal * 1000 : typeof durVal === 'string' ? parseDurStrMs(durVal) : 0;
-
-      let streamUrl = '';
-      const sArr = deref(obj.streamURL);
-      if (Array.isArray(sArr)) {
-        for (const entryRef of sArr) {
-          const entry = deref(entryRef) as Record<string, unknown> | undefined;
-          if (!entry || typeof entry !== 'object') continue;
-          const st = String(deref(entry.stream) ?? '');
-          const dl = String(deref(entry.download) ?? '');
-          const u = st.startsWith('http') ? st : dl.startsWith('http') ? dl : '';
-          if (!u) continue;
-          if (u.includes('_hq.mp3')) {
-            streamUrl = u;
-            break;
-          }
-          if (!streamUrl) streamUrl = u;
-        }
-      }
-      out.push({
-        id: `nhaccuatui:${key}`,
-        source: 'nhaccuatui',
-        externalId: key,
-        title,
-        artist: artist === 'null' ? '' : artist,
-        album: 'NhacCuaTui',
-        durationMs,
-        artworkUrl: image.startsWith('http') ? image : '',
-        streamUrl,
-      });
-    }
-    return out;
+    return parseNctNuxtTracks(html, 15);
   } catch {
     return [];
+  }
+}
+
+async function fetchNctPlaylistTracks(id: string): Promise<OnlineTrackDto[]> {
+  try {
+    const cleanId = id.trim();
+    if (!cleanId) return [];
+    const url = cleanId.startsWith('chart:')
+      ? `https://www.nhaccuatui.com/bai-hat/${cleanId.slice(6)}.html`
+      : `https://www.nhaccuatui.com/playlist/p.${encodeURIComponent(cleanId)}.html`;
+    const res = await fetch(url, {
+      redirect: 'follow',
+      signal: AbortSignal.timeout(10000),
+      headers: { 'User-Agent': DESKTOP_UA },
+    });
+    if (!res.ok) return [];
+    const html = await res.text();
+    return parseNctNuxtTracks(html, 60);
+  } catch {
+    return [];
+  }
+}
+
+async function exploreNhacCuaTui(): Promise<OnlineExploreDto> {
+  try {
+    const [chartRes, homeRes] = await Promise.all([
+      fetch('https://www.nhaccuatui.com/bai-hat/top-20.nhac-viet.html', {
+        signal: AbortSignal.timeout(10000),
+        headers: { 'User-Agent': DESKTOP_UA },
+      }).catch(() => null),
+      fetch('https://www.nhaccuatui.com/', {
+        signal: AbortSignal.timeout(10000),
+        headers: { 'User-Agent': DESKTOP_UA },
+      }).catch(() => null),
+    ]);
+
+    const charts = chartRes?.ok ? parseNctNuxtTracks(await chartRes.text(), 30) : [];
+    const playlists: OnlinePlaylistDto[] = [];
+    const seenPl = new Set<string>();
+    const addPl = (pl: OnlinePlaylistDto) => {
+      if (!pl.externalId || !pl.title || seenPl.has(pl.externalId)) return;
+      seenPl.add(pl.externalId);
+      playlists.push(pl);
+    };
+
+    const vnThumb = charts[0]?.artworkUrl || '';
+    addPl({
+      id: 'nhaccuatui:chart:top-20.nhac-viet',
+      source: 'nhaccuatui',
+      externalId: 'chart:top-20.nhac-viet',
+      title: 'BXH Nhạc Việt',
+      subtitle: 'Top bài hát nổi bật NCT',
+      artworkUrl: vnThumb,
+    });
+    addPl({
+      id: 'nhaccuatui:chart:top-20.au-my',
+      source: 'nhaccuatui',
+      externalId: 'chart:top-20.au-my',
+      title: 'BXH Âu Mỹ',
+      subtitle: 'Top US-UK nổi bật NCT',
+      artworkUrl: charts[1]?.artworkUrl || vnThumb,
+    });
+    addPl({
+      id: 'nhaccuatui:chart:top-20.nhac-han',
+      source: 'nhaccuatui',
+      externalId: 'chart:top-20.nhac-han',
+      title: 'BXH Nhạc Hàn',
+      subtitle: 'Top K-Pop nổi bật NCT',
+      artworkUrl: charts[2]?.artworkUrl || vnThumb,
+    });
+    addPl({
+      id: 'nhaccuatui:chart:top-20.nhac-hoa',
+      source: 'nhaccuatui',
+      externalId: 'chart:top-20.nhac-hoa',
+      title: 'BXH Nhạc Hoa',
+      subtitle: 'Top C-Pop nổi bật NCT',
+      artworkUrl: charts[3]?.artworkUrl || vnThumb,
+    });
+
+    if (homeRes?.ok) {
+      const html = await homeRes.text();
+      const m = html.match(/<script[^>]+id="__NUXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
+      if (m) {
+        const pool = JSON.parse(m[1]) as unknown[];
+        const deref = (v: unknown, depth = 0): unknown => {
+          if (depth > 6) return v;
+          if (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v < pool.length) {
+            return deref(pool[v], depth + 1);
+          }
+          return v;
+        };
+        for (const raw of pool) {
+          if (playlists.length >= 18) break;
+          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+          const obj = raw as Record<string, unknown>;
+          if (String(deref(obj.type) ?? '').toLowerCase() !== 'playlist') continue;
+          const key = String(deref(obj.key) ?? '');
+          const title = String(deref(obj.name) ?? '');
+          const img = String(deref(obj.image) ?? '');
+          if (!key || !title) continue;
+          addPl({
+            id: `nhaccuatui:${key}`,
+            source: 'nhaccuatui',
+            externalId: key,
+            title,
+            subtitle: 'Playlist NhacCuaTui',
+            artworkUrl: img.startsWith('http') ? img : '',
+          });
+        }
+      }
+    }
+    return { charts, playlists };
+  } catch {
+    return { charts: [], playlists: [] };
   }
 }
 
@@ -1128,6 +1547,66 @@ async function startServer() {
         }
       }
       res.json({ results: merged });
+    } catch {
+      res.json({ results: [] });
+    }
+  });
+
+  // Suggested playlists & charts for YouTube Music, Zing MP3, NhacCuaTui
+  app.get('/api/online/explore', async (req, res) => {
+    const source = String(req.query.source ?? 'all');
+    try {
+      const buckets: OnlineExploreDto[] = await Promise.all([
+        source === 'all' || source === 'ytmusic'
+          ? exploreYouTubeMusic()
+          : Promise.resolve({ charts: [], playlists: [] }),
+        source === 'all' || source === 'zingmp3'
+          ? exploreZingMp3()
+          : Promise.resolve({ charts: [], playlists: [] }),
+        source === 'all' || source === 'nhaccuatui'
+          ? exploreNhacCuaTui()
+          : Promise.resolve({ charts: [], playlists: [] }),
+      ]);
+      const nonEmptyCharts = buckets.map((b) => b.charts).filter((c) => c.length > 0);
+      const nonEmptyPls = buckets.map((b) => b.playlists).filter((p) => p.length > 0);
+      const charts: OnlineTrackDto[] = [];
+      const playlists: OnlinePlaylistDto[] = [];
+      const maxC = Math.max(0, ...nonEmptyCharts.map((c) => c.length));
+      for (let i = 0; i < maxC && charts.length < 40; i++) {
+        for (const b of nonEmptyCharts) {
+          if (i < b.length) charts.push(b[i]);
+        }
+      }
+      const maxP = Math.max(0, ...nonEmptyPls.map((p) => p.length));
+      for (let i = 0; i < maxP && playlists.length < 24; i++) {
+        for (const b of nonEmptyPls) {
+          if (i < b.length) playlists.push(b[i]);
+        }
+      }
+      res.json({ charts, playlists });
+    } catch {
+      res.json({ charts: [], playlists: [] });
+    }
+  });
+
+  // Tracks inside a specific playlist/chart card
+  app.get('/api/online/playlist', async (req, res) => {
+    const source = String(req.query.source ?? '');
+    const id = String(req.query.id ?? '').trim();
+    if (!id) {
+      res.json({ results: [] });
+      return;
+    }
+    try {
+      const results =
+        source === 'ytmusic'
+          ? await fetchYouTubeMusicPlaylistTracks(id)
+          : source === 'zingmp3'
+            ? await fetchZingPlaylistTracks(id)
+            : source === 'nhaccuatui'
+              ? await fetchNctPlaylistTracks(id)
+              : [];
+      res.json({ results });
     } catch {
       res.json({ results: [] });
     }

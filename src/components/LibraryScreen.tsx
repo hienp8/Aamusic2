@@ -1,4 +1,5 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
   Disc3,
@@ -77,21 +78,79 @@ const SongRow: React.FC<{
   } = useMusic();
 
   const [menuOpen, setMenuOpen] = useState(false);
+  const [menuStyle, setMenuStyle] = useState<{ top: number; right: number; maxH: number }>({
+    top: 0,
+    right: 8,
+    maxH: 360,
+  });
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const playing = current?.id === song.id;
+
+  const updateMenuPosition = () => {
+    const btn = btnRef.current;
+    if (!btn) return;
+    const rect = btn.getBoundingClientRect();
+    const mh = menuRef.current?.offsetHeight || 310;
+    const bottomReserve = current ? 72 : 16;
+    const spaceBelow = window.innerHeight - rect.bottom - bottomReserve;
+    const spaceAbove = rect.top - 12;
+    const openUp = spaceBelow < mh + 8 && spaceAbove > spaceBelow;
+    const right = Math.max(8, window.innerWidth - rect.right);
+
+    if (openUp) {
+      const maxH = Math.max(160, rect.top - 18);
+      const usedH = Math.min(mh, maxH);
+      const top = Math.max(12, rect.top - usedH - 6);
+      setMenuStyle({ top, right, maxH });
+    } else {
+      const maxH = Math.max(160, window.innerHeight - rect.bottom - 18);
+      const usedH = Math.min(mh, maxH);
+      const top = Math.max(12, Math.min(rect.bottom + 6, window.innerHeight - usedH - 12));
+      setMenuStyle({ top, right, maxH });
+    }
+  };
+
+  useLayoutEffect(() => {
+    if (!menuOpen) return;
+    updateMenuPosition();
+  }, [menuOpen, current?.id]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    const onScroll = (e: Event) => {
+      if (menuRef.current && e.target instanceof Node && menuRef.current.contains(e.target)) {
+        return;
+      }
+      setMenuOpen(false);
+    };
+    const onResize = () => updateMenuPosition();
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('resize', onResize);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [menuOpen]);
 
   return (
     <div
-      className={`relative flex items-center gap-3 px-4 py-2 rounded-xl mx-1 transition-colors ${
+      className={`relative flex items-center gap-1 pl-3 pr-0.5 py-1.5 rounded-xl mx-0.5 transition-colors ${
         playing ? 'bg-[#FF7A18]/10' : 'hover:bg-white/[0.04]'
       }`}
     >
       <button
         type="button"
         onClick={onPlay}
-        className="flex-1 min-w-0 flex items-center gap-3.5 text-left cursor-pointer"
+        className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer"
       >
-        <div className="relative">
-          <Art song={song} className="w-12 h-12" radius="rounded-xl" />
+        <div className="relative shrink-0">
+          <Art song={song} className="w-11 h-11" radius="rounded-xl" />
           {playing && isPlaying && (
             <div className="absolute inset-0 rounded-xl bg-black/55 flex items-center justify-center">
               <PlayingBars />
@@ -109,36 +168,44 @@ const SongRow: React.FC<{
       </button>
 
       {song.durationMs > 0 && (
-        <span className="hidden sm:inline text-xs text-[#8B93A1] font-mono-num shrink-0">
+        <span className="hidden sm:inline text-xs text-[#8B93A1] font-mono-num shrink-0 mr-1">
           {fmtTime(song.durationMs)}
         </span>
       )}
 
-      <button
-        type="button"
-        aria-label={isFav(song) ? 'Bỏ yêu thích' : 'Thêm yêu thích'}
-        onClick={() => toggleFav(song)}
-        className={`w-9 h-9 rounded-lg flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
-          isFav(song) ? 'text-[#FF3D81]' : 'text-[#8B93A1]/50 hover:text-white'
-        }`}
-      >
-        <Heart size={16} fill={isFav(song) ? '#FF3D81' : 'none'} />
-      </button>
-
-      <div className="relative shrink-0">
+      <div className="flex items-center gap-0 shrink-0">
         <button
+          type="button"
+          aria-label={isFav(song) ? 'Bỏ yêu thích' : 'Thêm yêu thích'}
+          onClick={() => toggleFav(song)}
+          className={`w-7 h-8 rounded-lg flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+            isFav(song) ? 'text-[#FF3D81]' : 'text-[#8B93A1]/55 hover:text-white'
+          }`}
+        >
+          <Heart size={15} fill={isFav(song) ? '#FF3D81' : 'none'} />
+        </button>
+
+        <button
+          ref={btnRef}
           type="button"
           aria-label="Tuỳ chọn bài hát"
           onClick={() => setMenuOpen((o) => !o)}
-          className="w-9 h-9 rounded-lg flex items-center justify-center text-[#8B93A1] hover:text-white hover:bg-white/10 cursor-pointer"
+          className="w-7 h-8 rounded-lg flex items-center justify-center text-[#8B93A1] hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
         >
-          <MoreVertical size={18} />
+          <MoreVertical size={17} />
         </button>
+      </div>
 
-        {menuOpen && (
+      {menuOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
           <>
-            <div className="fixed inset-0 z-30" onClick={() => setMenuOpen(false)} />
-            <div className="absolute right-0 top-10 z-40 w-60 rounded-2xl bg-[#1A202E] border border-white/[0.12] shadow-2xl py-1.5 text-[13px] text-white">
+            <div className="fixed inset-0 z-[70]" onClick={() => setMenuOpen(false)} />
+            <div
+              ref={menuRef}
+              style={{ top: menuStyle.top, right: menuStyle.right, maxHeight: menuStyle.maxH }}
+              className="fixed z-[80] w-60 overflow-y-auto rounded-2xl bg-[#1A202E] border border-white/[0.12] shadow-2xl py-1.5 text-[13px] text-white"
+            >
               <button
                 type="button"
                 onClick={() => {
@@ -237,9 +304,9 @@ const SongRow: React.FC<{
                 </>
               )}
             </div>
-          </>
+          </>,
+          document.body
         )}
-      </div>
     </div>
   );
 };
@@ -250,7 +317,7 @@ const SongList: React.FC<{
   playlistName?: string | null;
   alpha?: boolean;
 }> = ({ list, header, playlistName = null, alpha = false }) => {
-  const { playList, playShuffled, getTitle } = useMusic();
+  const { playList, playShuffled, getTitle, handleListScroll } = useMusic();
   const scrollRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef<Array<HTMLDivElement | null>>([]);
 
@@ -270,6 +337,7 @@ const SongList: React.FC<{
       itemCount={list.length}
       letters={letters}
       scrollRef={scrollRef}
+      onScroll={handleListScroll}
       onJumpToIndex={(idx) => {
         itemRefs.current[idx]?.scrollIntoView({ block: 'start' });
       }}
@@ -304,6 +372,7 @@ const GroupList: React.FC<{
   groups: Record<string, Song[]>;
   onOpen: (name: string) => void;
 }> = ({ groups, onOpen }) => {
+  const { handleListScroll } = useMusic();
   const scrollRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
@@ -322,6 +391,7 @@ const GroupList: React.FC<{
       itemCount={keys.length}
       letters={letters}
       scrollRef={scrollRef}
+      onScroll={handleListScroll}
       onJumpToIndex={(idx) => {
         itemRefs.current[idx]?.scrollIntoView({ block: 'start' });
       }}
@@ -348,7 +418,7 @@ const GroupList: React.FC<{
 };
 
 const FolderTab: React.FC<{ onOpenFolder: (dir: string) => void }> = ({ onOpenFolder }) => {
-  const { songs, lists, unhideAll, removeFolder, importFiles, pickNativeFolder } = useMusic();
+  const { songs, lists, unhideAll, removeFolder, importFiles, pickNativeFolder, handleListScroll } = useMusic();
   const folderInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -367,7 +437,10 @@ const FolderTab: React.FC<{ onOpenFolder: (dir: string) => void }> = ({ onOpenFo
   const dirs = useMemo(() => Object.keys(groups).sort(), [groups]);
 
   return (
-    <div className="flex-1 overflow-y-auto pb-40">
+    <div
+      onScroll={(e) => handleListScroll(e.currentTarget)}
+      className="flex-1 overflow-y-auto pb-40"
+    >
       <input
         ref={folderInputRef}
         type="file"
@@ -554,6 +627,8 @@ export const LibraryScreen: React.FC = () => {
     songsOfPlaylist,
     deletePlaylist,
     setCreatingPlaylist,
+    topChromeCollapsed,
+    handleListScroll,
   } = useMusic();
 
   const [query, setQuery] = useState('');
@@ -595,6 +670,7 @@ export const LibraryScreen: React.FC = () => {
       <ScreenHeader
         title="Thư viện"
         onBack={() => setScreen(0)}
+        collapsed={topChromeCollapsed}
         trailing={
           <div className="flex items-center gap-2">
             <SoftBtn onClick={() => setScanVisible(true)}>
@@ -609,49 +685,55 @@ export const LibraryScreen: React.FC = () => {
         }
       />
 
-      {libraryMsg && (
-        <p className="text-xs text-[#FF7A18] px-4 pb-1">{libraryMsg}</p>
-      )}
+      <div
+        className={`shrink-0 overflow-hidden transition-all duration-200 ${
+          topChromeCollapsed ? 'max-h-0 opacity-0 pointer-events-none' : 'max-h-44 opacity-100'
+        }`}
+      >
+        {libraryMsg && (
+          <p className="text-xs text-[#FF7A18] px-4 pb-1">{libraryMsg}</p>
+        )}
 
-      {/* Local Search Input (hidden when Online tab handles its own search) */}
-      {(sub !== 1 || filter !== null) && (
-        <div className="px-4 py-2 shrink-0">
-          <div className="relative flex items-center">
-            <Search size={16} className="absolute left-4 text-[#8B93A1] pointer-events-none" />
-            <input
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Tìm bài hát, nghệ sĩ, album..."
-              className="w-full pl-11 pr-10 py-2.5 rounded-2xl bg-white/[0.05] border border-white/[0.08] focus:border-[#FF7A18] focus:outline-none text-sm text-white placeholder-[#8B93A1]"
-            />
-            {query && (
-              <button
-                type="button"
-                onClick={() => setQuery('')}
-                className="absolute right-3 text-[#8B93A1] hover:text-white cursor-pointer"
-              >
-                <X size={15} />
-              </button>
-            )}
+        {/* Local Search Input (hidden when Online tab handles its own search) */}
+        {(sub !== 1 || filter !== null) && (
+          <div className="px-4 py-2 shrink-0">
+            <div className="relative flex items-center">
+              <Search size={16} className="absolute left-4 text-[#8B93A1] pointer-events-none" />
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Tìm bài hát, nghệ sĩ, album..."
+                className="w-full pl-11 pr-10 py-2.5 rounded-2xl bg-white/[0.05] border border-white/[0.08] focus:border-[#FF7A18] focus:outline-none text-sm text-white placeholder-[#8B93A1]"
+              />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => setQuery('')}
+                  className="absolute right-3 text-[#8B93A1] hover:text-white cursor-pointer"
+                >
+                  <X size={15} />
+                </button>
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        )}
 
-      {/* Segmented Category Tabs */}
-      <div className="px-4 pb-2 flex items-center gap-2 overflow-x-auto no-scrollbar shrink-0">
-        {SUB_TABS.map((t, i) => (
-          <Pill
-            key={t.label}
-            text={t.label}
-            icon={t.icon}
-            selected={sub === i && filter === null}
-            onClick={() => {
-              setSub(i as LibrarySubTab);
-              setFilter(null);
-            }}
-          />
-        ))}
+        {/* Segmented Category Tabs */}
+        <div className="px-4 pb-2 flex items-center gap-2 overflow-x-auto no-scrollbar shrink-0">
+          {SUB_TABS.map((t, i) => (
+            <Pill
+              key={t.label}
+              text={t.label}
+              icon={t.icon}
+              selected={sub === i && filter === null}
+              onClick={() => {
+                setSub(i as LibrarySubTab);
+                setFilter(null);
+              }}
+            />
+          ))}
+        </div>
       </div>
 
       <div className="flex-1 min-h-0 flex flex-col">
@@ -723,7 +805,10 @@ export const LibraryScreen: React.FC = () => {
             );
           })()
         ) : sub === 4 ? (
-          <div className="flex-1 overflow-y-auto pb-40">
+          <div
+            onScroll={(e) => handleListScroll(e.currentTarget)}
+            className="flex-1 overflow-y-auto pb-40"
+          >
             <div className="p-4">
               <GradBtn onClick={() => setCreatingPlaylist(true)}>
                 <Plus size={16} />

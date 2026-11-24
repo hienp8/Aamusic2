@@ -31,7 +31,7 @@ const NAV_ITEMS: Array<{
 ];
 
 const AppShell: React.FC = () => {
-  const { screen, setScreen, dominantTint, current, isPlaying } = useMusic();
+  const { screen, setScreen, dominantTint, current, isPlaying, topChromeCollapsed } = useMusic();
 
   return (
     <div
@@ -40,8 +40,14 @@ const AppShell: React.FC = () => {
         background: `radial-gradient(circle at 50% -10%, ${dominantTint} 0%, #090B10 62%)`,
       }}
     >
-      {/* Unified Responsive Top Navigation Bar */}
-      <header className="w-full shrink-0 border-b border-white/[0.07] bg-[#090B10]/70 backdrop-blur-xl z-20">
+      {/* Unified Responsive Top Navigation Bar (auto-hides on mobile when scrolling lists down) */}
+      <header
+        className={`w-full shrink-0 border-b bg-[#090B10]/70 backdrop-blur-xl z-20 overflow-hidden transition-all duration-200 ${
+          topChromeCollapsed
+            ? 'max-h-0 opacity-0 border-transparent pointer-events-none md:max-h-16 md:opacity-100 md:border-white/[0.07] md:pointer-events-auto'
+            : 'max-h-16 opacity-100 border-white/[0.07]'
+        }`}
+      >
         <div className="w-full max-w-6xl mx-auto h-13 sm:h-14 px-4 flex items-center justify-between gap-4">
           {/* Left: Brand */}
           <button

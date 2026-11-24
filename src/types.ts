@@ -20,6 +20,20 @@ export interface OnlineTrack {
   streamUrl?: string;
 }
 
+export interface OnlinePlaylist {
+  id: string;
+  source: OnlineSource;
+  externalId: string;
+  title: string;
+  subtitle?: string;
+  artworkUrl: string;
+}
+
+export interface OnlineExploreData {
+  charts: OnlineTrack[];
+  playlists: OnlinePlaylist[];
+}
+
 export interface Song {
   id: string;
   title: string;

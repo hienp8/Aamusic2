@@ -263,4 +263,7 @@ export const prefsStore = {
   getScan: (): { states: TagState[]; proposals: Proposal[] } =>
     lsGet('scan', { states: [], proposals: [] }),
   saveScan: (states: TagState[], proposals: Proposal[]) => lsSet('scan', { states, proposals }),
+
+  getOnlineHistory: (): string[] => lsGet<string[]>('online_history', []),
+  saveOnlineHistory: (items: string[]) => lsSet('online_history', items.slice(0, 12)),
 };

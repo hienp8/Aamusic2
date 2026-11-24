@@ -1,5 +1,5 @@
 import { registerPlugin } from '@capacitor/core';
-import type { DownloadQuality, OnlineSource, OnlineTrack } from '../types';
+import type { DownloadQuality, OnlineExploreData, OnlineSource, OnlineTrack } from '../types';
 import { isNativeAndroid, LocalMusic } from './nativeMusic';
 
 export interface OnlineResolveResult {
@@ -21,6 +21,8 @@ export interface OnlineDownloadNativeResult {
 
 interface OnlineMusicPluginInterface {
   search(opts: { source: string; query: string }): Promise<{ results: OnlineTrack[] }>;
+  explore(opts: { source: string }): Promise<OnlineExploreData>;
+  playlistTracks(opts: { source: string; id: string }): Promise<{ results: OnlineTrack[] }>;
   resolve(opts: {
     source: string;
     id: string;
@@ -71,6 +73,42 @@ export async function searchOnlineTracks(
   }
   const res = await fetch(
     `/api/online/search?source=${encodeURIComponent(source)}&q=${encodeURIComponent(q)}`
+  );
+  if (!res.ok) return [];
+  const data = (await res.json()) as { results?: OnlineTrack[] };
+  return data.results ?? [];
+}
+
+export async function fetchOnlineExplore(
+  source: OnlineSource | 'all'
+): Promise<OnlineExploreData> {
+  if (isNativeAndroid()) {
+    const res = await OnlineMusicNative.explore({ source });
+    return {
+      charts: res.charts ?? [],
+      playlists: res.playlists ?? [],
+    };
+  }
+  const res = await fetch(`/api/online/explore?source=${encodeURIComponent(source)}`);
+  if (!res.ok) return { charts: [], playlists: [] };
+  const data = (await res.json()) as Partial<OnlineExploreData>;
+  return {
+    charts: data.charts ?? [],
+    playlists: data.playlists ?? [],
+  };
+}
+
+export async function fetchOnlinePlaylistTracks(
+  source: OnlineSource,
+  playlistId: string
+): Promise<OnlineTrack[]> {
+  if (!playlistId) return [];
+  if (isNativeAndroid()) {
+    const res = await OnlineMusicNative.playlistTracks({ source, id: playlistId });
+    return res.results ?? [];
+  }
+  const res = await fetch(
+    `/api/online/playlist?source=${encodeURIComponent(source)}&id=${encodeURIComponent(playlistId)}`
   );
   if (!res.ok) return [];
   const data = (await res.json()) as { results?: OnlineTrack[] };

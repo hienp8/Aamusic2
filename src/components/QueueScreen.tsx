@@ -17,6 +17,8 @@ export const QueueScreen: React.FC = () => {
     jumpToQueue,
     moveInQueue,
     removeFromQueue,
+    topChromeCollapsed,
+    handleListScroll,
   } = useMusic();
 
   return (
@@ -24,6 +26,7 @@ export const QueueScreen: React.FC = () => {
       <ScreenHeader
         title={`Hàng đợi (${queue.length})`}
         onBack={() => setScreen(0)}
+        collapsed={topChromeCollapsed}
         trailing={
           <SoftBtn onClick={clearQueue}>
             <Trash2 size={14} className="text-[#FF3D81]" />
@@ -44,7 +47,10 @@ export const QueueScreen: React.FC = () => {
           text="Hàng đợi trống. Dùng menu ⋮ của bài để Phát tiếp theo hoặc Thêm vào hàng đợi."
         />
       ) : (
-        <div className="flex-1 overflow-y-auto px-2 pb-10">
+        <div
+          onScroll={(e) => handleListScroll(e.currentTarget)}
+          className="flex-1 overflow-y-auto px-2 pb-10"
+        >
           {queueOrder.map((i, k) => {
             const s = queue[i];
             if (!s) return null;
@@ -52,19 +58,19 @@ export const QueueScreen: React.FC = () => {
             return (
               <div
                 key={`${s.id}_${i}`}
-                className={`flex items-center gap-2.5 px-3 py-2 rounded-xl transition-colors ${
+                className={`flex items-center gap-1.5 px-2 py-1.5 rounded-xl transition-colors ${
                   isCur ? 'bg-[#FF7A18]/15' : 'hover:bg-white/[0.04]'
                 }`}
               >
-                <span className="text-xs text-[#8B93A1] w-7 text-center font-mono-num shrink-0">
+                <span className="text-[11px] text-[#8B93A1] w-5 text-center font-mono-num shrink-0">
                   {isCur && isPlaying ? <PlayingBars /> : k + 1}
                 </span>
                 <button
                   type="button"
                   onClick={() => jumpToQueue(i)}
-                  className="flex-1 min-w-0 flex items-center gap-3 text-left cursor-pointer"
+                  className="flex-1 min-w-0 flex items-center gap-2 text-left cursor-pointer"
                 >
-                  <Art song={s} className="w-11 h-11" radius="rounded-xl" />
+                  <Art song={s} className="w-10 h-10" radius="rounded-xl" />
                   <div className="min-w-0 flex-1">
                     <p
                       className={`text-sm font-semibold truncate ${
@@ -76,34 +82,36 @@ export const QueueScreen: React.FC = () => {
                     <p className="text-xs text-[#8B93A1] truncate">{getArtist(s)}</p>
                   </div>
                 </button>
-                {!shuffle && (
-                  <>
-                    <button
-                      type="button"
-                      aria-label="Lên"
-                      onClick={() => moveInQueue(i, i - 1)}
-                      className="w-9 h-9 rounded-lg hover:bg-white/10 text-[#8B93A1] hover:text-white flex items-center justify-center cursor-pointer"
-                    >
-                      <ChevronUp size={16} />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="Xuống"
-                      onClick={() => moveInQueue(i, i + 1)}
-                      className="w-9 h-9 rounded-lg hover:bg-white/10 text-[#8B93A1] hover:text-white flex items-center justify-center cursor-pointer"
-                    >
-                      <ChevronDown size={16} />
-                    </button>
-                  </>
-                )}
-                <button
-                  type="button"
-                  aria-label="Xoá khỏi hàng đợi"
-                  onClick={() => removeFromQueue(i)}
-                  className="w-9 h-9 rounded-lg hover:bg-white/10 text-[#FF3D81] flex items-center justify-center cursor-pointer"
-                >
-                  <X size={16} />
-                </button>
+                <div className="flex items-center gap-0 shrink-0">
+                  {!shuffle && (
+                    <>
+                      <button
+                        type="button"
+                        aria-label="Lên"
+                        onClick={() => moveInQueue(i, i - 1)}
+                        className="w-7 h-8 rounded-lg hover:bg-white/10 text-[#8B93A1] hover:text-white flex items-center justify-center cursor-pointer"
+                      >
+                        <ChevronUp size={15} />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Xuống"
+                        onClick={() => moveInQueue(i, i + 1)}
+                        className="w-7 h-8 rounded-lg hover:bg-white/10 text-[#8B93A1] hover:text-white flex items-center justify-center cursor-pointer"
+                      >
+                        <ChevronDown size={15} />
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    aria-label="Xoá khỏi hàng đợi"
+                    onClick={() => removeFromQueue(i)}
+                    className="w-7 h-8 rounded-lg hover:bg-white/10 text-[#FF3D81] flex items-center justify-center cursor-pointer"
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
               </div>
             );
           })}

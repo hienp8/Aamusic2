@@ -124,6 +124,102 @@ public class OnlineMusicPlugin extends Plugin {
         });
     }
 
+    private static class ExploreData {
+        final List<JSObject> charts = new ArrayList<>();
+        final List<JSObject> playlists = new ArrayList<>();
+    }
+
+    @PluginMethod
+    public void explore(PluginCall call) {
+        final String source = call.getString("source", "all");
+        pool.execute(() -> {
+            try {
+                List<Callable<ExploreData>> tasks = new ArrayList<>();
+                if ("all".equals(source) || "ytmusic".equals(source)) {
+                    tasks.add(this::exploreYouTubeMusic);
+                }
+                if ("all".equals(source) || "zingmp3".equals(source)) {
+                    tasks.add(this::exploreZingMp3);
+                }
+                if ("all".equals(source) || "nhaccuatui".equals(source)) {
+                    tasks.add(this::exploreNhacCuaTui);
+                }
+
+                List<Future<ExploreData>> futures = pool.invokeAll(tasks);
+                List<List<JSObject>> chartBuckets = new ArrayList<>();
+                List<List<JSObject>> plBuckets = new ArrayList<>();
+                for (Future<ExploreData> f : futures) {
+                    try {
+                        ExploreData ed = f.get();
+                        if (ed != null) {
+                            if (!ed.charts.isEmpty()) chartBuckets.add(ed.charts);
+                            if (!ed.playlists.isEmpty()) plBuckets.add(ed.playlists);
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+
+                JSArray chartsArr = new JSArray();
+                int maxC = 0;
+                for (List<JSObject> b : chartBuckets) maxC = Math.max(maxC, b.size());
+                for (int i = 0; i < maxC && chartsArr.length() < 40; i++) {
+                    for (List<JSObject> b : chartBuckets) {
+                        if (i < b.size()) chartsArr.put(b.get(i));
+                    }
+                }
+
+                JSArray plsArr = new JSArray();
+                int maxP = 0;
+                for (List<JSObject> b : plBuckets) maxP = Math.max(maxP, b.size());
+                for (int i = 0; i < maxP && plsArr.length() < 24; i++) {
+                    for (List<JSObject> b : plBuckets) {
+                        if (i < b.size()) plsArr.put(b.get(i));
+                    }
+                }
+
+                JSObject ret = new JSObject();
+                ret.put("charts", chartsArr);
+                ret.put("playlists", plsArr);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("EXPLORE_ERR: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void playlistTracks(PluginCall call) {
+        final String source = call.getString("source", "");
+        final String id = call.getString("id", "").trim();
+        if (id.isEmpty()) {
+            JSObject ret = new JSObject();
+            ret.put("results", new JSArray());
+            call.resolve(ret);
+            return;
+        }
+        pool.execute(() -> {
+            try {
+                List<JSObject> list;
+                if ("ytmusic".equals(source)) {
+                    list = fetchYouTubeMusicPlaylistTracks(id);
+                } else if ("zingmp3".equals(source)) {
+                    list = fetchZingPlaylistTracks(id);
+                } else if ("nhaccuatui".equals(source)) {
+                    list = fetchNctPlaylistTracks(id);
+                } else {
+                    list = Collections.emptyList();
+                }
+                JSArray arr = new JSArray();
+                for (JSObject item : list) arr.put(item);
+                JSObject ret = new JSObject();
+                ret.put("results", arr);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("PLAYLIST_ERR: " + e.getMessage());
+            }
+        });
+    }
+
     @PluginMethod
     public void resolve(PluginCall call) {
         String source = call.getString("source", "");
@@ -733,10 +829,75 @@ public class OnlineMusicPlugin extends Plugin {
 
     // ==================== YOUTUBE MUSIC ====================
 
-    private List<JSObject> searchYouTubeMusic(String query) {
-        List<JSObject> out = new ArrayList<>();
+    private static String readYtRuns(JSONObject textObj) {
+        if (textObj == null) return "";
+        JSONArray runs = textObj.optJSONArray("runs");
+        if (runs == null) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < runs.length(); i++) {
+            JSONObject r = runs.optJSONObject(i);
+            if (r != null) sb.append(r.optString("text", ""));
+        }
+        return sb.toString().trim();
+    }
+
+    private static String readYtThumbs(JSONObject tr) {
+        if (tr == null) return "";
+        JSONObject mtr = tr.optJSONObject("musicThumbnailRenderer");
+        JSONObject tObj = mtr != null ? mtr.optJSONObject("thumbnail") : tr;
+        JSONArray thumbs = tObj != null ? tObj.optJSONArray("thumbnails") : null;
+        if (thumbs == null || thumbs.length() == 0) return "";
+        JSONObject last = thumbs.optJSONObject(thumbs.length() - 1);
+        if (last == null) return "";
+        String url = last.optString("url", "");
+        if (url.contains("=w120-h120")) url = url.replace("=w120-h120", "=w544-h544");
+        if (url.contains("=w60-h60")) url = url.replace("=w60-h60", "=w544-h544");
+        return url;
+    }
+
+    private static JSObject parseYtTrackRenderer(JSONObject renderer) {
+        if (renderer == null) return null;
+        JSONObject pid = renderer.optJSONObject("playlistItemData");
+        String videoId = pid != null ? pid.optString("videoId", "") : "";
+        if (videoId.isEmpty()) return null;
+
+        JSONArray flex = renderer.optJSONArray("flexColumns");
+        String title = flex != null && flex.length() > 0 ? readRunsText(flex.optJSONObject(0)) : "";
+        if (title.isEmpty()) return null;
+        String sub = flex != null && flex.length() > 1 ? readRunsText(flex.optJSONObject(1)) : "";
+        String[] parts = sub.split("•");
+        String firstPart = parts.length > 0 ? parts[0].trim() : "";
+        String artist = firstPart.contains("lượt xem") ? "" : firstPart;
+        String secondPart = parts.length > 2 ? parts[1].trim() : "";
+        String album = secondPart.contains(":") ? "" : secondPart;
+        String lastPart = parts.length > 0 ? parts[parts.length - 1].trim() : "";
+        long durationMs = lastPart.contains(":") ? parseDurationMs(lastPart) : 0L;
+        if (durationMs == 0L) {
+            JSONArray fixed = renderer.optJSONArray("fixedColumns");
+            if (fixed != null && fixed.length() > 0) {
+                JSONObject f0 = fixed.optJSONObject(0);
+                JSONObject fc = f0 != null ? f0.optJSONObject("musicResponsiveListItemFixedColumnRenderer") : null;
+                durationMs = parseDurationMs(readYtRuns(fc != null ? fc.optJSONObject("text") : null));
+            }
+        }
+        String thumb = readYtThumbs(renderer.optJSONObject("thumbnail"));
+
+        JSObject item = new JSObject();
+        item.put("id", "ytmusic:" + videoId);
+        item.put("source", "ytmusic");
+        item.put("externalId", videoId);
+        item.put("title", title);
+        item.put("artist", artist);
+        item.put("album", album);
+        item.put("durationMs", durationMs);
+        item.put("artworkUrl", thumb);
+        item.put("streamUrl", "");
+        return item;
+    }
+
+    private JSONObject postYtMusic(String endpoint, JSONObject extraBody) {
         try {
-            JSONObject body = new JSONObject();
+            JSONObject body = extraBody != null ? extraBody : new JSONObject();
             JSONObject ctx = new JSONObject();
             JSONObject client = new JSONObject();
             client.put("clientName", "WEB_REMIX");
@@ -745,17 +906,27 @@ public class OnlineMusicPlugin extends Plugin {
             client.put("gl", "VN");
             ctx.put("client", client);
             body.put("context", ctx);
-            body.put("query", query);
-            body.put("params", "EgWKAQIIAWoKEAMQBBAJEAoQBQ%3D%3D");
 
             Map<String, String> headers = new HashMap<>();
             headers.put("Content-Type", "application/json");
             headers.put("Origin", "https://music.youtube.com");
             headers.put("Referer", "https://music.youtube.com/");
-            String raw = httpPostJson("https://music.youtube.com/youtubei/v1/search?prettyPrint=false", body.toString(), UA_DESKTOP, headers);
-            if (raw == null) return out;
+            String raw = httpPostJson("https://music.youtube.com/youtubei/v1/" + endpoint + "?prettyPrint=false", body.toString(), UA_DESKTOP, headers);
+            return raw != null ? new JSONObject(raw) : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
 
-            JSONObject root = new JSONObject(raw);
+    private List<JSObject> searchYouTubeMusic(String query) {
+        List<JSObject> out = new ArrayList<>();
+        try {
+            JSONObject body = new JSONObject();
+            body.put("query", query);
+            body.put("params", "EgWKAQIIAWoKEAMQBBAJEAoQBQ%3D%3D");
+            JSONObject root = postYtMusic("search", body);
+            if (root == null) return out;
+
             JSONObject contents = root.optJSONObject("contents");
             JSONObject tabbed = contents != null ? contents.optJSONObject("tabbedSearchResultsRenderer") : null;
             JSONArray tabs = tabbed != null ? tabbed.optJSONArray("tabs") : null;
@@ -775,52 +946,237 @@ public class OnlineMusicPlugin extends Plugin {
                 if (items == null) continue;
                 for (int i = 0; i < items.length() && out.size() < 15; i++) {
                     JSONObject itemWrap = items.optJSONObject(i);
-                    JSONObject renderer = itemWrap != null ? itemWrap.optJSONObject("musicResponsiveListItemRenderer") : null;
-                    if (renderer == null) continue;
-                    String videoId = "";
-                    JSONObject pid = renderer.optJSONObject("playlistItemData");
-                    if (pid != null) videoId = pid.optString("videoId", "");
-                    if (videoId.isEmpty()) continue;
-
-                    JSONArray flex = renderer.optJSONArray("flexColumns");
-                    String title = flex != null && flex.length() > 0 ? readRunsText(flex.optJSONObject(0)) : "";
-                    String sub = flex != null && flex.length() > 1 ? readRunsText(flex.optJSONObject(1)) : "";
-                    String[] parts = sub.split("•");
-                    String artist = parts.length > 0 ? parts[0].trim() : "";
-                    String album = parts.length > 2 ? parts[1].trim() : "";
-                    long durationMs = parseDurationMs(parts.length > 0 ? parts[parts.length - 1].trim() : "");
-
-                    String thumb = "";
-                    JSONObject tr = renderer.optJSONObject("thumbnail");
-                    JSONObject mtr = tr != null ? tr.optJSONObject("musicThumbnailRenderer") : null;
-                    JSONObject tObj = mtr != null ? mtr.optJSONObject("thumbnail") : null;
-                    JSONArray thumbs = tObj != null ? tObj.optJSONArray("thumbnails") : null;
-                    if (thumbs != null && thumbs.length() > 0) {
-                        JSONObject lastThumb = thumbs.optJSONObject(thumbs.length() - 1);
-                        if (lastThumb != null) {
-                            thumb = lastThumb.optString("url", "");
-                            if (thumb.contains("=w120-h120")) {
-                                thumb = thumb.replace("=w120-h120", "=w544-h544");
-                            }
-                        }
-                    }
-
-                    JSObject item = new JSObject();
-                    item.put("id", "ytmusic:" + videoId);
-                    item.put("source", "ytmusic");
-                    item.put("externalId", videoId);
-                    item.put("title", title);
-                    item.put("artist", artist);
-                    item.put("album", album);
-                    item.put("durationMs", durationMs);
-                    item.put("artworkUrl", thumb);
-                    item.put("streamUrl", "");
-                    out.add(item);
+                    JSObject parsed = parseYtTrackRenderer(itemWrap != null ? itemWrap.optJSONObject("musicResponsiveListItemRenderer") : null);
+                    if (parsed != null) out.add(parsed);
                 }
             }
         } catch (Exception ignored) {
         }
         return out;
+    }
+
+    private List<JSObject> fetchYouTubeMusicPlaylistTracks(String browseId) {
+        List<JSObject> out = new ArrayList<>();
+        try {
+            String targetId = browseId == null ? "" : browseId.trim();
+            if (targetId.isEmpty()) return out;
+            if (targetId.startsWith("PL") || targetId.startsWith("OLAK")) {
+                targetId = "VL" + targetId;
+            }
+            JSONObject body = new JSONObject();
+            body.put("browseId", targetId);
+            JSONObject root = postYtMusic("browse", body);
+            if (root == null) return out;
+
+            JSONObject contents = root.optJSONObject("contents");
+            JSONArray sections = null;
+            JSONObject twoCol = contents != null ? contents.optJSONObject("twoColumnBrowseResultsRenderer") : null;
+            if (twoCol != null) {
+                JSONObject secCont = twoCol.optJSONObject("secondaryContents");
+                JSONObject slr = secCont != null ? secCont.optJSONObject("sectionListRenderer") : null;
+                if (slr != null) sections = slr.optJSONArray("contents");
+            }
+            if (sections == null && contents != null) {
+                JSONObject singleCol = contents.optJSONObject("singleColumnBrowseResultsRenderer");
+                JSONArray tabs = singleCol != null ? singleCol.optJSONArray("tabs") : null;
+                JSONObject t0 = tabs != null && tabs.length() > 0 ? tabs.optJSONObject(0) : null;
+                JSONObject tr = t0 != null ? t0.optJSONObject("tabRenderer") : null;
+                JSONObject tc = tr != null ? tr.optJSONObject("content") : null;
+                JSONObject slr = tc != null ? tc.optJSONObject("sectionListRenderer") : null;
+                if (slr != null) sections = slr.optJSONArray("contents");
+            }
+            if (sections == null) return out;
+
+            Set<String> seen = new HashSet<>();
+            for (int s = 0; s < sections.length(); s++) {
+                JSONObject sec = sections.optJSONObject(s);
+                if (sec == null) continue;
+                JSONObject shelf = sec.optJSONObject("musicPlaylistShelfRenderer");
+                if (shelf == null) shelf = sec.optJSONObject("musicShelfRenderer");
+                if (shelf == null) continue;
+                JSONArray items = shelf.optJSONArray("contents");
+                if (items == null) continue;
+                for (int i = 0; i < items.length() && out.size() < 60; i++) {
+                    JSONObject wrap = items.optJSONObject(i);
+                    JSObject tr = parseYtTrackRenderer(wrap != null ? wrap.optJSONObject("musicResponsiveListItemRenderer") : null);
+                    if (tr != null) {
+                        String vid = tr.getString("externalId", "");
+                        if (!vid.isEmpty() && !seen.contains(vid)) {
+                            seen.add(vid);
+                            out.add(tr);
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    private ExploreData exploreYouTubeMusic() {
+        ExploreData ed = new ExploreData();
+        try {
+            JSONObject cBody = new JSONObject();
+            cBody.put("browseId", "FEmusic_charts");
+            JSONObject eBody = new JSONObject();
+            eBody.put("browseId", "FEmusic_explore");
+            JSONObject sBody = new JSONObject();
+            sBody.put("query", "Top Hits Nhạc Việt");
+            sBody.put("params", "EgeKAQQoAEABagwQDhAKEAMQBRAJEAQ%3D");
+
+            Future<JSONObject> fCharts = pool.submit(() -> postYtMusic("browse", cBody));
+            Future<JSONObject> fExplore = pool.submit(() -> postYtMusic("browse", eBody));
+            Future<JSONObject> fVn = pool.submit(() -> postYtMusic("search", sBody));
+
+            JSONObject chartsData = fCharts.get();
+            JSONObject exploreData = fExplore.get();
+            JSONObject vnData = fVn.get();
+
+            Set<String> seenPl = new HashSet<>();
+            Set<String> seenTracks = new HashSet<>();
+
+            if (vnData != null) {
+                JSONObject contents = vnData.optJSONObject("contents");
+                JSONObject tabbed = contents != null ? contents.optJSONObject("tabbedSearchResultsRenderer") : null;
+                JSONArray tabs = tabbed != null ? tabbed.optJSONArray("tabs") : null;
+                JSONObject tr0 = tabs != null && tabs.length() > 0 ? tabs.optJSONObject(0).optJSONObject("tabRenderer") : null;
+                JSONObject tc = tr0 != null ? tr0.optJSONObject("content") : null;
+                JSONObject slr = tc != null ? tc.optJSONObject("sectionListRenderer") : null;
+                JSONArray secs = slr != null ? slr.optJSONArray("contents") : null;
+                if (secs != null) {
+                    for (int s = 0; s < secs.length(); s++) {
+                        JSONObject shelf = secs.optJSONObject(s).optJSONObject("musicShelfRenderer");
+                        JSONArray items = shelf != null ? shelf.optJSONArray("contents") : null;
+                        if (items == null) continue;
+                        for (int i = 0; i < Math.min(8, items.length()); i++) {
+                            JSONObject ren = items.optJSONObject(i).optJSONObject("musicResponsiveListItemRenderer");
+                            if (ren == null) continue;
+                            JSONObject nav = ren.optJSONObject("navigationEndpoint");
+                            JSONObject be = nav != null ? nav.optJSONObject("browseEndpoint") : null;
+                            String bid = be != null ? be.optString("browseId", "") : "";
+                            if (bid.isEmpty() || seenPl.contains(bid)) continue;
+                            JSONArray flex = ren.optJSONArray("flexColumns");
+                            String title = flex != null && flex.length() > 0 ? readRunsText(flex.optJSONObject(0)) : "";
+                            if (title.isEmpty()) continue;
+                            String sub = flex != null && flex.length() > 1 ? readRunsText(flex.optJSONObject(1)) : "YouTube Music";
+                            seenPl.add(bid);
+                            JSObject pl = new JSObject();
+                            pl.put("id", "ytmusic:" + bid);
+                            pl.put("source", "ytmusic");
+                            pl.put("externalId", bid);
+                            pl.put("title", title);
+                            pl.put("subtitle", sub);
+                            pl.put("artworkUrl", readYtThumbs(ren.optJSONObject("thumbnail")));
+                            ed.playlists.add(pl);
+                        }
+                    }
+                }
+            }
+
+            String firstChartBid = "";
+            if (chartsData != null) {
+                JSONObject single = chartsData.optJSONObject("contents") != null ? chartsData.optJSONObject("contents").optJSONObject("singleColumnBrowseResultsRenderer") : null;
+                JSONArray tabs = single != null ? single.optJSONArray("tabs") : null;
+                JSONObject tr0 = tabs != null && tabs.length() > 0 ? tabs.optJSONObject(0).optJSONObject("tabRenderer") : null;
+                JSONObject tc = tr0 != null ? tr0.optJSONObject("content") : null;
+                JSONObject slr = tc != null ? tc.optJSONObject("sectionListRenderer") : null;
+                JSONArray secs = slr != null ? slr.optJSONArray("contents") : null;
+                if (secs != null) {
+                    for (int s = 0; s < secs.length(); s++) {
+                        JSONObject car = secs.optJSONObject(s).optJSONObject("musicCarouselShelfRenderer");
+                        JSONArray items = car != null ? car.optJSONArray("contents") : null;
+                        if (items == null) continue;
+                        for (int i = 0; i < items.length(); i++) {
+                            JSONObject item = items.optJSONObject(i);
+                            if (item == null) continue;
+                            JSONObject two = item.optJSONObject("musicTwoRowItemRenderer");
+                            if (two != null) {
+                                JSONObject nav = two.optJSONObject("navigationEndpoint");
+                                JSONObject be = nav != null ? nav.optJSONObject("browseEndpoint") : null;
+                                String bid = be != null ? be.optString("browseId", "") : "";
+                                if (bid.isEmpty()) continue;
+                                if (firstChartBid.isEmpty()) firstChartBid = bid;
+                                String title = readYtRuns(two.optJSONObject("title"));
+                                if (title.isEmpty() || seenPl.contains(bid)) continue;
+                                seenPl.add(bid);
+                                JSObject pl = new JSObject();
+                                pl.put("id", "ytmusic:" + bid);
+                                pl.put("source", "ytmusic");
+                                pl.put("externalId", bid);
+                                pl.put("title", title);
+                                String sub = readYtRuns(two.optJSONObject("subtitle"));
+                                pl.put("subtitle", sub.isEmpty() ? "Bảng xếp hạng YT Music" : sub);
+                                pl.put("artworkUrl", readYtThumbs(two.optJSONObject("thumbnailRenderer")));
+                                ed.playlists.add(pl);
+                            } else {
+                                JSObject tr = parseYtTrackRenderer(item.optJSONObject("musicResponsiveListItemRenderer"));
+                                if (tr != null && seenTracks.add(tr.getString("externalId", ""))) {
+                                    ed.charts.add(tr);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (exploreData != null) {
+                JSONObject single = exploreData.optJSONObject("contents") != null ? exploreData.optJSONObject("contents").optJSONObject("singleColumnBrowseResultsRenderer") : null;
+                JSONArray tabs = single != null ? single.optJSONArray("tabs") : null;
+                JSONObject tr0 = tabs != null && tabs.length() > 0 ? tabs.optJSONObject(0).optJSONObject("tabRenderer") : null;
+                JSONObject tc = tr0 != null ? tr0.optJSONObject("content") : null;
+                JSONObject slr = tc != null ? tc.optJSONObject("sectionListRenderer") : null;
+                JSONArray secs = slr != null ? slr.optJSONArray("contents") : null;
+                if (secs != null) {
+                    for (int s = 0; s < secs.length(); s++) {
+                        JSONObject car = secs.optJSONObject(s).optJSONObject("musicCarouselShelfRenderer");
+                        JSONArray items = car != null ? car.optJSONArray("contents") : null;
+                        if (items == null) continue;
+                        for (int i = 0; i < items.length(); i++) {
+                            JSONObject item = items.optJSONObject(i);
+                            if (item == null) continue;
+                            JSONObject resp = item.optJSONObject("musicResponsiveListItemRenderer");
+                            if (resp != null) {
+                                JSObject tr = parseYtTrackRenderer(resp);
+                                if (tr != null && seenTracks.add(tr.getString("externalId", "")) && ed.charts.size() < 30) {
+                                    ed.charts.add(tr);
+                                }
+                            } else {
+                                JSONObject two = item.optJSONObject("musicTwoRowItemRenderer");
+                                if (two != null && ed.playlists.size() < 18) {
+                                    JSONObject nav = two.optJSONObject("navigationEndpoint");
+                                    JSONObject be = nav != null ? nav.optJSONObject("browseEndpoint") : null;
+                                    String bid = be != null ? be.optString("browseId", "") : "";
+                                    String title = readYtRuns(two.optJSONObject("title"));
+                                    if (!bid.isEmpty() && !title.isEmpty() && seenPl.add(bid)) {
+                                        JSObject pl = new JSObject();
+                                        pl.put("id", "ytmusic:" + bid);
+                                        pl.put("source", "ytmusic");
+                                        pl.put("externalId", bid);
+                                        pl.put("title", title);
+                                        String sub = readYtRuns(two.optJSONObject("subtitle"));
+                                        pl.put("subtitle", sub.isEmpty() ? "Đề xuất YT Music" : sub);
+                                        pl.put("artworkUrl", readYtThumbs(two.optJSONObject("thumbnailRenderer")));
+                                        ed.playlists.add(pl);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (ed.charts.size() < 15 && !firstChartBid.isEmpty()) {
+                List<JSObject> extra = fetchYouTubeMusicPlaylistTracks(firstChartBid);
+                for (JSObject tr : extra) {
+                    if (ed.charts.size() >= 30) break;
+                    if (seenTracks.add(tr.getString("externalId", ""))) {
+                        ed.charts.add(tr);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return ed;
     }
 
     private static final String UA_IOS = "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X)";
@@ -1162,6 +1518,25 @@ public class OnlineMusicPlugin extends Plugin {
         return null;
     }
 
+    private static JSObject mapZingSong(JSONObject it) {
+        if (it == null) return null;
+        String id = it.optString("encodeId", "");
+        if (id.isEmpty()) return null;
+        String thumb = it.optString("thumbnailM", it.optString("thumbnail", ""));
+        String album = it.optJSONObject("album") != null ? it.optJSONObject("album").optString("title", "") : "";
+        JSObject obj = new JSObject();
+        obj.put("id", "zingmp3:" + id);
+        obj.put("source", "zingmp3");
+        obj.put("externalId", id);
+        obj.put("title", it.optString("title", ""));
+        obj.put("artist", it.optString("artistsNames", ""));
+        obj.put("album", album);
+        obj.put("durationMs", it.optLong("duration", 0L) * 1000L);
+        obj.put("artworkUrl", thumb);
+        obj.put("streamUrl", "");
+        return obj;
+    }
+
     private List<JSObject> searchZingMp3(String query) {
         List<JSObject> out = new ArrayList<>();
         try {
@@ -1176,27 +1551,118 @@ public class OnlineMusicPlugin extends Plugin {
             JSONArray items = dataObj != null ? dataObj.optJSONArray("items") : null;
             if (items == null) return out;
             for (int i = 0; i < items.length(); i++) {
-                JSONObject it = items.optJSONObject(i);
-                if (it == null) continue;
-                String id = it.optString("encodeId", "");
-                if (id.isEmpty()) continue;
-                String thumb = it.optString("thumbnailM", it.optString("thumbnail", ""));
-                String album = it.optJSONObject("album") != null ? it.optJSONObject("album").optString("title", "") : "";
-                JSObject obj = new JSObject();
-                obj.put("id", "zingmp3:" + id);
-                obj.put("source", "zingmp3");
-                obj.put("externalId", id);
-                obj.put("title", it.optString("title", ""));
-                obj.put("artist", it.optString("artistsNames", ""));
-                obj.put("album", album);
-                obj.put("durationMs", it.optLong("duration", 0L) * 1000L);
-                obj.put("artworkUrl", thumb);
-                obj.put("streamUrl", "");
-                out.add(obj);
+                JSObject obj = mapZingSong(items.optJSONObject(i));
+                if (obj != null) out.add(obj);
             }
         } catch (Exception ignored) {
         }
         return out;
+    }
+
+    private List<JSObject> fetchZingPlaylistTracks(String id) {
+        List<JSObject> out = new ArrayList<>();
+        try {
+            Map<String, String> p = new HashMap<>();
+            p.put("id", id);
+            JSONObject res = callZingApi("/api/v2/page/get/playlist", p);
+            if (res == null || res.optInt("err", -1) != 0) return out;
+            JSONObject data = res.optJSONObject("data");
+            JSONObject song = data != null ? data.optJSONObject("song") : null;
+            JSONArray items = song != null ? song.optJSONArray("items") : null;
+            if (items == null) return out;
+            for (int i = 0; i < items.length() && out.size() < 60; i++) {
+                JSObject obj = mapZingSong(items.optJSONObject(i));
+                if (obj != null) out.add(obj);
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    private ExploreData exploreZingMp3() {
+        ExploreData ed = new ExploreData();
+        try {
+            Map<String, String> homeParams = new HashMap<>();
+            homeParams.put("page", "1");
+            homeParams.put("count", "30");
+            Future<JSONObject> fChart = pool.submit(() -> callZingApi("/api/v2/page/get/chart-home", null));
+            Future<JSONObject> fHome = pool.submit(() -> callZingApi("/api/v2/page/get/home", homeParams));
+
+            JSONObject chartRes = fChart.get();
+            JSONObject homeRes = fHome.get();
+            Set<String> seenPl = new HashSet<>();
+
+            if (chartRes != null && chartRes.optInt("err", -1) == 0) {
+                JSONObject data = chartRes.optJSONObject("data");
+                if (data != null) {
+                    JSONObject rt = data.optJSONObject("RTChart");
+                    JSONArray rtItems = rt != null ? rt.optJSONArray("items") : null;
+                    if (rtItems != null) {
+                        for (int i = 0; i < rtItems.length() && ed.charts.size() < 30; i++) {
+                            JSObject obj = mapZingSong(rtItems.optJSONObject(i));
+                            if (obj != null) ed.charts.add(obj);
+                        }
+                    }
+                    JSONObject wc = data.optJSONObject("weekChart");
+                    if (wc != null) {
+                        String[][] labels = new String[][]{
+                                {"vn", "BXH Tuần Nhạc Việt"},
+                                {"us", "BXH Tuần Âu Mỹ"},
+                                {"korea", "BXH Tuần K-Pop"}
+                        };
+                        for (String[] pair : labels) {
+                            JSONObject blk = wc.optJSONObject(pair[0]);
+                            if (blk == null) continue;
+                            String pid = blk.optString("playlistId", "");
+                            if (pid.isEmpty() || !seenPl.add(pid)) continue;
+                            JSONArray items = blk.optJSONArray("items");
+                            JSONObject first = items != null && items.length() > 0 ? items.optJSONObject(0) : null;
+                            String thumb = first != null ? first.optString("thumbnailM", first.optString("thumbnail", "")) : "";
+                            JSObject pl = new JSObject();
+                            pl.put("id", "zingmp3:" + pid);
+                            pl.put("source", "zingmp3");
+                            pl.put("externalId", pid);
+                            pl.put("title", pair[1]);
+                            pl.put("subtitle", "Bảng xếp hạng Zing MP3");
+                            pl.put("artworkUrl", thumb);
+                            ed.playlists.add(pl);
+                        }
+                    }
+                }
+            }
+
+            if (homeRes != null && homeRes.optInt("err", -1) == 0) {
+                JSONObject data = homeRes.optJSONObject("data");
+                JSONArray secs = data != null ? data.optJSONArray("items") : null;
+                if (secs != null) {
+                    for (int s = 0; s < secs.length() && ed.playlists.size() < 18; s++) {
+                        JSONObject sec = secs.optJSONObject(s);
+                        if (sec == null || !"playlist".equals(sec.optString("sectionType", ""))) continue;
+                        String secTitle = sec.optString("title", "Gợi ý Zing MP3");
+                        JSONArray items = sec.optJSONArray("items");
+                        if (items == null) continue;
+                        for (int i = 0; i < items.length() && ed.playlists.size() < 18; i++) {
+                            JSONObject it = items.optJSONObject(i);
+                            if (it == null) continue;
+                            String pid = it.optString("encodeId", "");
+                            String title = it.optString("title", "");
+                            if (pid.isEmpty() || title.isEmpty() || !seenPl.add(pid)) continue;
+                            JSObject pl = new JSObject();
+                            pl.put("id", "zingmp3:" + pid);
+                            pl.put("source", "zingmp3");
+                            pl.put("externalId", pid);
+                            pl.put("title", title);
+                            String artists = it.optString("artistsNames", "");
+                            pl.put("subtitle", artists.isEmpty() ? secTitle : artists);
+                            pl.put("artworkUrl", it.optString("thumbnailM", it.optString("thumbnail", "")));
+                            ed.playlists.add(pl);
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return ed;
     }
 
     private JSObject resolveZingMp3(String id, String title, String artist, String quality) {
@@ -1273,18 +1739,16 @@ public class OnlineMusicPlugin extends Plugin {
         return v;
     }
 
-    private List<JSObject> searchNhacCuaTui(String query) {
+    private List<JSObject> parseNctNuxtTracks(String html, int limit) {
         List<JSObject> out = new ArrayList<>();
         try {
-            String url = "https://www.nhaccuatui.com/tim-kiem/bai-hat?q=" + URLEncoder.encode(query, "UTF-8");
-            String html = httpGetText(url, UA_DESKTOP, null);
             if (html == null) return out;
             Matcher m = NUXT_DATA_RE.matcher(html);
             if (!m.find()) return out;
             JSONArray pool = new JSONArray(m.group(1));
 
             Set<String> seenKeys = new HashSet<>();
-            for (int i = 0; i < pool.length() && out.size() < 15; i++) {
+            for (int i = 0; i < pool.length() && out.size() < limit; i++) {
                 JSONObject raw = pool.optJSONObject(i);
                 if (raw == null) continue;
                 if (!raw.has("key") || !raw.has("name") || !raw.has("streamURL")) continue;
@@ -1319,6 +1783,96 @@ public class OnlineMusicPlugin extends Plugin {
         } catch (Exception ignored) {
         }
         return out;
+    }
+
+    private List<JSObject> searchNhacCuaTui(String query) {
+        try {
+            String url = "https://www.nhaccuatui.com/tim-kiem/bai-hat?q=" + URLEncoder.encode(query, "UTF-8");
+            String html = httpGetText(url, UA_DESKTOP, null);
+            return parseNctNuxtTracks(html, 15);
+        } catch (Exception ignored) {
+            return new ArrayList<>();
+        }
+    }
+
+    private List<JSObject> fetchNctPlaylistTracks(String id) {
+        try {
+            String cleanId = id == null ? "" : id.trim();
+            if (cleanId.isEmpty()) return new ArrayList<>();
+            String url = cleanId.startsWith("chart:")
+                    ? ("https://www.nhaccuatui.com/bai-hat/" + cleanId.substring(6) + ".html")
+                    : ("https://www.nhaccuatui.com/playlist/p." + URLEncoder.encode(cleanId, "UTF-8") + ".html");
+            String html = httpGetText(url, UA_DESKTOP, null);
+            return parseNctNuxtTracks(html, 60);
+        } catch (Exception ignored) {
+            return new ArrayList<>();
+        }
+    }
+
+    private ExploreData exploreNhacCuaTui() {
+        ExploreData ed = new ExploreData();
+        try {
+            Future<String> fChart = pool.submit(() -> httpGetText("https://www.nhaccuatui.com/bai-hat/top-20.nhac-viet.html", UA_DESKTOP, null));
+            Future<String> fHome = pool.submit(() -> httpGetText("https://www.nhaccuatui.com/", UA_DESKTOP, null));
+
+            String chartHtml = fChart.get();
+            String homeHtml = fHome.get();
+
+            List<JSObject> charts = parseNctNuxtTracks(chartHtml, 30);
+            ed.charts.addAll(charts);
+
+            Set<String> seenPl = new HashSet<>();
+            String thumb0 = !charts.isEmpty() ? charts.get(0).getString("artworkUrl", "") : "";
+            String thumb1 = charts.size() > 1 ? charts.get(1).getString("artworkUrl", "") : thumb0;
+            String thumb2 = charts.size() > 2 ? charts.get(2).getString("artworkUrl", "") : thumb0;
+            String thumb3 = charts.size() > 3 ? charts.get(3).getString("artworkUrl", "") : thumb0;
+
+            String[][] chartCards = new String[][]{
+                    {"chart:top-20.nhac-viet", "BXH Nhạc Việt", "Top bài hát nổi bật NCT", thumb0},
+                    {"chart:top-20.au-my", "BXH Âu Mỹ", "Top US-UK nổi bật NCT", thumb1},
+                    {"chart:top-20.nhac-han", "BXH Nhạc Hàn", "Top K-Pop nổi bật NCT", thumb2},
+                    {"chart:top-20.nhac-hoa", "BXH Nhạc Hoa", "Top C-Pop nổi bật NCT", thumb3}
+            };
+            for (String[] cc : chartCards) {
+                if (seenPl.add(cc[0])) {
+                    JSObject pl = new JSObject();
+                    pl.put("id", "nhaccuatui:" + cc[0]);
+                    pl.put("source", "nhaccuatui");
+                    pl.put("externalId", cc[0]);
+                    pl.put("title", cc[1]);
+                    pl.put("subtitle", cc[2]);
+                    pl.put("artworkUrl", cc[3]);
+                    ed.playlists.add(pl);
+                }
+            }
+
+            if (homeHtml != null) {
+                Matcher m = NUXT_DATA_RE.matcher(homeHtml);
+                if (m.find()) {
+                    JSONArray poolArr = new JSONArray(m.group(1));
+                    for (int i = 0; i < poolArr.length() && ed.playlists.size() < 18; i++) {
+                        JSONObject raw = poolArr.optJSONObject(i);
+                        if (raw == null) continue;
+                        String type = String.valueOf(nuxtDeref(poolArr, raw.opt("type"), 0));
+                        if (!"playlist".equalsIgnoreCase(type)) continue;
+                        String key = String.valueOf(nuxtDeref(poolArr, raw.opt("key"), 0));
+                        String name = String.valueOf(nuxtDeref(poolArr, raw.opt("name"), 0));
+                        String img = String.valueOf(nuxtDeref(poolArr, raw.opt("image"), 0));
+                        if (key.isEmpty() || name.isEmpty() || !seenPl.add(key)) continue;
+                        JSObject pl = new JSObject();
+                        pl.put("id", "nhaccuatui:" + key);
+                        pl.put("source", "nhaccuatui");
+                        pl.put("externalId", key);
+                        pl.put("title", name);
+                        pl.put("subtitle", "Playlist NhacCuaTui");
+                        pl.put("artworkUrl", img.startsWith("http") ? img : "");
+                        ed.playlists.add(pl);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return ed;
     }
 
     private String extractBestNctStream(JSONArray pool, Object streamRef, String quality) {
