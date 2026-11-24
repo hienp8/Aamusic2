@@ -1082,6 +1082,8 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
                 .setLargeIcon(largeIcon)
                 .setContentIntent(contentPi)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
                 .setOnlyAlertOnce(true)
                 .setOngoing(st.isPlaying)
                 .addAction(st.isFav ? R.drawable.ic_n_heart_on : R.drawable.ic_n_heart_off, "Yêu thích", favPi)
@@ -1178,7 +1180,7 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
                 NotificationChannel ch = new NotificationChannel(
                         CHANNEL_ID,
                         "Phát nhạc Amusic",
-                        NotificationManager.IMPORTANCE_LOW
+                        NotificationManager.IMPORTANCE_DEFAULT
                 );
                 ch.setShowBadge(false);
                 ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);

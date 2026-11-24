@@ -90,6 +90,17 @@ public class AndroidAutoPlugin extends Plugin implements AutoBridge.Listener {
         snap.fromFallback = false;
 
         AutoBridge.get().updatePlayback(snap);
+        if (snap.isPlaying) {
+            try {
+                Intent svc = new Intent(getContext(), MusicService.class);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    getContext().startForegroundService(svc);
+                } else {
+                    getContext().startService(svc);
+                }
+            } catch (Exception ignored) {
+            }
+        }
         call.resolve();
     }
 
