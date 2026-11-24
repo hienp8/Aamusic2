@@ -417,7 +417,7 @@ export const SettingsScreen: React.FC = () => {
           )}
 
           <div className="flex flex-wrap items-center gap-2 pt-1">
-            <GradBtn onClick={() => void startNativeCapture(false, false)}>
+            <GradBtn onClick={() => void startNativeCapture(Boolean(settings.capPkg), false)}>
               <Play size={14} />
               <span>Bắt đầu chụp</span>
             </GradBtn>

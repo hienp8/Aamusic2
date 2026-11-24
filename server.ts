@@ -1665,7 +1665,11 @@ async function startServer() {
       if (typeof req.headers.range === 'string' && req.headers.range) {
         headers.Range = req.headers.range;
       }
-      const upstream = await fetch(url, { headers, signal: AbortSignal.timeout(25000) });
+      const controller = new AbortController();
+      req.on('close', () => {
+        controller.abort();
+      });
+      const upstream = await fetch(url, { headers, signal: controller.signal });
       if (!upstream.ok && upstream.status !== 206) {
         res.status(upstream.status).send('Upstream error');
         return;

@@ -19,6 +19,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.PowerManager;
 import android.provider.Settings;
 import android.util.Base64;
 import android.util.DisplayMetrics;
@@ -63,15 +64,17 @@ public class ScreenCapturePlugin extends Plugin {
     private ImageReader imageReader;
     private VirtualDisplay virtualDisplay;
     private MediaProjection mediaProjection;
+    private PowerManager.WakeLock wakeLock;
 
     private volatile boolean capturing = false;
     private volatile String activeMode = "stopped"; // root-vd | root-screencap | projection
     private volatile String activePkg = "";
     private volatile int vdDisplayId = -1;
-    private volatile int vdWidth = 720;
-    private volatile int vdHeight = 1280;
+    private volatile int vdWidth = 600;
+    private volatile int vdHeight = 600;
     private volatile long vdStartMs = 0L;
     private volatile boolean vdGotValidFrame = false;
+    private volatile long lastRawPayloadMs = 0L;
 
     // Crop configuration (percentage 0-100)
     private volatile boolean capBand = true;
@@ -433,7 +436,9 @@ public class ScreenCapturePlugin extends Plugin {
                 mediaProjection.registerCallback(new MediaProjection.Callback() {
                     @Override
                     public void onStop() {
-                        stopInternal(true);
+                        if ("projection".equals(activeMode)) {
+                            capturing = false;
+                        }
                     }
                 }, readerHandler);
                 imageReader = ImageReader.newInstance(vdWidth, vdHeight, PixelFormat.RGBA_8888, 2);
@@ -537,15 +542,60 @@ public class ScreenCapturePlugin extends Plugin {
         }
     }
 
+    private synchronized void acquireWakeLock() {
+        if (wakeLock != null && wakeLock.isHeld()) return;
+        try {
+            PowerManager pm = (PowerManager) getContext().getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "amusic:screen_capture_hud");
+                wakeLock.acquire(12 * 60 * 60 * 1000L); // up to 12 hours
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private synchronized void releaseWakeLock() {
+        if (wakeLock != null && wakeLock.isHeld()) {
+            try {
+                wakeLock.release();
+            } catch (Exception ignored) {
+            }
+            wakeLock = null;
+        }
+    }
+
     private boolean setupVirtualDisplayForRoot(String pkg) {
         try {
             DisplayManager dm = (DisplayManager) getContext().getSystemService(Context.DISPLAY_SERVICE);
             if (dm == null) return false;
 
-            vdWidth = 720;
-            vdHeight = 1280;
+            // Compact 600x600 size: only captures the app, consumes 80% less memory than full phone screen
+            vdWidth = 600;
+            vdHeight = 600;
             ensureReaderThread();
             imageReader = ImageReader.newInstance(vdWidth, vdHeight, PixelFormat.RGBA_8888, 2);
+            imageReader.setOnImageAvailableListener(reader -> {
+                Image img = null;
+                try {
+                    img = reader.acquireLatestImage();
+                    if (img == null) return;
+                    Bitmap bmp = extractBitmapFromImage(img);
+                    if (bmp != null && !isMostlyBlack(bmp)) {
+                        vdGotValidFrame = true;
+                        storeLatestBitmap(bmp);
+                        buildAndDispatchFrame(bmp, "root-vd", "Đang chụp " + activePkg + " (Màn hình ảo HUD)");
+                        bmp.recycle();
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    if (img != null) {
+                        try {
+                            img.close();
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+            }, readerHandler);
 
             // Try PUBLIC | PRESENTATION first so third-party apps can render on virtual display when supported;
             // fall back to PRESENTATION if ROM denies PUBLIC without system permission.
@@ -554,7 +604,7 @@ public class ScreenCapturePlugin extends Plugin {
                         "AmusicHUD",
                         vdWidth,
                         vdHeight,
-                        320,
+                        280,
                         imageReader.getSurface(),
                         DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC | DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION,
                         null,
@@ -565,7 +615,7 @@ public class ScreenCapturePlugin extends Plugin {
                         "AmusicHUD",
                         vdWidth,
                         vdHeight,
-                        320,
+                        280,
                         imageReader.getSurface(),
                         DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION,
                         null,
@@ -583,7 +633,7 @@ public class ScreenCapturePlugin extends Plugin {
                 String launchComp = resolveMainComponent(pkg);
                 String cmd;
                 if (launchComp != null && !launchComp.isEmpty()) {
-                    cmd = "am start --user 0 --display " + displayId + " -f 0x10000000 -n " + launchComp;
+                    cmd = "am start --user 0 --display " + displayId + " -f 0x18000000 -n " + launchComp;
                 } else {
                     cmd = "am start --user 0 --display " + displayId + " -a android.intent.action.MAIN -c android.intent.category.LAUNCHER " + pkg;
                 }
@@ -611,7 +661,7 @@ public class ScreenCapturePlugin extends Plugin {
         }
         String comp = resolveMainComponent(pkg);
         if (comp != null && !comp.isEmpty()) {
-            runRootCmd("am start --user 0 --display 0 -f 0x10000000 -n " + comp, 4000);
+            runRootCmd("am start --user 0 --display 0 -f 0x18000000 -n " + comp, 4000);
         }
     }
 
@@ -646,6 +696,7 @@ public class ScreenCapturePlugin extends Plugin {
     }
 
     private void startLoop() {
+        acquireWakeLock();
         if (loopTask != null) {
             loopTask.cancel(false);
         }
@@ -654,48 +705,41 @@ public class ScreenCapturePlugin extends Plugin {
             try {
                 Bitmap bmp = null;
                 String statusMsg = "";
+
                 if ("root-vd".equals(activeMode)) {
-                    bmp = grabFromImageReader();
-                    if ((bmp == null || isMostlyBlack(bmp)) && vdDisplayId > 0) {
-                        if (bmp != null) bmp.recycle();
-                        bmp = grabViaRootScreencap(vdDisplayId);
+                    // In root-vd mode, imageReader listener handles incoming frames asynchronously.
+                    // If after 15 seconds no frames ever arrived, fallback to root-screencap.
+                    if (!vdGotValidFrame && System.currentTimeMillis() - vdStartMs > 15000L) {
+                        releaseVirtualDisplayOnly();
+                        activeMode = "root-screencap";
+                        if (!launchedTargetThisSession && activePkg != null && !activePkg.isEmpty()) {
+                            launchAppOnMainDisplay(activePkg);
+                            launchedTargetThisSession = true;
+                        }
                     }
+                    return;
+                }
+
+                if ("root-screencap".equals(activeMode)) {
+                    bmp = grabViaRootScreencap(-1);
                     if (bmp != null && !isMostlyBlack(bmp)) {
-                        vdGotValidFrame = true;
-                        statusMsg = "Đang chụp " + activePkg + " trên màn hình ảo (Root)";
+                        statusMsg = "Đang chụp " + (activePkg.isEmpty() ? "ứng dụng" : activePkg) + " (Root)";
                     } else {
                         if (bmp != null) {
                             bmp.recycle();
                             bmp = null;
                         }
-                        if (!vdGotValidFrame && System.currentTimeMillis() - vdStartMs > 3000) {
-                            releaseVirtualDisplayOnly();
-                            activeMode = "root-screencap";
-                            if (autoLaunch && !launchedTargetThisSession && activePkg != null && !activePkg.isEmpty()) {
-                                launchAppOnMainDisplay(activePkg);
-                                launchedTargetThisSession = true;
+                        // If phone screen is locked or sleeping, wake up or dismiss keyguard with root if capPrivate
+                        if (capPrivate) {
+                            runRootCmd("input keyevent 224 && wm dismiss-keyguard", 1200);
+                        }
+                        // Reuse latest valid frame so Android Auto NEVER goes blank when phone locks!
+                        synchronized (frameLock) {
+                            if (latestRawBitmap != null && !latestRawBitmap.isRecycled()) {
+                                bmp = latestRawBitmap.copy(Bitmap.Config.ARGB_8888, false);
+                                statusMsg = "Giữ hiển thị " + (activePkg.isEmpty() ? "ứng dụng" : activePkg) + " (Đã khóa màn hình)";
                             }
                         }
-                    }
-                }
-
-                if ("root-screencap".equals(activeMode)) {
-                    if (activePkg.isEmpty() || isAppVisibleOnMainDisplay(activePkg)) {
-                        bmp = grabViaRootScreencap(-1);
-                        if (bmp != null && !isMostlyBlack(bmp)) {
-                            statusMsg = "Đang chụp " + activePkg + " trên màn hình (Root)";
-                        } else {
-                            if (bmp != null) {
-                                bmp.recycle();
-                                bmp = null;
-                            }
-                        }
-                    } else {
-                        JSObject info = new JSObject();
-                        info.put("mode", "waiting-app");
-                        info.put("status", "Màn hình ảo bị ROM chặn hiển thị ẩn. Mở " + activePkg + " trên điện thoại để tự chụp.");
-                        notifyListeners("captureFrame", info);
-                        return;
                     }
                 } else if ("projection".equals(activeMode)) {
                     bmp = grabFromImageReader();
@@ -706,29 +750,31 @@ public class ScreenCapturePlugin extends Plugin {
                             bmp.recycle();
                             bmp = null;
                         }
+                        synchronized (frameLock) {
+                            if (latestRawBitmap != null && !latestRawBitmap.isRecycled()) {
+                                bmp = latestRawBitmap.copy(Bitmap.Config.ARGB_8888, false);
+                                statusMsg = "Giữ hiển thị HUD (Đã khóa màn hình)";
+                            }
+                        }
                     }
                 } else if ("accessibility".equals(activeMode)) {
-                    String selfPkg = getContext().getPackageName();
-                    String fgPkg = AmusicCaptureAccessibilityService.getLastWindowPackage();
-                    if (!activePkg.isEmpty() && selfPkg.equals(fgPkg)) {
-                        JSObject info = new JSObject();
-                        info.put("mode", "waiting-app");
-                        info.put("status", "Mở " + activePkg + " trên màn hình để Amusic tự chụp (Trợ năng).");
-                        notifyListeners("captureFrame", info);
-                        return;
-                    }
                     long now = System.currentTimeMillis();
-                    if (now - lastAccCaptureMs < 1150L) {
-                        return;
-                    }
-                    lastAccCaptureMs = now;
-                    bmp = AmusicCaptureAccessibilityService.captureScreenshotBlocking(2000);
-                    if (bmp != null && !isMostlyBlack(bmp)) {
-                        statusMsg = "Đang chụp tự động (Trợ năng - Không hỏi lại)";
-                    } else {
-                        if (bmp != null) {
-                            bmp.recycle();
-                            bmp = null;
+                    if (now - lastAccCaptureMs >= 1150L) {
+                        lastAccCaptureMs = now;
+                        bmp = AmusicCaptureAccessibilityService.captureScreenshotBlocking(2000);
+                        if (bmp != null && !isMostlyBlack(bmp)) {
+                            statusMsg = "Đang chụp tự động (Trợ năng)";
+                        } else {
+                            if (bmp != null) {
+                                bmp.recycle();
+                                bmp = null;
+                            }
+                            synchronized (frameLock) {
+                                if (latestRawBitmap != null && !latestRawBitmap.isRecycled()) {
+                                    bmp = latestRawBitmap.copy(Bitmap.Config.ARGB_8888, false);
+                                    statusMsg = "Giữ hiển thị HUD (Đã khóa màn hình)";
+                                }
+                            }
                         }
                     }
                 }
@@ -744,23 +790,9 @@ public class ScreenCapturePlugin extends Plugin {
         }, 500, intervalMs, TimeUnit.MILLISECONDS);
     }
 
-    private boolean isAppVisibleOnMainDisplay(String pkg) {
-        if (pkg == null || pkg.isEmpty()) return false;
-        RootRes focus = runRootCmd("dumpsys activity activities | grep -E 'ResumedActivity|topResumedActivity|mResumedActivity' | head -n 6", 1500);
-        if (focus.ok && focus.out.contains(pkg)) return true;
-        RootRes win = runRootCmd("dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' | head -n 6", 1500);
-        if (win.ok && win.out.contains(pkg)) return true;
-        RootRes res = runRootCmd("dumpsys window visible-apps | grep -F " + pkg, 1500);
-        return res.ok && res.out.contains(pkg);
-    }
-
-    private Bitmap grabFromImageReader() {
-        ImageReader reader = imageReader;
-        if (reader == null) return null;
-        Image img = null;
+    private Bitmap extractBitmapFromImage(Image img) {
+        if (img == null) return null;
         try {
-            img = reader.acquireLatestImage();
-            if (img == null) return null;
             Image.Plane[] planes = img.getPlanes();
             if (planes == null || planes.length == 0) return null;
 
@@ -779,6 +811,19 @@ public class ScreenCapturePlugin extends Plugin {
             Bitmap cropped = Bitmap.createBitmap(temp, 0, 0, width, height);
             temp.recycle();
             return cropped;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private Bitmap grabFromImageReader() {
+        ImageReader reader = imageReader;
+        if (reader == null) return null;
+        Image img = null;
+        try {
+            img = reader.acquireLatestImage();
+            if (img == null) return null;
+            return extractBitmapFromImage(img);
         } catch (Exception ignored) {
             return null;
         } finally {
@@ -807,7 +852,23 @@ public class ScreenCapturePlugin extends Plugin {
             proc.waitFor();
             byte[] png = bos.toByteArray();
             if (png.length < 128) return null;
-            return BitmapFactory.decodeByteArray(png, 0, png.length);
+
+            // Downsample during decoding to drastically save RAM
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(png, 0, png.length, opts);
+
+            int sample = 1;
+            int maxDim = Math.max(opts.outWidth, opts.outHeight);
+            if (maxDim > 1600) {
+                sample = 4;
+            } else if (maxDim > 800) {
+                sample = 2;
+            }
+            opts.inJustDecodeBounds = false;
+            opts.inSampleSize = sample;
+            opts.inPreferredConfig = Bitmap.Config.RGB_565; // 2 bytes per pixel instead of 4
+            return BitmapFactory.decodeByteArray(png, 0, png.length, opts);
         } catch (Exception ignored) {
             return null;
         } finally {
@@ -846,6 +907,12 @@ public class ScreenCapturePlugin extends Plugin {
             }
             latestRawBitmap = copy;
         }
+    }
+
+    private void buildAndDispatchFrame(Bitmap fullBmp, String mode, String statusMsg) {
+        if (fullBmp == null || fullBmp.isRecycled()) return;
+        JSObject payload = buildFramePayload(fullBmp, mode, statusMsg);
+        notifyListeners("captureFrame", payload);
     }
 
     private JSObject buildFramePayload(Bitmap fullBmp, String mode, String statusMsg) {
@@ -928,11 +995,15 @@ public class ScreenCapturePlugin extends Plugin {
         bandScaled.recycle();
 
         if (includeRaw) {
-            int rawW = 450;
-            int rawH = Math.max(200, (int) Math.round((double) H / W * rawW));
-            Bitmap previewScaled = Bitmap.createScaledBitmap(fullBmp, rawW, rawH, true);
-            out.put("rawDataUrl", bitmapToJpegDataUrl(previewScaled, 72));
-            previewScaled.recycle();
+            long now = System.currentTimeMillis();
+            if (now - lastRawPayloadMs > 2500L) {
+                lastRawPayloadMs = now;
+                int rawW = 320;
+                int rawH = Math.max(160, (int) Math.round((double) H / W * rawW));
+                Bitmap previewScaled = Bitmap.createScaledBitmap(fullBmp, rawW, rawH, true);
+                out.put("rawDataUrl", bitmapToJpegDataUrl(previewScaled, 50));
+                previewScaled.recycle();
+            }
         }
         return out;
     }
@@ -956,7 +1027,10 @@ public class ScreenCapturePlugin extends Plugin {
         capturing = false;
         activeMode = "stopped";
         vdDisplayId = -1;
-        AutoBridge.get().clearWynArt();
+        releaseWakeLock();
+        if (stopService) {
+            AutoBridge.get().clearWynArt();
+        }
         if (loopTask != null) {
             loopTask.cancel(false);
             loopTask = null;

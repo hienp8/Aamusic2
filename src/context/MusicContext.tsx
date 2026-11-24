@@ -1138,9 +1138,9 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     });
   }, [queue, current?.id, shuffle, repeatMode, Math.floor(positionMs / 2000)]);
 
-  // Browser MediaSession API & Android Auto / Notification (shows synced lyric line or pinyin if lockLyrics & notifPinyin enabled!)
+  // Browser MediaSession API & Android Auto / Notification (shows synced lyric line or pinyin if available & notifPinyin enabled)
   const activeLyricLine = useMemo(() => {
-    if (!settings.lockLyrics || lyricLines.length === 0) return '';
+    if (lyricLines.length === 0) return '';
     const pos = positionMs + lyricOffsetMs;
     let found = '';
     let foundExtras: string[] = [];
