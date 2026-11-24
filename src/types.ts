@@ -114,6 +114,7 @@ export type DownloadQuality = '320' | '128' | 'best';
 
 export interface AppSettings {
   lockLyrics: boolean;
+  notifPinyin: boolean;
   notifExtra: 'shuffle' | 'repeat';
   deepseekKey: string;
   dsAuto: boolean;

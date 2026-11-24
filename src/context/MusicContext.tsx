@@ -20,7 +20,7 @@ import { AndroidAuto } from '../lib/nativeAuto';
 import { LocalMusic, base64ToBytes, bytesToBase64, isNativeAndroid, type NativeScannedSong } from '../lib/nativeMusic';
 import { ScreenCapture, type CaptureConfigInput, type InstalledAppInfo } from '../lib/nativeCapture';
 import { Net } from '../lib/net';
-import { ensurePinyinInLyrics } from '../lib/pinyinLyrics';
+import { ensurePinyinInLyrics, isPinyinLine, zhToPinyinLine } from '../lib/pinyinLyrics';
 import {
   buildPlayableStreamUrl,
   downloadOnlineNative,
@@ -1138,17 +1138,39 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     });
   }, [queue, current?.id, shuffle, repeatMode, Math.floor(positionMs / 2000)]);
 
-  // Browser MediaSession API (shows synced lyric line in artist slot if lockLyrics enabled!)
+  // Browser MediaSession API & Android Auto / Notification (shows synced lyric line or pinyin if lockLyrics & notifPinyin enabled!)
   const activeLyricLine = useMemo(() => {
     if (!settings.lockLyrics || lyricLines.length === 0) return '';
     const pos = positionMs + lyricOffsetMs;
     let found = '';
-    for (const l of lyricLines) {
-      if (l.timeMs <= pos + 150) found = l.text;
-      else break;
+    let foundExtras: string[] = [];
+    for (let i = 0; i < lyricLines.length; i++) {
+      const l = lyricLines[i];
+      if (l.timeMs <= pos + 150) {
+        found = l.text;
+        foundExtras = l.extras || [];
+        if (settings.notifPinyin && i + 1 < lyricLines.length && Math.abs(lyricLines[i + 1].timeMs - l.timeMs) < 100) {
+          const nextText = lyricLines[i + 1].text;
+          if (isPinyinLine(nextText) || !hasHan(nextText)) {
+            found = nextText;
+          }
+        }
+        if (settings.notifPinyin && foundExtras.length > 0) {
+          const pyExtra = foundExtras.find((ex) => isPinyinLine(ex) || !hasHan(ex));
+          if (pyExtra) {
+            found = pyExtra;
+          }
+        }
+        if (settings.notifPinyin && hasHan(found)) {
+          const genPy = zhToPinyinLine(found);
+          if (genPy) found = genPy;
+        }
+      } else {
+        break;
+      }
     }
     return found;
-  }, [settings.lockLyrics, lyricLines, positionMs, lyricOffsetMs]);
+  }, [settings.lockLyrics, settings.notifPinyin, lyricLines, positionMs, lyricOffsetMs]);
 
   useEffect(() => {
     if (!('mediaSession' in navigator) || !current) return;

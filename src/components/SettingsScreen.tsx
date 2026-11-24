@@ -223,6 +223,11 @@ export const SettingsScreen: React.FC = () => {
             checked={settings.lockLyrics}
             onChange={(v) => updateSettings({ lockLyrics: v })}
           />
+          <CheckRow
+            text="Hiển thị phiên âm Pinyin thay cho chữ Hán trên thông báo & Android Auto"
+            checked={settings.notifPinyin}
+            onChange={(v) => updateSettings({ notifPinyin: v })}
+          />
           <p className="text-xs text-[#8B93A1]">
             Nút phụ trên thông báo (ngoài yêu thích và điều khiển phát, Android chỉ cho tối đa 5 nút):
           </p>

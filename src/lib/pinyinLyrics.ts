@@ -197,18 +197,17 @@ export function ensurePinyinInLyrics(text: string): string {
       out.push(cur);
       if (!trimmed || !hasHan(trimmed)) continue;
 
-      // Check next non-empty line(s) for existing Pinyin
-      let nextPinyinExists = false;
+      let nextSublineExists = false;
       for (let j = i + 1; j < lines.length && j <= i + 2; j++) {
         const nxt = lines[j].trim();
         if (!nxt) continue;
         if (hasHan(nxt)) break;
-        if (isPinyinLine(nxt)) {
-          nextPinyinExists = true;
+        if (!LRC_META_TAG_RE.test(nxt)) {
+          nextSublineExists = true;
           break;
         }
       }
-      if (!nextPinyinExists) {
+      if (!nextSublineExists) {
         const py = zhToPinyinLine(trimmed);
         if (py) out.push(py);
       }
@@ -216,7 +215,6 @@ export function ensurePinyinInLyrics(text: string): string {
     return out.join('\n').trimEnd();
   }
 
-  // Synced LRC mode: group adjacent lines sharing the same timestamp
   const parsedLines = lines.map((raw) => {
     const trimmed = raw.trim();
     const m = TS_PREFIX_RE.exec(trimmed);
@@ -238,11 +236,10 @@ export function ensurePinyinInLyrics(text: string): string {
     };
   });
 
-  // Collect which timestamps already contain a Pinyin line anywhere at that timestamp
-  const hasPinyinAtTime = new Set<number>();
+  const hasSublineAtTime = new Set<number>();
   for (const item of parsedLines) {
-    if (item.isTimed && item.timeMs !== null && item.content && isPinyinLine(item.content)) {
-      hasPinyinAtTime.add(item.timeMs);
+    if (item.isTimed && item.timeMs !== null && item.content && !hasHan(item.content) && !LRC_META_TAG_RE.test(item.content)) {
+      hasSublineAtTime.add(item.timeMs);
     }
   }
 
@@ -252,30 +249,30 @@ export function ensurePinyinInLyrics(text: string): string {
     out.push(item.raw);
 
     if (!item.isTimed) {
-      // Handle untimed Chinese lines that might sit inside a mixed LRC file (ignoring LRC metadata tags)
       if (item.content && !LRC_META_TAG_RE.test(item.content) && hasHan(item.content)) {
         const nextRaw = parsedLines[i + 1];
-        if (!nextRaw || (!nextRaw.isTimed && !hasHan(nextRaw.content) && !isPinyinLine(nextRaw.content))) {
+        if (!nextRaw || (!nextRaw.isTimed && !hasHan(nextRaw.content) && !LRC_META_TAG_RE.test(nextRaw.content))) {
+          // subline exists
+        } else {
           const py = zhToPinyinLine(item.content);
-          if (py && !(nextRaw && isPinyinLine(nextRaw.content))) out.push(py);
+          if (py) out.push(py);
         }
       }
       continue;
     }
 
     if (item.timeMs === null || !item.content || !hasHan(item.content)) continue;
-    if (hasPinyinAtTime.has(item.timeMs)) continue;
+    if (hasSublineAtTime.has(item.timeMs)) continue;
 
-    // Also inspect next non-empty line in case its tag differs slightly or has matching prefix
     const next = parsedLines[i + 1];
-    if (next && next.isTimed && next.timeMs === item.timeMs && isPinyinLine(next.content)) {
+    if (next && next.isTimed && next.timeMs === item.timeMs && !hasHan(next.content) && !LRC_META_TAG_RE.test(next.content)) {
       continue;
     }
 
     const py = zhToPinyinLine(item.content);
     if (py) {
       out.push(`${item.prefix}${py}`);
-      hasPinyinAtTime.add(item.timeMs);
+      hasSublineAtTime.add(item.timeMs);
     }
   }
 
