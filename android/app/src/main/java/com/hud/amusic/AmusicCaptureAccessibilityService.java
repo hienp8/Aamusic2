@@ -79,6 +79,22 @@ public class AmusicCaptureAccessibilityService extends AccessibilityService {
         return Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && sInstance != null;
     }
 
+    public static boolean launchPackage(String pkg) {
+        if (pkg == null || pkg.isEmpty()) return false;
+        Context ctx = sInstance;
+        if (ctx == null) return false;
+        try {
+            android.content.Intent launch = ctx.getPackageManager().getLaunchIntentForPackage(pkg);
+            if (launch != null) {
+                launch.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK | android.content.Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+                ctx.startActivity(launch);
+                return true;
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
     public static boolean isServiceEnabled(Context ctx) {
         if (sInstance != null) return true;
         if (ctx == null) return false;

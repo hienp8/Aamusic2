@@ -2691,6 +2691,15 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       notifExtra: settings.notifExtra,
       capEnabled: settings.capEnabled,
       capAlways: settings.capAlways,
+      capPrivate: settings.capPrivate,
+      capPkg: settings.capPkg,
+      capBand: settings.capBand,
+      capX: settings.capX,
+      capY: settings.capY,
+      capS: settings.capS,
+      capRx: settings.capRx,
+      capRy: settings.capRy,
+      capRw: settings.capRw,
     }).catch(() => {});
   }, [
     current,
@@ -2706,6 +2715,15 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     settings.notifExtra,
     settings.capEnabled,
     settings.capAlways,
+    settings.capPrivate,
+    settings.capPkg,
+    settings.capBand,
+    settings.capX,
+    settings.capY,
+    settings.capS,
+    settings.capRx,
+    settings.capRy,
+    settings.capRw,
     getTitle,
     getArtist,
     getAlbum,
@@ -2762,6 +2780,12 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       toggleShuffle();
     } else if (ev.action === 'repeat') {
       cycleRepeat();
+    } else if (ev.action === 'disconnectExit') {
+      engineRef.current?.pause();
+      setIsPlaying(false);
+      setCapRunning(false);
+      autoCapKeyRef.current = '';
+      setCapDiag('Đã ngắt kết nối Android Auto — đã dừng nhạc và tắt app tốc độ');
     } else if (ev.action === 'playMediaId' && ev.mediaId) {
       const cleanId = ev.mediaId.startsWith('song:') ? ev.mediaId.slice(5) : ev.mediaId;
       const idxInQueue = queue.findIndex((s) => s.id === cleanId || s.nativeUri === cleanId || s.path === cleanId);

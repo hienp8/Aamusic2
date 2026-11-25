@@ -274,7 +274,7 @@ export const SettingsScreen: React.FC = () => {
             Chụp màn hình app tốc độ / dẫn đường (Maps, Vietmap, app tốc độ...) rồi cắt thành 2 kiểu: ảnh vuông 1:1 (hiển thị Full) và dải chữ nhật ngang 2:1 (khi có thông báo tự thu nhỏ còn 1 nửa).
           </p>
           <CheckRow
-            text="Chỉ tự mở app tốc độ & chụp khi kết nối Android Auto"
+            text="Tự mở app tốc độ (chạy ẩn), liên tục chụp thay ảnh bìa khi kết nối Android Auto — và tự thoát app + dừng nhạc khi ngắt kết nối"
             checked={settings.capEnabled}
             onChange={(v) => updateSettings({ capEnabled: v })}
           />
@@ -284,7 +284,7 @@ export const SettingsScreen: React.FC = () => {
             onChange={(v) => updateSettings({ capAlways: v })}
           />
           <CheckRow
-            text="Màn hình ảo riêng tư (giữ hình khi khoá máy, cần quyền Root)"
+            text="Ưu tiên chạy ẩn app tốc độ trên màn hình ảo (Root) & giữ hiển thị khi khoá máy"
             checked={settings.capPrivate}
             onChange={(v) => updateSettings({ capPrivate: v })}
           />
@@ -752,7 +752,7 @@ export const SettingsScreen: React.FC = () => {
                         key={app.pkg}
                         type="button"
                         onClick={() => {
-                          updateSettings({ capPkg: app.pkg, capLabel: app.label });
+                          updateSettings({ capPkg: app.pkg, capLabel: app.label, capEnabled: true });
                           if (!settings.capPkg) setSpeedAppPreset();
                           setPickingApp(false);
                         }}
@@ -782,7 +782,7 @@ export const SettingsScreen: React.FC = () => {
                 onClick={() => {
                   const pkg = customPkg.trim();
                   if (!pkg) return;
-                  updateSettings({ capPkg: pkg, capLabel: pkg });
+                  updateSettings({ capPkg: pkg, capLabel: pkg, capEnabled: true });
                   setPickingApp(false);
                 }}
               >

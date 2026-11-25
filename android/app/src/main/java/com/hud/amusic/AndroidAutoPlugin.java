@@ -1,5 +1,6 @@
 package com.hud.amusic;
 
+import android.app.Activity;
 import android.content.Intent;
 import android.os.Build;
 import android.util.Base64;
@@ -84,9 +85,26 @@ public class AndroidAutoPlugin extends Plugin implements AutoBridge.Listener {
         snap.lyricLine = call.getString("lyricLine", "");
         snap.notifExtra = call.getString("notifExtra", "shuffle");
         Boolean capEn = call.getBoolean("capEnabled");
-        snap.capEnabled = capEn != null && capEn;
+        snap.capEnabled = capEn == null || capEn;
         Boolean capAlw = call.getBoolean("capAlways");
         snap.capAlways = capAlw != null && capAlw;
+        Boolean capPriv = call.getBoolean("capPrivate");
+        snap.capPrivate = capPriv == null || capPriv;
+        snap.capPkg = call.getString("capPkg", "");
+        Boolean capBand = call.getBoolean("capBand");
+        snap.capBand = capBand == null || capBand;
+        Double capX = call.getDouble("capX");
+        snap.capX = capX != null ? capX : 26.0;
+        Double capY = call.getDouble("capY");
+        snap.capY = capY != null ? capY : 14.0;
+        Double capS = call.getDouble("capS");
+        snap.capS = capS != null ? capS : 72.0;
+        Double capRx = call.getDouble("capRx");
+        snap.capRx = capRx != null ? capRx : 26.0;
+        Double capRy = call.getDouble("capRy");
+        snap.capRy = capRy != null ? capRy : 23.0;
+        Double capRw = call.getDouble("capRw");
+        snap.capRw = capRw != null ? capRw : 70.0;
         snap.fromFallback = false;
 
         AutoBridge.get().updatePlayback(snap);
@@ -181,5 +199,23 @@ public class AndroidAutoPlugin extends Plugin implements AutoBridge.Listener {
 
     @Override
     public void onWynArtUpdated() {
+    }
+
+    @Override
+    public void onExitRequested() {
+        JSObject ev = new JSObject();
+        ev.put("action", "disconnectExit");
+        ev.put("mediaId", "");
+        ev.put("seekPosMs", -1);
+        notifyListeners("aaAction", ev);
+        Activity act = getActivity();
+        if (act != null) {
+            act.runOnUiThread(() -> {
+                try {
+                    act.finishAndRemoveTask();
+                } catch (Exception ignored) {
+                }
+            });
+        }
     }
 }

@@ -5,10 +5,12 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.UiModeManager;
+import android.content.BroadcastReceiver;
 import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.Bitmap;
@@ -112,6 +114,9 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
 
     private CarConnection carConnection;
     private Observer<Integer> carConnectionObserver;
+    private BroadcastReceiver carModeReceiver;
+    private volatile boolean wasAaConnected = false;
+    private Runnable pendingDisconnectTask = null;
     private final List<AutoBridge.TrackEntry> fallbackStoreTracks = new ArrayList<>();
 
     private final Runnable fallbackTicker = new Runnable() {
@@ -157,8 +162,13 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
         mediaSession.setCallback(new SessionCallback());
         setSessionToken(mediaSession.getSessionToken());
 
+        HudCaptureManager.get(getApplicationContext());
         AutoBridge.get().addListener(this);
         observeCarConnection();
+        if (AutoBridge.get().isAaConnected()) {
+            wasAaConnected = true;
+            triggerAutoHudOnConnect();
+        }
         refreshSessionAndNotification();
     }
 
@@ -195,8 +205,19 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
         cancelPendingVerify();
         if (mainHandler != null) {
             mainHandler.removeCallbacks(fallbackTicker);
+            if (pendingDisconnectTask != null) {
+                mainHandler.removeCallbacks(pendingDisconnectTask);
+                pendingDisconnectTask = null;
+            }
         }
         AutoBridge.get().removeListener(this);
+        if (carModeReceiver != null) {
+            try {
+                unregisterReceiver(carModeReceiver);
+            } catch (Exception ignored) {
+            }
+            carModeReceiver = null;
+        }
         if (carConnection != null && carConnectionObserver != null) {
             try {
                 carConnection.getType().removeObserver(carConnectionObserver);
@@ -238,6 +259,30 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
             }
         } catch (Exception ignored) {
         }
+
+        try {
+            carModeReceiver = new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    if (intent == null) return;
+                    String act = intent.getAction();
+                    if (UiModeManager.ACTION_ENTER_CAR_MODE.equals(act)) {
+                        AutoBridge.get().updateConnectionSignals(true, null, "ui-mode-enter");
+                    } else if (UiModeManager.ACTION_EXIT_CAR_MODE.equals(act)) {
+                        AutoBridge.get().updateConnectionSignals(false, null, "ui-mode-exit");
+                    }
+                }
+            };
+            IntentFilter filter = new IntentFilter();
+            filter.addAction(UiModeManager.ACTION_ENTER_CAR_MODE);
+            filter.addAction(UiModeManager.ACTION_EXIT_CAR_MODE);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(carModeReceiver, filter, Context.RECEIVER_EXPORTED);
+            } else {
+                registerReceiver(carModeReceiver, filter);
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     private boolean isCarPackage(String pkg) {
@@ -256,6 +301,10 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
         AutoBridge.get().init(getApplicationContext());
         if (isCarPackage(clientPackageName)) {
             AutoBridge.get().updateConnectionSignals(null, true, "browser:" + clientPackageName);
+            if (AutoBridge.get().isAaConnected()) {
+                wasAaConnected = true;
+                triggerAutoHudOnConnect();
+            }
         }
         Bundle extras = new Bundle();
         extras.putBoolean("android.media.browse.SEARCH_SUPPORTED", true);
@@ -353,30 +402,10 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
         List<String> favs = AutoBridge.get().getFavoriteIdsCopy();
         Map<String, List<String>> pls = AutoBridge.get().getPlaylistsCopy();
 
-        if (ROOT_ID.equals(parentId)) {
-            out.add(toBrowsableItem(NODE_ALL, "Tất cả bài hát", all.size() + " bài hát"));
-            out.add(toBrowsableItem(NODE_FAV, "Yêu thích", favs.size() + " bài đã thả tim"));
-            out.add(toBrowsableItem(NODE_PLAYLISTS, "Playlist", pls.size() + " danh sách phát"));
-            out.add(toBrowsableItem(NODE_ARTISTS, "Nghệ sĩ", "Duyệt theo ca sĩ"));
-            return out;
-        }
-
-        if (NODE_ALL.equals(parentId)) {
-            if (all.size() <= 100) {
-                for (AutoBridge.TrackEntry t : all) {
-                    out.add(toPlayableItem(t));
-                }
-            } else {
-                int totalPages = (all.size() + PAGE_SIZE - 1) / PAGE_SIZE;
-                for (int p = 0; p < totalPages && p < 40; p++) {
-                    int start = p * PAGE_SIZE;
-                    int end = Math.min(all.size(), start + PAGE_SIZE);
-                    out.add(toBrowsableItem(
-                            "page:" + p,
-                            "Danh sách " + (start + 1) + " – " + end,
-                            (end - start) + " bài hát"
-                    ));
-                }
+        if (ROOT_ID.equals(parentId) || NODE_ALL.equals(parentId)) {
+            int limit = Math.min(all.size(), 450);
+            for (int i = 0; i < limit; i++) {
+                out.add(toPlayableItem(all.get(i)));
             }
             return out;
         }
@@ -901,9 +930,60 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
         }
     }
 
+    private void triggerAutoHudOnConnect() {
+        AutoBridge.StateSnapshot st = AutoBridge.get().getPlaybackCopy();
+        if ((st.capEnabled || st.capAlways) && st.capPkg != null && !st.capPkg.trim().isEmpty()) {
+            HudCaptureManager.get(getApplicationContext()).startFromServiceAuto();
+        }
+    }
+
     @Override
     public void onConnectionChanged(boolean connected, String reason) {
+        if (mainHandler != null && pendingDisconnectTask != null) {
+            mainHandler.removeCallbacks(pendingDisconnectTask);
+            pendingDisconnectTask = null;
+        }
+        if (connected) {
+            wasAaConnected = true;
+            triggerAutoHudOnConnect();
+            refreshSessionAndNotification();
+            return;
+        }
+
         refreshSessionAndNotification();
+        if (!wasAaConnected) return;
+
+        // Pause audio immediately on Android Auto disconnect
+        dispatchTransport("pause", "", -1);
+        if (fallbackActive && fallbackPlayer != null) {
+            try {
+                if (fallbackPlayer.isPlaying()) {
+                    fallbackPlayer.pause();
+                }
+                updateFallbackSnapshot(false);
+            } catch (Exception ignored) {
+            }
+        }
+
+        Runnable task = () -> {
+            pendingDisconnectTask = null;
+            if (AutoBridge.get().isAaConnected()) return;
+            wasAaConnected = false;
+            HudCaptureManager.get(getApplicationContext()).stopAndKillTargetApp();
+            cancelPendingVerify();
+            releaseFallbackPlayer();
+            abandonAudioFocus();
+            releaseWakeLock();
+            AutoBridge.get().requestAppExit();
+            stopForegroundSafe(true);
+            stopSelf();
+        };
+        pendingDisconnectTask = task;
+        if (mainHandler != null) {
+            mainHandler.postDelayed(task, 1200L);
+        } else {
+            task.run();
+        }
     }
 
     @Override
@@ -938,15 +1018,16 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
         mainHandler.post(() -> {
             notifyChildrenChanged(ROOT_ID);
             notifyChildrenChanged(NODE_ALL);
-            notifyChildrenChanged(NODE_FAV);
-            notifyChildrenChanged(NODE_PLAYLISTS);
-            notifyChildrenChanged(NODE_ARTISTS);
         });
     }
 
     @Override
     public void onWynArtUpdated() {
         refreshSessionAndNotification();
+    }
+
+    @Override
+    public void onExitRequested() {
     }
 
     private void refreshSessionAndNotification() {

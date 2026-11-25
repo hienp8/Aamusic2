@@ -6,7 +6,18 @@ export interface AndroidAutoState {
 }
 
 export interface AndroidAutoActionEvent {
-  action: 'play' | 'pause' | 'togglePlay' | 'next' | 'prev' | 'seek' | 'fav' | 'shuffle' | 'repeat' | 'playMediaId';
+  action:
+    | 'play'
+    | 'pause'
+    | 'togglePlay'
+    | 'next'
+    | 'prev'
+    | 'seek'
+    | 'fav'
+    | 'shuffle'
+    | 'repeat'
+    | 'playMediaId'
+    | 'disconnectExit';
   mediaId?: string;
   seekPosMs?: number;
 }
@@ -36,6 +47,15 @@ export interface AndroidAutoPluginInterface {
     notifExtra: string;
     capEnabled: boolean;
     capAlways: boolean;
+    capPrivate?: boolean;
+    capPkg?: string;
+    capBand?: boolean;
+    capX?: number;
+    capY?: number;
+    capS?: number;
+    capRx?: number;
+    capRy?: number;
+    capRw?: number;
   }): Promise<void>;
   syncLibrary(opts: {
     tracks: Array<{

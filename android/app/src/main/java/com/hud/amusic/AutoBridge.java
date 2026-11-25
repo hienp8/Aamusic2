@@ -47,8 +47,17 @@ public final class AutoBridge {
         public boolean lockLyrics = true;
         public String lyricLine = "";
         public String notifExtra = "shuffle";
-        public boolean capEnabled = false;
+        public boolean capEnabled = true;
         public boolean capAlways = false;
+        public boolean capPrivate = true;
+        public String capPkg = "";
+        public boolean capBand = true;
+        public double capX = 26;
+        public double capY = 14;
+        public double capS = 72;
+        public double capRx = 26;
+        public double capRy = 23;
+        public double capRw = 70;
         public boolean fromFallback = false;
     }
 
@@ -58,6 +67,7 @@ public final class AutoBridge {
         void onPlaybackSnapshotUpdated();
         void onLibraryUpdated();
         void onWynArtUpdated();
+        void onExitRequested();
     }
 
     private static final AutoBridge INSTANCE = new AutoBridge();
@@ -75,6 +85,7 @@ public final class AutoBridge {
     private volatile boolean aaConnected = false;
     private volatile boolean carConnActive = false;
     private volatile boolean carBrowserActive = false;
+    private volatile long carBrowserAtMs = 0L;
     private volatile String aaReason = "disconnected";
 
     private final Object stateLock = new Object();
@@ -147,8 +158,22 @@ public final class AutoBridge {
     }
 
     public synchronized void updateConnectionSignals(Boolean carConn, Boolean browserActive, String reason) {
-        if (carConn != null) this.carConnActive = carConn;
-        if (browserActive != null) this.carBrowserActive = browserActive;
+        boolean wasCarConn = this.carConnActive;
+        if (carConn != null) {
+            this.carConnActive = carConn;
+            if (!carConn) {
+                // CarConnection authoritative disconnect: clear stale carBrowserActive so aaConnected turns false
+                if (wasCarConn || System.currentTimeMillis() - this.carBrowserAtMs > 2500L) {
+                    this.carBrowserActive = false;
+                }
+            }
+        }
+        if (browserActive != null) {
+            this.carBrowserActive = browserActive;
+            if (browserActive) {
+                this.carBrowserAtMs = System.currentTimeMillis();
+            }
+        }
         boolean next = this.carConnActive || this.carBrowserActive;
         if (reason != null && !reason.isEmpty()) {
             this.aaReason = next ? reason : "disconnected";
@@ -163,6 +188,15 @@ public final class AutoBridge {
                     l.onConnectionChanged(next, this.aaReason);
                 } catch (Exception ignored) {
                 }
+            }
+        }
+    }
+
+    public void requestAppExit() {
+        for (Listener l : listeners) {
+            try {
+                l.onExitRequested();
+            } catch (Exception ignored) {
             }
         }
     }
@@ -183,7 +217,7 @@ public final class AutoBridge {
         synchronized (stateLock) {
             state = next;
         }
-        if (appContext != null && !next.songId.isEmpty()) {
+        if (appContext != null) {
             persistState(appContext, next);
         }
         for (Listener l : listeners) {
@@ -194,28 +228,70 @@ public final class AutoBridge {
         }
     }
 
+    public void saveHudConfig(
+            String pkg,
+            boolean capPrivate,
+            boolean capBand,
+            double capX,
+            double capY,
+            double capS,
+            double capRx,
+            double capRy,
+            double capRw
+    ) {
+        StateSnapshot snap;
+        synchronized (stateLock) {
+            state.capPrivate = capPrivate;
+            if (pkg != null) state.capPkg = pkg;
+            state.capBand = capBand;
+            state.capX = capX;
+            state.capY = capY;
+            state.capS = capS;
+            state.capRx = capRx;
+            state.capRy = capRy;
+            state.capRw = capRw;
+            snap = copyStateLocked();
+        }
+        if (appContext != null) {
+            persistState(appContext, snap);
+        }
+    }
+
+    private StateSnapshot copyStateLocked() {
+        StateSnapshot s = new StateSnapshot();
+        s.songId = state.songId;
+        s.title = state.title;
+        s.artist = state.artist;
+        s.album = state.album;
+        s.coverUri = state.coverUri;
+        s.artworkUrl = state.artworkUrl;
+        s.durationMs = state.durationMs;
+        s.positionMs = state.positionMs;
+        s.isPlaying = state.isPlaying;
+        s.isFav = state.isFav;
+        s.shuffle = state.shuffle;
+        s.repeatMode = state.repeatMode;
+        s.lockLyrics = state.lockLyrics;
+        s.lyricLine = state.lyricLine;
+        s.notifExtra = state.notifExtra;
+        s.capEnabled = state.capEnabled;
+        s.capAlways = state.capAlways;
+        s.capPrivate = state.capPrivate;
+        s.capPkg = state.capPkg;
+        s.capBand = state.capBand;
+        s.capX = state.capX;
+        s.capY = state.capY;
+        s.capS = state.capS;
+        s.capRx = state.capRx;
+        s.capRy = state.capRy;
+        s.capRw = state.capRw;
+        s.fromFallback = state.fromFallback;
+        return s;
+    }
+
     public StateSnapshot getPlaybackCopy() {
         synchronized (stateLock) {
-            StateSnapshot s = new StateSnapshot();
-            s.songId = state.songId;
-            s.title = state.title;
-            s.artist = state.artist;
-            s.album = state.album;
-            s.coverUri = state.coverUri;
-            s.artworkUrl = state.artworkUrl;
-            s.durationMs = state.durationMs;
-            s.positionMs = state.positionMs;
-            s.isPlaying = state.isPlaying;
-            s.isFav = state.isFav;
-            s.shuffle = state.shuffle;
-            s.repeatMode = state.repeatMode;
-            s.lockLyrics = state.lockLyrics;
-            s.lyricLine = state.lyricLine;
-            s.notifExtra = state.notifExtra;
-            s.capEnabled = state.capEnabled;
-            s.capAlways = state.capAlways;
-            s.fromFallback = state.fromFallback;
-            return s;
+            return copyStateLocked();
         }
     }
 
@@ -323,6 +399,15 @@ public final class AutoBridge {
             o.put("notifExtra", s.notifExtra);
             o.put("capEnabled", s.capEnabled);
             o.put("capAlways", s.capAlways);
+            o.put("capPrivate", s.capPrivate);
+            o.put("capPkg", s.capPkg);
+            o.put("capBand", s.capBand);
+            o.put("capX", s.capX);
+            o.put("capY", s.capY);
+            o.put("capS", s.capS);
+            o.put("capRx", s.capRx);
+            o.put("capRy", s.capRy);
+            o.put("capRw", s.capRw);
             SharedPreferences sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
             sp.edit().putString(KEY_STATE_JSON, o.toString()).apply();
         } catch (Exception ignored) {
@@ -363,8 +448,17 @@ public final class AutoBridge {
                         state.repeatMode = o.optString("repeatMode", "off");
                         state.lockLyrics = o.optBoolean("lockLyrics", true);
                         state.notifExtra = o.optString("notifExtra", "shuffle");
-                        state.capEnabled = o.optBoolean("capEnabled", false);
+                        state.capEnabled = o.optBoolean("capEnabled", true);
                         state.capAlways = o.optBoolean("capAlways", false);
+                        state.capPrivate = o.optBoolean("capPrivate", true);
+                        state.capPkg = o.optString("capPkg", "");
+                        state.capBand = o.optBoolean("capBand", true);
+                        state.capX = o.optDouble("capX", 26);
+                        state.capY = o.optDouble("capY", 14);
+                        state.capS = o.optDouble("capS", 72);
+                        state.capRx = o.optDouble("capRx", 26);
+                        state.capRy = o.optDouble("capRy", 23);
+                        state.capRw = o.optDouble("capRw", 70);
                     }
                 }
             }

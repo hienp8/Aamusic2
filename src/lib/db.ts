@@ -211,7 +211,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   webSrc: true,
   streams: 'VOV Giao thông HN|https://stream.vovmedia.vn/vovgt-hn\nLofi Chill Radio|https://stream.zeno.fm/0r0xa792kwzuv',
   dlQuality: '320',
-  capEnabled: false,
+  capEnabled: true,
   capAlways: false,
   capPrivate: true,
   capPkg: '',
