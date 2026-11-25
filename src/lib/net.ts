@@ -46,6 +46,7 @@ export interface TrackSuggestionOutcome {
   candidates: TrackSearchResult[];
   hanTitleHint?: string;
   hanArtistHint?: string;
+  verifiedChinese?: boolean;
 }
 
 interface CandidateItem extends TrackSearchResult {
@@ -175,6 +176,38 @@ function scoreFieldMatch(
           // Require all-word match for full score, partial proportional otherwise
           const tokScore = Math.round(overlap * tokBase);
           best = Math.max(best, tokScore);
+        }
+      }
+    }
+  }
+  return best;
+}
+
+// Stricter scorer for machine-translated Chinese->Vietnamese glosses so unrelated words like "của tôi" or "đen" never falsely match Vietnamese songs
+function scoreGlossMatch(inputs: string[], glosses: string[]): number {
+  let best = 0;
+  for (const rawIn of inputs) {
+    const nIn = normCompare(rawIn);
+    if (!nIn || hasHan(rawIn)) continue;
+    const wIn = tokenizeWords(rawIn).filter((w) => w.length >= 2);
+    for (const rawG of glosses) {
+      const nG = normCompare(rawG);
+      if (!nG) continue;
+      if (nIn === nG) {
+        best = Math.max(best, 86);
+        continue;
+      }
+      const wG = tokenizeWords(rawG).filter((w) => w.length >= 2);
+      if (wIn.length >= 2 && wG.length >= 2) {
+        const setG = new Set(wG);
+        let hit = 0;
+        for (const w of wIn) {
+          if (setG.has(w)) hit++;
+        }
+        const denom = Math.max(wIn.length, wG.length);
+        const overlap = denom > 0 ? hit / denom : 0;
+        if (hit >= 2 && overlap >= 0.72) {
+          best = Math.max(best, Math.min(72, Math.round(overlap * 74)));
         }
       }
     }
@@ -429,47 +462,68 @@ export const Net = {
       }
     }
 
-    const expandCandidateForms = (s: string): string[] => {
-      const forms = extractParts(s);
+    const expandCandidateForms = (s: string): { primary: string[]; gloss: string[] } => {
+      const primary = extractParts(s);
+      const gloss: string[] = [];
       const h = extractHanRuns(s);
       const z = h ? zhLookup.get(h) : undefined;
-      if (z?.py) forms.push(z.py);
-      if (z?.vi) forms.push(z.vi);
-      return Array.from(new Set(forms));
+      if (z?.py) primary.push(z.py);
+      if (z?.vi) gloss.push(z.vi);
+      return {
+        primary: Array.from(new Set(primary)),
+        gloss: Array.from(new Set(gloss)),
+      };
     };
 
     const queryTargets = queryParts.length > 0 ? queryParts : inputTitles;
+    const inputHasHan = hasHan(rawTitle) || hasHan(rawArtist) || hasHan(rawQuery);
+    const inputLooksVi =
+      !inputHasHan && (isVietnameseText(rawTitle) || isVietnameseText(rawArtist) || isVietnameseText(rawQuery));
 
     const scored = pool.map((c) => {
-      const cTitleForms = expandCandidateForms(c.title);
-      const cArtistForms = expandCandidateForms(c.artist);
+      const tForms = expandCandidateForms(c.title);
+      const aForms = expandCandidateForms(c.artist);
+      const cTitleForms = tForms.primary;
+      const cArtistForms = aForms.primary;
       const cCombinedForms = Array.from(new Set([...cTitleForms, ...cArtistForms]));
+
+      const scoreWithGloss = (inputs: string[], primary: string[], gloss: string[]) => {
+        const pScore = scoreFieldMatch(inputs, primary);
+        const gScore = scoreGlossMatch(inputs, gloss);
+        return { score: Math.max(pScore, gScore), glossOnly: gScore > pScore && pScore < 45 };
+      };
 
       let titleScore = 0;
       let artistScore = 0;
+      let titleFromGlossOnly = false;
 
       if (inputTitles.length > 0 && inputArtists.length > 0) {
         // Normal direction: title -> cTitle, artist -> cArtist
-        const dirT = scoreFieldMatch(inputTitles, cTitleForms);
-        const dirA = scoreFieldMatch(inputArtists, cArtistForms);
+        const dirT = scoreWithGloss(inputTitles, cTitleForms, tForms.gloss);
+        const dirA = scoreWithGloss(inputArtists, cArtistForms, aForms.gloss);
         // Swapped direction (for filenames formatted "Artist - Title" like "Qi Long - A Ba A Ma")
-        const swapT = scoreFieldMatch(inputArtists, cTitleForms);
-        const swapA = scoreFieldMatch(inputTitles, cArtistForms);
+        const swapT = scoreWithGloss(inputArtists, cTitleForms, tForms.gloss);
+        const swapA = scoreWithGloss(inputTitles, cArtistForms, aForms.gloss);
 
-        if (swapT + swapA > dirT + dirA + 10) {
-          titleScore = swapT;
-          artistScore = swapA;
+        if (swapT.score + swapA.score > dirT.score + dirA.score + 10) {
+          titleScore = swapT.score;
+          artistScore = swapA.score;
+          titleFromGlossOnly = swapT.glossOnly;
         } else {
-          titleScore = dirT;
-          artistScore = dirA;
+          titleScore = dirT.score;
+          artistScore = dirA.score;
+          titleFromGlossOnly = dirT.glossOnly;
         }
       } else {
         // Single query input: match title against query AND extract remaining artist affinity
-        titleScore = scoreFieldMatch(queryTargets, cTitleForms);
-        artistScore = scoreFieldMatch(queryTargets, cArtistForms);
+        const singleT = scoreWithGloss(queryTargets, cTitleForms, tForms.gloss);
+        const singleA = scoreWithGloss(queryTargets, cArtistForms, aForms.gloss);
+        titleScore = singleT.score;
+        artistScore = singleA.score;
+        titleFromGlossOnly = singleT.glossOnly;
       }
 
-      // Bonus for matching combined query tokens across candidate title + artist (in either order & Pinyin/Vi)
+      // Bonus for matching combined query tokens across candidate native + Pinyin forms (never loose Vi glosses)
       const combinedForms: string[] = [`${c.title} ${c.artist}`];
       for (const tf of cTitleForms.slice(0, 3)) {
         for (const af of cArtistForms.slice(0, 3)) {
@@ -482,16 +536,30 @@ export const Net = {
         ...cCombinedForms,
       ]);
 
-      // Small quality tie-breaker: official iTunes metadata with art/album wins exact ties
+      // Quality tie-breaker: official iTunes metadata wins ties; never prefer Hanzi over pure non-Hanzi when input is Vietnamese
+      const scriptBonus = inputHasHan
+        ? (hasHan(c.title) ? 3 : 0)
+        : inputLooksVi
+          ? (!hasHan(c.title) && !hasHan(c.artist) ? 4 : 0)
+          : 0;
       const sourceBonus =
         (c.origin === 'itunes' ? 8 : 0) +
         (c.artUrl ? 3 : 0) +
         (c.album && c.album !== 'NhacCuaTui' ? 2 : 0) +
-        (hasHan(c.title) ? 3 : 0);
+        scriptBonus;
 
       const totalScore =
         titleScore * 1.35 + artistScore * 1.15 + combinedScore * 0.55 + sourceBonus;
-      return { item: c, titleScore, artistScore, combinedScore, totalScore, cTitleForms, cArtistForms };
+      return {
+        item: c,
+        titleScore,
+        artistScore,
+        combinedScore,
+        totalScore,
+        cTitleForms,
+        cArtistForms,
+        titleFromGlossOnly,
+      };
     });
 
     scored.sort((a, b) => b.totalScore - a.totalScore);
@@ -499,34 +567,61 @@ export const Net = {
 
     // Strict relevance decision: NEVER blindly overwrite fields with unrelated top results!
     const hasArtistConstraint = inputArtists.length > 0;
+    const glossGuardOk =
+      !top.titleFromGlossOnly ||
+      (!hasArtistConstraint ? top.titleScore >= 86 : top.artistScore >= 50 && top.titleScore >= 68);
     const isHigh =
-      (top.titleScore >= 65 && (!hasArtistConstraint || top.artistScore >= 45)) ||
-      top.titleScore >= 90 ||
-      (top.titleScore >= 55 && top.artistScore >= 75) ||
-      (top.combinedScore >= 75 && (top.titleScore >= 30 || top.artistScore >= 40));
+      glossGuardOk &&
+      ((top.titleScore >= 65 && (!hasArtistConstraint || top.artistScore >= 45)) ||
+        (top.titleScore >= 95 && (!hasArtistConstraint || top.artistScore >= 25)) ||
+        (top.titleScore >= 55 && top.artistScore >= 75) ||
+        (top.combinedScore >= 75 &&
+          (!hasArtistConstraint || top.artistScore >= 40) &&
+          (top.titleScore >= 30 || top.artistScore >= 40)));
     const isMedium =
       !isHigh &&
+      (!top.titleFromGlossOnly || top.artistScore >= 45) &&
       ((top.titleScore >= 45 && top.artistScore >= 35) ||
         (top.artistScore >= 75 && top.titleScore >= 35) ||
         (top.titleScore >= 58 && !hasArtistConstraint) ||
-        (top.combinedScore >= 60 && (top.titleScore >= 25 || top.artistScore >= 30)));
+        (top.combinedScore >= 60 &&
+          (!hasArtistConstraint || top.artistScore >= 30) &&
+          (top.titleScore >= 25 || top.artistScore >= 30)));
 
     const confidence: 'high' | 'medium' | 'none' = isHigh ? 'high' : isMedium ? 'medium' : 'none';
     let best: CandidateItem | null = confidence !== 'none' ? { ...top.item } : null;
 
-    // Collect Hanzi title/artist hints & enrich missing official iTunes album/600x600 art from matching candidates
+    // Collect Hanzi hints & enrich official iTunes album/600x600 art ONLY from strictly matching candidates
     let hanTitleHint = best && hasHan(best.title) ? extractHanRuns(best.title) : '';
     let hanArtistHint = best && hasHan(best.artist) ? extractHanRuns(best.artist) : '';
+    const bestIsPureLatinItunes =
+      Boolean(best) &&
+      best!.origin === 'itunes' &&
+      !inputHasHan &&
+      !hasHan(best!.title) &&
+      !hasHan(best!.artist);
+
     if (best) {
+      const refArtists = Array.from(
+        new Set([...(best.artist ? [best.artist] : []), ...inputArtists].filter(Boolean))
+      );
       for (const s of scored.slice(0, 12)) {
         const sameSongTitle =
           (hanTitleHint && extractHanRuns(s.item.title) === hanTitleHint) ||
           scoreFieldMatch([best.title, ...(hanTitleHint ? [hanTitleHint] : [])], s.cTitleForms) >= 75;
         if (!sameSongTitle && s.titleScore < 60) continue;
 
-        if (!hanTitleHint && hasHan(s.item.title)) hanTitleHint = extractHanRuns(s.item.title);
-        if (!hanArtistHint && hasHan(s.item.artist)) {
-          if (s.artistScore >= 45 || scoreFieldMatch([best.artist], s.cArtistForms) >= 55) {
+        const artistMatches =
+          refArtists.length === 0 ||
+          scoreFieldMatch(refArtists, s.cArtistForms) >= 60 ||
+          s.artistScore >= 55;
+        if (!artistMatches) continue;
+
+        if (!bestIsPureLatinItunes) {
+          if (!hanTitleHint && hasHan(s.item.title) && !s.titleFromGlossOnly) {
+            hanTitleHint = extractHanRuns(s.item.title);
+          }
+          if (!hanArtistHint && hasHan(s.item.artist)) {
             hanArtistHint = extractHanRuns(s.item.artist);
           }
         }
@@ -541,6 +636,15 @@ export const Net = {
         }
       }
     }
+
+    const bestHasHan = Boolean(best && (hasHan(best.title) || hasHan(best.artist)));
+    const verifiedChinese =
+      inputHasHan ||
+      (confidence === 'high' &&
+        (bestHasHan || Boolean(hanTitleHint)) &&
+        !bestIsPureLatinItunes &&
+        (!top.titleFromGlossOnly || top.artistScore >= 60) &&
+        (!hasArtistConstraint || top.artistScore >= 45));
 
     // Only keep relevant or at least partially related candidates; put best matches first
     const filteredCandidates = scored
@@ -577,6 +681,7 @@ export const Net = {
             })),
       hanTitleHint: hanTitleHint || undefined,
       hanArtistHint: hanArtistHint || undefined,
+      verifiedChinese,
     };
   },
 

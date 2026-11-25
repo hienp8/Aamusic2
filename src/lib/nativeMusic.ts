@@ -27,6 +27,15 @@ export interface InspectTrackResult {
   lyrics: string;
 }
 
+export interface NativePlaybackStateEvent {
+  uri: string;
+  playing: boolean;
+  positionMs: number;
+  durationMs: number;
+  ended: boolean;
+  error: boolean;
+}
+
 export interface LocalMusicPluginInterface {
   getServerUrl(): Promise<{ url: string }>;
   pickFolder(): Promise<{
@@ -40,6 +49,11 @@ export interface LocalMusicPluginInterface {
     folders: string[];
     songs: NativeScannedSong[];
   }>;
+  removeFolderTree(opts: {
+    path?: string;
+    remainingPaths?: string[];
+    clearAll?: boolean;
+  }): Promise<{ removed: number; remaining: number }>;
   readTrackBase64(opts: { uri: string }): Promise<{ base64: string }>;
   writeTrackBase64(opts: { uri: string; base64: string }): Promise<void>;
   renameTrack(opts: { uri: string; newName: string }): Promise<{
@@ -50,10 +64,19 @@ export interface LocalMusicPluginInterface {
   inspectTracks(opts: {
     tracks: Array<{ uri: string; name?: string }>;
   }): Promise<{ results: InspectTrackResult[] }>;
+  nativePlay(opts: { uri: string; posMs?: number }): Promise<void>;
+  nativePause(): Promise<void>;
+  nativeResume(): Promise<void>;
+  nativeSeek(opts: { posMs: number }): Promise<void>;
+  nativeStop(): Promise<void>;
   readClipboard(): Promise<{ text: string }>;
   addListener(
     eventName: 'scanProgress',
     listenerFunc: (event: ScanProgressEvent) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'nativePlaybackState',
+    listenerFunc: (event: NativePlaybackStateEvent) => void
   ): Promise<PluginListenerHandle>;
 }
 

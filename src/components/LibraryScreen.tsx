@@ -418,9 +418,20 @@ const GroupList: React.FC<{
 };
 
 const FolderTab: React.FC<{ onOpenFolder: (dir: string) => void }> = ({ onOpenFolder }) => {
-  const { songs, lists, unhideAll, removeFolder, importFiles, pickNativeFolder, handleListScroll } = useMusic();
+  const {
+    songs,
+    lists,
+    unhideAll,
+    removeFolder,
+    deleteFolderFromLibrary,
+    importFiles,
+    pickNativeFolder,
+    handleListScroll,
+  } = useMusic();
   const folderInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [confirmDir, setConfirmDir] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const groups = useMemo(() => {
     const map: Record<string, Song[]> = {};
@@ -495,6 +506,7 @@ const FolderTab: React.FC<{ onOpenFolder: (dir: string) => void }> = ({ onOpenFo
               <span className="text-xs text-white truncate">{fd}</span>
               <button
                 type="button"
+                aria-label={`Bỏ lọc thư mục ${fd}`}
                 onClick={() => removeFolder(fd)}
                 className="text-[#FF3D81] p-1.5 cursor-pointer"
               >
@@ -510,27 +522,96 @@ const FolderTab: React.FC<{ onOpenFolder: (dir: string) => void }> = ({ onOpenFo
       )}
 
       <h3 className="text-sm font-bold text-white px-4 pt-4 pb-1">Thư mục trong thư viện</h3>
-      {dirs.map((dir) => {
-        const name = dir.split('/').filter(Boolean).pop() || dir;
-        return (
-          <button
-            key={dir}
-            type="button"
-            onClick={() => onOpenFolder(dir)}
-            className="w-full flex items-center gap-3.5 px-4 py-2 text-left hover:bg-white/[0.04] rounded-xl cursor-pointer transition-colors"
-          >
-            <div className="w-12 h-12 rounded-xl bg-white/[0.06] border border-white/[0.08] flex items-center justify-center text-[#FF7A18] shrink-0">
-              <Folder size={20} />
+      {dirs.length === 0 ? (
+        <p className="text-xs text-[#8B93A1] px-4 py-2">
+          Chưa có thư mục nào trong thư viện. Bấm "Chọn thư mục nguồn" ở trên để quét nhạc.
+        </p>
+      ) : (
+        dirs.map((dir) => {
+          const name = dir.split('/').filter(Boolean).pop() || dir;
+          const count = groups[dir]?.length ?? 0;
+          return (
+            <div
+              key={dir}
+              className="flex items-center gap-2 px-4 py-1.5 hover:bg-white/[0.04] rounded-xl transition-colors"
+            >
+              <button
+                type="button"
+                onClick={() => onOpenFolder(dir)}
+                className="flex items-center gap-3.5 flex-1 min-w-0 py-0.5 text-left cursor-pointer"
+              >
+                <div className="w-12 h-12 rounded-xl bg-white/[0.06] border border-white/[0.08] flex items-center justify-center text-[#FF7A18] shrink-0">
+                  <Folder size={20} />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-semibold text-white truncate">{name}</p>
+                  <p className="text-xs text-[#8B93A1] truncate tabular-nums">
+                    {count} bài · {dir}
+                  </p>
+                </div>
+              </button>
+              <button
+                type="button"
+                aria-label={`Xoá thư mục ${name} khỏi thư viện`}
+                title="Xoá thư mục khỏi thư viện"
+                onClick={() => setConfirmDir(dir)}
+                className="w-9 h-9 rounded-xl bg-white/[0.04] hover:bg-[#FF3D81]/15 border border-white/[0.08] hover:border-[#FF3D81]/40 text-[#8B93A1] hover:text-[#FF3D81] flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+              >
+                <Trash2 size={15} />
+              </button>
             </div>
-            <div className="min-w-0 flex-1">
-              <p className="text-sm font-semibold text-white truncate">{name}</p>
-              <p className="text-xs text-[#8B93A1] truncate tabular-nums">
-                {groups[dir]?.length ?? 0} bài · {dir}
+          );
+        })
+      )}
+
+      {confirmDir !== null &&
+        createPortal(
+          <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4">
+            <div className="w-full max-w-md rounded-3xl bg-[#121620] border border-white/[0.12] shadow-2xl p-5 flex flex-col gap-3">
+              <div className="flex items-center gap-2">
+                <Trash2 size={18} className="text-[#FF3D81]" />
+                <h3 className="text-lg font-bold text-white">Xoá thư mục khỏi thư viện?</h3>
+              </div>
+              <p className="text-sm font-semibold text-white">
+                {confirmDir.split('/').filter(Boolean).pop() || confirmDir}
               </p>
+              <p className="text-xs text-[#8B93A1] break-all font-mono-num">
+                {confirmDir} ({groups[confirmDir]?.length ?? 0} bài hát)
+              </p>
+              <p className="text-[13px] text-[#8B93A1] leading-relaxed">
+                Thư mục và các bài hát trong đó sẽ bị gỡ khỏi danh sách thư viện Amusic để bạn có thể chọn lại thư mục mới (file nhạc gốc trên máy không bị xoá).
+              </p>
+              <div className="flex justify-end gap-2 pt-1">
+                <SoftBtn
+                  onClick={() => {
+                    if (!deleting) setConfirmDir(null);
+                  }}
+                >
+                  Huỷ
+                </SoftBtn>
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={async () => {
+                    if (deleting) return;
+                    setDeleting(true);
+                    try {
+                      await deleteFolderFromLibrary(confirmDir);
+                    } finally {
+                      setDeleting(false);
+                      setConfirmDir(null);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-[#FF3D81] hover:brightness-110 disabled:opacity-60 text-white font-semibold text-sm cursor-pointer transition-all"
+                >
+                  <Trash2 size={15} />
+                  <span>{deleting ? 'Đang xoá...' : 'Xoá thư mục'}</span>
+                </button>
+              </div>
             </div>
-          </button>
-        );
-      })}
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

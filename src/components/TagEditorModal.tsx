@@ -200,6 +200,13 @@ export const TagEditorModal: React.FC = () => {
       setResults(outcome.candidates);
 
       const hit = outcome.best;
+      const canUseHanzi = Boolean(
+        outcome.verifiedChinese ||
+          hasHan(title) ||
+          hasHan(artist) ||
+          hasHan(guessed.title) ||
+          hasHan(guessed.artist)
+      );
       const appliedParts: string[] = [];
       let nextT = title.trim() || guessed.title;
       let nextA = artist.trim() || guessed.artist;
@@ -208,27 +215,29 @@ export const TagEditorModal: React.FC = () => {
       if (hit) {
         let rawT = hit.title || nextT;
         let rawA = hit.artist || nextA;
-        if (!hasHan(rawT) && outcome.hanTitleHint) {
-          rawT = outcome.hanTitleHint;
+        if (canUseHanzi) {
+          if (!hasHan(rawT) && outcome.hanTitleHint) rawT = outcome.hanTitleHint;
+          if (!hasHan(rawA) && outcome.hanArtistHint) rawA = outcome.hanArtistHint;
         }
-        if (!hasHan(rawA) && outcome.hanArtistHint) {
-          rawA = outcome.hanArtistHint;
-        }
-        if (hasHan(rawT) || hasHan(rawA)) {
+        if ((hasHan(rawT) || hasHan(rawA)) && canUseHanzi) {
           const loc = await Net.localizeZhTrackMeta(rawT, rawA, prefViTitle, prefViArtist);
           nextT = loc.tagTitle || rawT;
           nextA = loc.tagArtist || rawA;
         } else {
-          nextT = toTitleCaseWords(rawT);
-          nextA = toTitleCaseWords(rawA);
+          const cleanT = hasHan(rawT) && !canUseHanzi && title.trim() ? title.trim() : rawT;
+          const cleanA = hasHan(rawA) && !canUseHanzi && artist.trim() ? artist.trim() : rawA;
+          nextT = toTitleCaseWords(cleanT);
+          nextA = toTitleCaseWords(cleanA);
         }
         nextB = hit.album || nextB;
 
-        if (nextT && nextT !== title.trim()) {
+        const existingCleanT = title.trim();
+        const existingCleanA = artist.trim();
+        if (nextT && nextT !== existingCleanT && (!existingCleanT || canUseHanzi || !hasHan(nextT))) {
           setTitle(nextT);
           appliedParts.push('tên bài');
         }
-        if (nextA && nextA !== artist.trim()) {
+        if (nextA && nextA !== existingCleanA && (!existingCleanA || canUseHanzi || !hasHan(nextA))) {
           setArtist(nextA);
           appliedParts.push('ca sĩ');
         }

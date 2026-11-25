@@ -8,11 +8,14 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.database.Cursor;
+import android.media.AudioAttributes;
 import android.media.MediaMetadataRetriever;
+import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
+import android.os.PowerManager;
 import android.content.ContentUris;
 import android.content.ContentValues;
 import android.provider.DocumentsContract;
@@ -39,6 +42,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -95,6 +99,40 @@ public class LocalMusicPlugin extends Plugin {
     private final ExecutorService ioPool = Executors.newCachedThreadPool();
     private final ExecutorService scanPool = Executors.newSingleThreadExecutor();
 
+    private final Handler nativeHandler = new Handler(Looper.getMainLooper());
+    private final Object nativePlayerLock = new Object();
+    private MediaPlayer nativeFallbackPlayer;
+    private volatile String nativeFallbackUri = "";
+    private final Runnable nativeProgressTicker = new Runnable() {
+        @Override
+        public void run() {
+            MediaPlayer mp;
+            String curUri;
+            synchronized (nativePlayerLock) {
+                mp = nativeFallbackPlayer;
+                curUri = nativeFallbackUri;
+            }
+            if (mp == null) return;
+            try {
+                boolean playing = mp.isPlaying();
+                int pos = mp.getCurrentPosition();
+                int dur = mp.getDuration();
+                JSObject ev = new JSObject();
+                ev.put("uri", curUri);
+                ev.put("playing", playing);
+                ev.put("positionMs", Math.max(0, pos));
+                ev.put("durationMs", Math.max(0, dur));
+                ev.put("ended", false);
+                ev.put("error", false);
+                notifyListeners("nativePlaybackState", ev);
+                if (playing) {
+                    nativeHandler.postDelayed(this, 450L);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+    };
+
     @Override
     public void load() {
         super.load();
@@ -103,6 +141,7 @@ public class LocalMusicPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        releaseNativePlayer();
         serverRunning = false;
         if (serverSocket != null) {
             try {
@@ -362,16 +401,85 @@ public class LocalMusicPlugin extends Plugin {
         return "audio/mpeg";
     }
 
+    private static class StreamSniffResult {
+        long baseOffset = 0L;
+        String mimeOverride = null;
+    }
+
+    private static String sniffContainerMime(byte[] b, int off, int len) {
+        if (len - off >= 8 && b[off + 4] == 'f' && b[off + 5] == 't' && b[off + 6] == 'y' && b[off + 7] == 'p') {
+            return "audio/mp4";
+        }
+        if (len - off >= 4 && b[off] == 'f' && b[off + 1] == 'L' && b[off + 2] == 'a' && b[off + 3] == 'C') {
+            return "audio/flac";
+        }
+        if (len - off >= 4 && b[off] == 'O' && b[off + 1] == 'g' && b[off + 2] == 'g' && b[off + 3] == 'S') {
+            return "audio/ogg";
+        }
+        if (len - off >= 4 && b[off] == 'R' && b[off + 1] == 'I' && b[off + 2] == 'F' && b[off + 3] == 'F') {
+            return "audio/wav";
+        }
+        if (len - off >= 4 && (b[off] & 0xFF) == 0x1A && (b[off + 1] & 0xFF) == 0x45 && (b[off + 2] & 0xFF) == 0xDF && (b[off + 3] & 0xFF) == 0xA3) {
+            return "audio/webm";
+        }
+        if (len - off >= 4 && (b[off] & 0xFF) == 0x30 && (b[off + 1] & 0xFF) == 0x26 && (b[off + 2] & 0xFF) == 0xB2 && (b[off + 3] & 0xFF) == 0x75) {
+            return "audio/x-ms-wma";
+        }
+        if (len - off >= 2 && (b[off] & 0xFF) == 0xFF && (b[off + 1] & 0xF6) == 0xF0) {
+            return "audio/aac";
+        }
+        return null;
+    }
+
+    private static StreamSniffResult inspectStreamStart(ContentResolver cr, Uri uri, long totalLen) {
+        StreamSniffResult res = new StreamSniffResult();
+        try (InputStream is = cr.openInputStream(uri)) {
+            if (is == null) return res;
+            byte[] hdr = new byte[16];
+            long pos = 0L;
+            int id3Hops = 0;
+            while (id3Hops < 6) {
+                int r = readUpTo(is, hdr, 0, 12);
+                if (r < 4) return res;
+                if (r >= 10 && hdr[0] == 'I' && hdr[1] == 'D' && hdr[2] == '3'
+                        && (hdr[3] & 0xFF) <= 4
+                        && ((hdr[6] | hdr[7] | hdr[8] | hdr[9]) & 0x80) == 0) {
+                    int tagSize = readSynchsafe(hdr, 6);
+                    int footerSize = ((hdr[3] & 0xFF) == 4 && (hdr[5] & 0x10) != 0) ? 10 : 0;
+                    long skipBytes = Math.max(0L, 10L + tagSize + footerSize - r);
+                    if (totalLen > 0 && pos + r + skipBytes >= totalLen) return res;
+                    skipFully(is, skipBytes);
+                    pos += r + skipBytes;
+                    id3Hops++;
+                } else {
+                    String m = sniffContainerMime(hdr, 0, r);
+                    if (m != null) {
+                        res.mimeOverride = m;
+                        if (pos > 0 && !"audio/aac".equals(m)) {
+                            // Unwrap accidental ID3 wrapper placed in front of non-MP3 containers (M4A/FLAC/OGG/WAV/WebM)
+                            res.baseOffset = pos;
+                        }
+                    }
+                    return res;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return res;
+    }
+
     private void serveAudioStream(OutputStream out, String method, Uri uri, String rangeHeader) throws IOException {
         ContentResolver cr = getContext().getContentResolver();
-        long totalLen = querySize(cr, uri);
-        if (totalLen <= 0) {
-            try (ParcelFileDescriptor statPfd = cr.openFileDescriptor(uri, "r")) {
-                if (statPfd != null && statPfd.getStatSize() > 0) {
-                    totalLen = statPfd.getStatSize();
-                }
-            } catch (Exception ignored) {
+        long totalLen = -1L;
+        // Prefer fstat() on the open descriptor because MediaProvider OpenableColumns.SIZE can be stale right after tag edits
+        try (ParcelFileDescriptor statPfd = cr.openFileDescriptor(uri, "r")) {
+            if (statPfd != null && statPfd.getStatSize() > 0) {
+                totalLen = statPfd.getStatSize();
             }
+        } catch (Exception ignored) {
+        }
+        if (totalLen <= 0) {
+            totalLen = querySize(cr, uri);
         }
         String mime = inferAudioMime(cr, uri, cr.getType(uri));
 
@@ -382,7 +490,13 @@ public class LocalMusicPlugin extends Plugin {
                 writeStatus(out, "404 Not Found");
                 return;
             }
-            totalLen = allBytes.length;
+            int skipOff = 0;
+            StreamSniffResult sniff = inspectStreamStart(cr, uri, allBytes.length);
+            if (sniff.mimeOverride != null) mime = sniff.mimeOverride;
+            if (sniff.baseOffset > 0 && sniff.baseOffset < allBytes.length) {
+                skipOff = (int) sniff.baseOffset;
+            }
+            totalLen = allBytes.length - skipOff;
             long[] range = parseRange(hasRange ? rangeHeader : null, totalLen);
             long start = range[0];
             long end = range[1];
@@ -392,6 +506,7 @@ public class LocalMusicPlugin extends Plugin {
             hdr.append("HTTP/1.1 ").append(status).append("\r\n");
             hdr.append("Content-Type: ").append(mime).append("\r\n");
             hdr.append("Accept-Ranges: bytes\r\n");
+            hdr.append("Cache-Control: no-store\r\n");
             hdr.append("Content-Length: ").append(len).append("\r\n");
             if (hasRange) {
                 hdr.append("Content-Range: bytes ").append(start).append("-").append(end).append("/").append(totalLen).append("\r\n");
@@ -401,25 +516,32 @@ public class LocalMusicPlugin extends Plugin {
             hdr.append("Connection: close\r\n\r\n");
             out.write(hdr.toString().getBytes(StandardCharsets.US_ASCII));
             if (!"HEAD".equals(method) && len > 0) {
-                out.write(allBytes, (int) start, (int) len);
+                out.write(allBytes, skipOff + (int) start, (int) len);
             }
             out.flush();
             return;
         }
 
-        long[] range = parseRange(hasRange ? rangeHeader : null, totalLen);
+        StreamSniffResult sniff = inspectStreamStart(cr, uri, totalLen);
+        if (sniff.mimeOverride != null) mime = sniff.mimeOverride;
+        long baseOffset = (sniff.baseOffset > 0 && sniff.baseOffset < totalLen) ? sniff.baseOffset : 0L;
+        long effectiveTotalLen = totalLen - baseOffset;
+
+        long[] range = parseRange(hasRange ? rangeHeader : null, effectiveTotalLen);
         long start = range[0];
         long end = range[1];
         long len = Math.max(0, end - start + 1);
+        long fileStart = baseOffset + start;
         String status = hasRange ? "206 Partial Content" : "200 OK";
 
         StringBuilder hdr = new StringBuilder();
         hdr.append("HTTP/1.1 ").append(status).append("\r\n");
         hdr.append("Content-Type: ").append(mime).append("\r\n");
         hdr.append("Accept-Ranges: bytes\r\n");
+        hdr.append("Cache-Control: no-store\r\n");
         hdr.append("Content-Length: ").append(len).append("\r\n");
         if (hasRange) {
-            hdr.append("Content-Range: bytes ").append(start).append("-").append(end).append("/").append(totalLen).append("\r\n");
+            hdr.append("Content-Range: bytes ").append(start).append("-").append(end).append("/").append(effectiveTotalLen).append("\r\n");
         }
         hdr.append("Access-Control-Allow-Origin: *\r\n");
         hdr.append("Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges, Content-Type\r\n");
@@ -432,7 +554,7 @@ public class LocalMusicPlugin extends Plugin {
                 if (pfd != null) {
                     try (FileInputStream fis = new FileInputStream(pfd.getFileDescriptor())) {
                         FileChannel ch = fis.getChannel();
-                        if (start > 0) ch.position(start);
+                        if (fileStart > 0) ch.position(fileStart);
                         byte[] buf = new byte[32768];
                         ByteBuffer bb = ByteBuffer.wrap(buf);
                         long remaining = len;
@@ -453,7 +575,7 @@ public class LocalMusicPlugin extends Plugin {
             if (!servedViaPfd) {
                 try (InputStream is = cr.openInputStream(uri)) {
                     if (is != null) {
-                        long toSkip = start;
+                        long toSkip = fileStart;
                         byte[] skipBuf = new byte[8192];
                         while (toSkip > 0) {
                             int r = is.read(skipBuf, 0, (int) Math.min(skipBuf.length, toSkip));
@@ -688,24 +810,53 @@ public class LocalMusicPlugin extends Plugin {
         ioPool.execute(() -> {
             try {
                 byte[] bytes = Base64.decode(b64, Base64.DEFAULT);
-                OutputStream os = null;
-                try {
+                Uri trackUri = Uri.parse(uriStr);
+                ContentResolver cr = getContext().getContentResolver();
+                boolean wrote = false;
+
+                try (ParcelFileDescriptor pfd = cr.openFileDescriptor(trackUri, "rw")) {
+                    if (pfd != null) {
+                        try (FileOutputStream fos = new FileOutputStream(pfd.getFileDescriptor())) {
+                            FileChannel ch = fos.getChannel();
+                            ch.position(0);
+                            ch.truncate(0);
+                            ByteBuffer bb = ByteBuffer.wrap(bytes);
+                            while (bb.hasRemaining()) {
+                                ch.write(bb);
+                            }
+                            fos.flush();
+                            try {
+                                pfd.getFileDescriptor().sync();
+                            } catch (Exception ignored) {
+                            }
+                            wrote = true;
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+
+                if (!wrote) {
+                    OutputStream os = null;
                     try {
-                        os = getContext().getContentResolver().openOutputStream(Uri.parse(uriStr), "wt");
-                    } catch (Exception ignored) {
-                        os = getContext().getContentResolver().openOutputStream(Uri.parse(uriStr), "w");
-                    }
-                    if (os == null) {
-                        call.reject("OPEN_OUTPUT_FAILED");
-                        return;
-                    }
-                    os.write(bytes);
-                    os.flush();
-                } finally {
-                    if (os != null) {
-                        try {
-                            os.close();
-                        } catch (IOException ignored) {
+                        for (String mode : new String[]{"rwt", "wt", "w"}) {
+                            try {
+                                os = cr.openOutputStream(trackUri, mode);
+                                if (os != null) break;
+                            } catch (Exception ignored) {
+                            }
+                        }
+                        if (os == null) {
+                            call.reject("OPEN_OUTPUT_FAILED");
+                            return;
+                        }
+                        os.write(bytes);
+                        os.flush();
+                    } finally {
+                        if (os != null) {
+                            try {
+                                os.close();
+                            } catch (IOException ignored) {
+                            }
                         }
                     }
                 }
@@ -714,6 +865,293 @@ public class LocalMusicPlugin extends Plugin {
                 call.reject("WRITE_FAILED: " + e.getMessage());
             }
         });
+    }
+
+    @PluginMethod
+    public void removeFolderTree(PluginCall call) {
+        String rawPath = safeTrim(call.getString("path"));
+        boolean clearAll = Boolean.TRUE.equals(call.getBoolean("clearAll", false));
+        JSArray remainingArr = call.getArray("remainingPaths");
+        List<String> remainingPaths = new ArrayList<>();
+        if (remainingArr != null) {
+            for (int i = 0; i < remainingArr.length(); i++) {
+                String p = safeTrim(remainingArr.optString(i, ""));
+                if (!p.isEmpty()) remainingPaths.add(p);
+            }
+        }
+        String normTarget = rawPath.endsWith("/") && rawPath.length() > 1
+                ? rawPath.substring(0, rawPath.length() - 1)
+                : rawPath;
+
+        List<String> trees = loadTreeUris();
+        Set<String> kept = new LinkedHashSet<>();
+        int removed = 0;
+        ContentResolver cr = getContext().getContentResolver();
+        for (String uStr : trees) {
+            if (clearAll) {
+                removed++;
+                try {
+                    cr.releasePersistableUriPermission(
+                            Uri.parse(uStr),
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    );
+                } catch (Exception ignored) {
+                }
+                continue;
+            }
+            String label = getTreeDisplayName(Uri.parse(uStr));
+            String treePrefix = label.startsWith("/") ? label : "/" + label;
+            if (treePrefix.endsWith("/") && treePrefix.length() > 1) {
+                treePrefix = treePrefix.substring(0, treePrefix.length() - 1);
+            }
+            boolean exactMatch = !normTarget.isEmpty() && treePrefix.equals(normTarget);
+            boolean hasAnyRemaining = true;
+            if (remainingArr != null) {
+                hasAnyRemaining = false;
+                for (String rp : remainingPaths) {
+                    if (rp.equals(treePrefix) || rp.startsWith(treePrefix + "/")) {
+                        hasAnyRemaining = true;
+                        break;
+                    }
+                }
+            }
+            if (exactMatch || !hasAnyRemaining) {
+                removed++;
+                try {
+                    cr.releasePersistableUriPermission(
+                            Uri.parse(uStr),
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    );
+                } catch (Exception ignored) {
+                }
+            } else {
+                kept.add(uStr);
+            }
+        }
+        getPrefs().edit().putStringSet(KEY_TREES, kept).apply();
+        JSObject ret = new JSObject();
+        ret.put("removed", removed);
+        ret.put("remaining", kept.size());
+        call.resolve(ret);
+    }
+
+    private void releaseNativePlayer() {
+        nativeHandler.removeCallbacks(nativeProgressTicker);
+        synchronized (nativePlayerLock) {
+            nativeFallbackUri = "";
+            if (nativeFallbackPlayer != null) {
+                try {
+                    nativeFallbackPlayer.stop();
+                } catch (Exception ignored) {
+                }
+                try {
+                    nativeFallbackPlayer.reset();
+                } catch (Exception ignored) {
+                }
+                try {
+                    nativeFallbackPlayer.release();
+                } catch (Exception ignored) {
+                }
+                nativeFallbackPlayer = null;
+            }
+        }
+    }
+
+    @PluginMethod
+    public void nativePlay(PluginCall call) {
+        String uriStr = safeTrim(call.getString("uri"));
+        int startPosMs = call.getInt("posMs", 0);
+        if (uriStr.isEmpty()) {
+            call.reject("MISSING_URI");
+            return;
+        }
+        nativeHandler.post(() -> {
+            releaseNativePlayer();
+            Context ctx = getContext();
+            ContentResolver cr = ctx.getContentResolver();
+            Uri trackUri = Uri.parse(uriStr);
+            MediaPlayer mp = new MediaPlayer();
+            try {
+                mp.setAudioAttributes(new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build());
+                try {
+                    mp.setWakeMode(ctx, PowerManager.PARTIAL_WAKE_LOCK);
+                } catch (Exception ignored) {
+                }
+                boolean dataSourceSet = false;
+                try (ParcelFileDescriptor pfd = cr.openFileDescriptor(trackUri, "r")) {
+                    if (pfd != null) {
+                        mp.setDataSource(pfd.getFileDescriptor());
+                        dataSourceSet = true;
+                    }
+                } catch (Exception ignored) {
+                }
+                if (!dataSourceSet) {
+                    mp.setDataSource(ctx, trackUri);
+                }
+
+                synchronized (nativePlayerLock) {
+                    nativeFallbackPlayer = mp;
+                    nativeFallbackUri = uriStr;
+                }
+
+                mp.setOnPreparedListener(player -> {
+                    synchronized (nativePlayerLock) {
+                        if (nativeFallbackPlayer != player) return;
+                    }
+                    try {
+                        if (startPosMs > 0) {
+                            player.seekTo(startPosMs);
+                        }
+                        player.start();
+                        int dur = Math.max(0, player.getDuration());
+                        int pos = Math.max(0, player.getCurrentPosition());
+                        JSObject ev = new JSObject();
+                        ev.put("uri", uriStr);
+                        ev.put("playing", true);
+                        ev.put("positionMs", pos);
+                        ev.put("durationMs", dur);
+                        ev.put("ended", false);
+                        ev.put("error", false);
+                        notifyListeners("nativePlaybackState", ev);
+                        nativeHandler.removeCallbacks(nativeProgressTicker);
+                        nativeHandler.postDelayed(nativeProgressTicker, 450L);
+                    } catch (Exception e) {
+                        JSObject errEv = new JSObject();
+                        errEv.put("uri", uriStr);
+                        errEv.put("playing", false);
+                        errEv.put("positionMs", 0);
+                        errEv.put("durationMs", 0);
+                        errEv.put("ended", false);
+                        errEv.put("error", true);
+                        notifyListeners("nativePlaybackState", errEv);
+                        releaseNativePlayer();
+                    }
+                });
+                mp.setOnCompletionListener(player -> {
+                    synchronized (nativePlayerLock) {
+                        if (nativeFallbackPlayer != player) return;
+                    }
+                    nativeHandler.removeCallbacks(nativeProgressTicker);
+                    int dur = 0;
+                    try {
+                        dur = Math.max(0, player.getDuration());
+                    } catch (Exception ignored) {
+                    }
+                    JSObject ev = new JSObject();
+                    ev.put("uri", uriStr);
+                    ev.put("playing", false);
+                    ev.put("positionMs", dur);
+                    ev.put("durationMs", dur);
+                    ev.put("ended", true);
+                    ev.put("error", false);
+                    notifyListeners("nativePlaybackState", ev);
+                });
+                mp.setOnErrorListener((player, what, extra) -> {
+                    synchronized (nativePlayerLock) {
+                        if (nativeFallbackPlayer != player) return true;
+                    }
+                    nativeHandler.removeCallbacks(nativeProgressTicker);
+                    JSObject ev = new JSObject();
+                    ev.put("uri", uriStr);
+                    ev.put("playing", false);
+                    ev.put("positionMs", 0);
+                    ev.put("durationMs", 0);
+                    ev.put("ended", false);
+                    ev.put("error", true);
+                    notifyListeners("nativePlaybackState", ev);
+                    releaseNativePlayer();
+                    return true;
+                });
+                mp.prepareAsync();
+                call.resolve();
+            } catch (Exception e) {
+                try {
+                    mp.release();
+                } catch (Exception ignored) {
+                }
+                releaseNativePlayer();
+                call.reject("NATIVE_PLAY_FAILED: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void nativePause(PluginCall call) {
+        nativeHandler.removeCallbacks(nativeProgressTicker);
+        synchronized (nativePlayerLock) {
+            if (nativeFallbackPlayer != null) {
+                try {
+                    if (nativeFallbackPlayer.isPlaying()) {
+                        nativeFallbackPlayer.pause();
+                    }
+                    JSObject ev = new JSObject();
+                    ev.put("uri", nativeFallbackUri);
+                    ev.put("playing", false);
+                    ev.put("positionMs", Math.max(0, nativeFallbackPlayer.getCurrentPosition()));
+                    ev.put("durationMs", Math.max(0, nativeFallbackPlayer.getDuration()));
+                    ev.put("ended", false);
+                    ev.put("error", false);
+                    notifyListeners("nativePlaybackState", ev);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void nativeResume(PluginCall call) {
+        synchronized (nativePlayerLock) {
+            if (nativeFallbackPlayer != null) {
+                try {
+                    nativeFallbackPlayer.start();
+                    JSObject ev = new JSObject();
+                    ev.put("uri", nativeFallbackUri);
+                    ev.put("playing", true);
+                    ev.put("positionMs", Math.max(0, nativeFallbackPlayer.getCurrentPosition()));
+                    ev.put("durationMs", Math.max(0, nativeFallbackPlayer.getDuration()));
+                    ev.put("ended", false);
+                    ev.put("error", false);
+                    notifyListeners("nativePlaybackState", ev);
+                    nativeHandler.removeCallbacks(nativeProgressTicker);
+                    nativeHandler.postDelayed(nativeProgressTicker, 450L);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void nativeSeek(PluginCall call) {
+        int posMs = call.getInt("posMs", 0);
+        synchronized (nativePlayerLock) {
+            if (nativeFallbackPlayer != null) {
+                try {
+                    int safePos = Math.max(0, posMs);
+                    nativeFallbackPlayer.seekTo(safePos);
+                    JSObject ev = new JSObject();
+                    ev.put("uri", nativeFallbackUri);
+                    ev.put("playing", nativeFallbackPlayer.isPlaying());
+                    ev.put("positionMs", safePos);
+                    ev.put("durationMs", Math.max(0, nativeFallbackPlayer.getDuration()));
+                    ev.put("ended", false);
+                    ev.put("error", false);
+                    notifyListeners("nativePlaybackState", ev);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void nativeStop(PluginCall call) {
+        releaseNativePlayer();
+        call.resolve();
     }
 
     @PluginMethod

@@ -130,6 +130,7 @@ interface MusicContextValue {
   unhideAll: () => void;
   addFolder: (folderPath: string) => void;
   removeFolder: (folderPath: string) => void;
+  deleteFolderFromLibrary: (folderDir: string) => Promise<void>;
   deleteSongFromDevice: (s: Song) => Promise<string | null>;
 
   // Tag Editing & Scanning (LibraryCheck)
@@ -391,6 +392,9 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const clearPlaybackError = useCallback(() => setPlaybackError(''), []);
   const onlineRetryRef = useRef<{ id: string; stage: number }>({ id: '', stage: 0 });
   const localRetryIdRef = useRef('');
+  const usingNativeFallbackRef = useRef(false);
+  const nativeFallbackUriRef = useRef('');
+  const playNextTrackRef = useRef<() => void>(() => {});
   const playSeqRef = useRef(0);
   const currentRef = useRef<Song | null>(null);
   const positionMsRef = useRef(0);
@@ -698,6 +702,11 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setPlaybackError('');
       onlineRetryRef.current = { id: target.id, stage: 0 };
       localRetryIdRef.current = '';
+      usingNativeFallbackRef.current = false;
+      nativeFallbackUriRef.current = '';
+      if (isNativeAndroid()) {
+        void LocalMusic.nativeStop().catch(() => {});
+      }
       engineRef.current?.setLocalDirectFallback(false);
 
       if (target.streaming) {
@@ -765,7 +774,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           const srv = await ensureNativeServerUrl();
           if (reqId !== playSeqRef.current) return;
           if (srv) {
-            const url = `${srv}/stream?uri=${encodeURIComponent(target.nativeUri)}`;
+            const url = `${srv}/stream?uri=${encodeURIComponent(target.nativeUri)}&v=${target.mtime || 0}`;
             await engineRef.current?.loadSource(url, false, startPosMs, autoPlay);
           } else if (autoPlay) {
             setPlaybackError('Không kết nối được bộ phát nhạc nội bộ. Hãy thử chọn lại thư mục nhạc.');
@@ -875,6 +884,12 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const playNextTrack = useCallback(() => {
     if (queue.length === 0) return;
     if (repeatMode === 'one') {
+      if (usingNativeFallbackRef.current && isNativeAndroid()) {
+        void LocalMusic.nativeSeek({ posMs: 0 })
+          .then(() => LocalMusic.nativeResume())
+          .catch(() => {});
+        return;
+      }
       engineRef.current?.seekTo(0);
       void engineRef.current?.play();
       return;
@@ -886,14 +901,22 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     } else if (repeatMode === 'all' && queueOrder.length > 0) {
       void startTrackAt(queue, queueOrder[0], 0, true);
     } else {
+      if (usingNativeFallbackRef.current && isNativeAndroid()) {
+        void LocalMusic.nativePause().catch(() => {});
+      }
       engineRef.current?.pause();
     }
   }, [queue, queueOrder, currentQueueIndex, repeatMode, startTrackAt]);
+  playNextTrackRef.current = playNextTrack;
 
   const playPrevTrack = useCallback(() => {
     if (queue.length === 0) return;
     if (positionMs > 3000) {
-      engineRef.current?.seekTo(0);
+      if (usingNativeFallbackRef.current && isNativeAndroid()) {
+        void LocalMusic.nativeSeek({ posMs: 0 }).catch(() => {});
+      } else {
+        engineRef.current?.seekTo(0);
+      }
       return;
     }
     const posInOrder = queueOrder.indexOf(currentQueueIndex);
@@ -903,26 +926,34 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     } else if (repeatMode === 'all' && queueOrder.length > 0) {
       void startTrackAt(queue, queueOrder[queueOrder.length - 1], 0, true);
     } else {
-      engineRef.current?.seekTo(0);
+      if (usingNativeFallbackRef.current && isNativeAndroid()) {
+        void LocalMusic.nativeSeek({ posMs: 0 }).catch(() => {});
+      } else {
+        engineRef.current?.seekTo(0);
+      }
     }
   }, [queue, queueOrder, currentQueueIndex, repeatMode, positionMs, startTrackAt]);
 
-  // Wire WebAudioEngine callbacks
+  // Wire WebAudioEngine callbacks + native MediaPlayer fallback state listener
   useEffect(() => {
     const eng = engineRef.current;
     if (!eng) return;
     eng.onTimeUpdate = (pos, dur) => {
+      if (usingNativeFallbackRef.current) return;
       if (!seeking) setPositionMs(pos);
       if (dur > 0) setDurationMs(dur);
     };
     eng.onPlayState = (playing) => {
+      if (usingNativeFallbackRef.current) return;
       setIsPlaying(playing);
       if (playing) setPlaybackError('');
     };
     eng.onEnded = () => {
+      if (usingNativeFallbackRef.current) return;
       playNextTrack();
     };
     eng.onError = () => {
+      if (usingNativeFallbackRef.current) return;
       const cur = currentRef.current;
       if (!cur) return;
 
@@ -1029,9 +1060,9 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return;
       }
 
-      // Local track fallback (refresh loopback HTTP server URL and bypass AudioContext WebAudio graph if WebView CORS/codec stalled)
+      // Local track fallback (1: bypass WebAudio graph with cache-busted stream; 2: Android native MediaPlayer fallback matching Samsung Music)
       if (!cur.streaming) {
-        if (localRetryIdRef.current !== cur.id) {
+        if (localRetryIdRef.current !== cur.id && localRetryIdRef.current !== `${cur.id}:native`) {
           localRetryIdRef.current = cur.id;
           void (async () => {
             if (cur.nativeUri && isNativeAndroid()) {
@@ -1039,7 +1070,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               const srv = await ensureNativeServerUrl();
               if (srv && currentRef.current?.id === cur.id) {
                 eng.setLocalDirectFallback(true);
-                const url = `${srv}/stream?uri=${encodeURIComponent(cur.nativeUri)}`;
+                const url = `${srv}/stream?uri=${encodeURIComponent(cur.nativeUri)}&v=${Date.now()}`;
                 await eng.loadSource(url, false, positionMsRef.current, true);
                 return;
               }
@@ -1065,10 +1096,56 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           })();
           return;
         }
+
+        if (localRetryIdRef.current === cur.id && cur.nativeUri && isNativeAndroid()) {
+          localRetryIdRef.current = `${cur.id}:native`;
+          usingNativeFallbackRef.current = true;
+          nativeFallbackUriRef.current = cur.nativeUri;
+          eng.stop();
+          setPlaybackError('');
+          void LocalMusic.nativePlay({
+            uri: cur.nativeUri,
+            posMs: Math.max(0, positionMsRef.current),
+          }).catch(() => {
+            if (currentRef.current?.id === cur.id) {
+              usingNativeFallbackRef.current = false;
+              nativeFallbackUriRef.current = '';
+              setIsPlaying(false);
+              setPlaybackError('Không thể phát file nhạc này (định dạng hoặc tệp bị lỗi).');
+            }
+          });
+          return;
+        }
         setPlaybackError('Không thể phát file nhạc này (định dạng hoặc tệp bị lỗi).');
       }
     };
   }, [seeking, playNextTrack, settings.dlQuality, ensureNativeServerUrl]);
+
+  useEffect(() => {
+    if (!isNativeAndroid()) return;
+    const subPromise = LocalMusic.addListener('nativePlaybackState', (ev) => {
+      if (!usingNativeFallbackRef.current || ev.uri !== nativeFallbackUriRef.current) return;
+      if (ev.error) {
+        usingNativeFallbackRef.current = false;
+        nativeFallbackUriRef.current = '';
+        setIsPlaying(false);
+        setPlaybackError('Không thể phát file nhạc này (định dạng hoặc tệp bị lỗi).');
+        return;
+      }
+      if (ev.durationMs > 0) setDurationMs(ev.durationMs);
+      if (!seeking) setPositionMs(Math.max(0, ev.positionMs));
+      setIsPlaying(Boolean(ev.playing));
+      if (ev.playing) setPlaybackError('');
+      if (ev.ended) {
+        usingNativeFallbackRef.current = false;
+        nativeFallbackUriRef.current = '';
+        playNextTrackRef.current();
+      }
+    });
+    return () => {
+      void subPromise.then((h) => h.remove());
+    };
+  }, [seeking]);
 
   // Register Android / Web Back navigation handler
   useEffect(() => {
@@ -1191,12 +1268,24 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         artwork: cover ? [{ src: cover, sizes: '512x512', type: 'image/jpeg' }] : [],
       });
       navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
-      navigator.mediaSession.setActionHandler('play', () => void engineRef.current?.play());
-      navigator.mediaSession.setActionHandler('pause', () => engineRef.current?.pause());
+      navigator.mediaSession.setActionHandler('play', () => {
+        if (usingNativeFallbackRef.current && isNativeAndroid()) void LocalMusic.nativeResume().catch(() => {});
+        else void engineRef.current?.play();
+      });
+      navigator.mediaSession.setActionHandler('pause', () => {
+        if (usingNativeFallbackRef.current && isNativeAndroid()) void LocalMusic.nativePause().catch(() => {});
+        else engineRef.current?.pause();
+      });
       navigator.mediaSession.setActionHandler('previoustrack', () => playPrevTrack());
       navigator.mediaSession.setActionHandler('nexttrack', () => playNextTrack());
       navigator.mediaSession.setActionHandler('seekto', (d) => {
-        if (typeof d.seekTime === 'number') engineRef.current?.seekTo(d.seekTime * 1000);
+        if (typeof d.seekTime === 'number') {
+          if (usingNativeFallbackRef.current && isNativeAndroid()) {
+            void LocalMusic.nativeSeek({ posMs: d.seekTime * 1000 }).catch(() => {});
+          } else {
+            engineRef.current?.seekTo(d.seekTime * 1000);
+          }
+        }
       });
     } catch {
       // ignore unsupported MediaSession handlers
@@ -1242,16 +1331,26 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   );
 
   const togglePlay = useCallback(() => {
+    if (usingNativeFallbackRef.current && isNativeAndroid()) {
+      if (isPlaying) void LocalMusic.nativePause().catch(() => {});
+      else void LocalMusic.nativeResume().catch(() => {});
+      return;
+    }
     if (engineRef.current?.isPlaying) engineRef.current.pause();
     else void engineRef.current?.play();
-  }, []);
+  }, [isPlaying]);
 
   const seekTo = useCallback((ms: number) => {
     setPositionMs(ms);
+    if (usingNativeFallbackRef.current && isNativeAndroid()) {
+      void LocalMusic.nativeSeek({ posMs: ms }).catch(() => {});
+      return;
+    }
     engineRef.current?.seekTo(ms);
   }, []);
 
   const getLivePositionMs = useCallback(() => {
+    if (usingNativeFallbackRef.current) return positionMsRef.current;
     return engineRef.current?.positionMs ?? positionMsRef.current;
   }, []);
 
@@ -1365,6 +1464,11 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [current]);
 
   const quitApp = useCallback(() => {
+    usingNativeFallbackRef.current = false;
+    nativeFallbackUriRef.current = '';
+    if (isNativeAndroid()) {
+      void LocalMusic.nativeStop().catch(() => {});
+    }
     engineRef.current?.stop();
     setIsPlaying(false);
     setPositionMs(0);
@@ -1738,6 +1842,100 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setLists((prev) => ({ ...prev, folders: prev.folders.filter((f) => f !== folderPath) }));
   }, []);
 
+  const deleteFolderFromLibrary = useCallback(
+    async (folderDir: string) => {
+      const target =
+        folderDir.endsWith('/') && folderDir.length > 1 ? folderDir.slice(0, -1) : folderDir;
+      const matchesFolder = (p: string) => {
+        if (!p) return false;
+        const idx = p.lastIndexOf('/');
+        const dir = idx > 0 ? p.slice(0, idx) : '/';
+        if (dir === target) return true;
+        return target !== '/' && p.startsWith(`${target}/`);
+      };
+
+      const removedSongs = allSongs.filter((s) => matchesFolder(s.path));
+      const keptSongs = allSongs.filter((s) => !matchesFolder(s.path));
+      const removedIds = new Set(removedSongs.map((s) => s.id));
+      const removedKeys = new Set(removedSongs.map((s) => songKey(s)));
+
+      if (removedSongs.length > 0) {
+        await dbStore.deleteSongsBatch(Array.from(removedIds));
+      }
+      setAllSongs(keptSongs);
+
+      setCoverUrls((prev) => {
+        const next = { ...prev };
+        for (const id of removedIds) {
+          const u = next[id];
+          if (u && u.startsWith('blob:')) URL.revokeObjectURL(u);
+          delete next[id];
+        }
+        return next;
+      });
+
+      // Clean queue cleanly
+      const curId = currentRef.current?.id;
+      const nextQueue = queue.filter((s) => !removedIds.has(s.id));
+      const wasCurRemoved = Boolean(curId && removedIds.has(curId));
+      setQueue(nextQueue);
+      setShuffleOrder(buildShuffleOrder(nextQueue.length, 0));
+      if (nextQueue.length === 0) {
+        setCurrentQueueIndex(-1);
+        usingNativeFallbackRef.current = false;
+        nativeFallbackUriRef.current = '';
+        if (isNativeAndroid()) void LocalMusic.nativeStop().catch(() => {});
+        engineRef.current?.stop();
+        setIsPlaying(false);
+        setPositionMs(0);
+      } else if (wasCurRemoved) {
+        await startTrackAt(nextQueue, 0, 0, isPlaying);
+      } else if (curId) {
+        const newIdx = nextQueue.findIndex((s) => s.id === curId);
+        if (newIdx >= 0) setCurrentQueueIndex(newIdx);
+      }
+
+      setLists((prev) => ({
+        ...prev,
+        folders: prev.folders.filter((f) => f !== target && (target === '/' || !f.startsWith(`${target}/`))),
+        favorites: prev.favorites.filter((k) => !removedKeys.has(k)),
+        hidden: prev.hidden.filter((k) => !removedKeys.has(k)),
+        playlists: Object.fromEntries(
+          Object.entries(prev.playlists).map(([pn, arr]) => [pn, arr.filter((k) => !removedKeys.has(k))])
+        ),
+      }));
+
+      setScanStates((prev) => {
+        const nextStates = prev.filter((st) => !removedIds.has(st.id) && !matchesFolder(st.path));
+        const nextProps = proposals.filter((pr) => !removedIds.has(pr.songId) && !matchesFolder(pr.path));
+        setProposals(nextProps);
+        prefsStore.saveScan(nextStates, nextProps);
+        return nextStates;
+      });
+
+      if (libraryFilter?.kind === 'folder' && matchesFolder(`${libraryFilter.value}/_`)) {
+        setLibraryFilter(null);
+      } else if (libraryFilter?.kind === 'folder' && libraryFilter.value === folderDir) {
+        setLibraryFilter(null);
+      }
+
+      if (isNativeAndroid()) {
+        try {
+          await LocalMusic.removeFolderTree({
+            path: target,
+            remainingPaths: keptSongs.map((s) => s.path).filter(Boolean),
+          });
+        } catch {
+          // ignore native tree cleanup failure
+        }
+      }
+
+      const name = target.split('/').filter(Boolean).pop() || target;
+      setLibraryMsg(`Đã xoá thư mục "${name}" (${removedSongs.length} bài) khỏi thư viện.`);
+    },
+    [allSongs, queue, isPlaying, startTrackAt, proposals, libraryFilter]
+  );
+
   const deleteSongFromDevice = useCallback(
     async (s: Song): Promise<string | null> => {
       try {
@@ -1951,9 +2149,46 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return next;
       });
 
+      // Refresh active engine source if the currently loaded song was rewritten/renamed on disk
+      if (currentRef.current?.id === s.id && !s.streaming) {
+        localRetryIdRef.current = '';
+        setPlaybackError('');
+        const resumePosMs = Math.max(0, positionMsRef.current);
+        const wasPlayingNow = isPlaying || Boolean(engineRef.current?.isPlaying);
+        if (updatedSong.nativeUri && isNativeAndroid()) {
+          if (usingNativeFallbackRef.current) {
+            nativeFallbackUriRef.current = updatedSong.nativeUri;
+            if (wasPlayingNow) {
+              void LocalMusic.nativePlay({ uri: updatedSong.nativeUri, posMs: resumePosMs }).catch(() => {});
+            } else {
+              usingNativeFallbackRef.current = false;
+              void LocalMusic.nativeStop().catch(() => {});
+              const srv = await ensureNativeServerUrl();
+              if (srv && currentRef.current?.id === s.id) {
+                const url = `${srv}/stream?uri=${encodeURIComponent(updatedSong.nativeUri)}&v=${updatedSong.mtime || Date.now()}`;
+                await engineRef.current?.loadSource(url, false, resumePosMs, false);
+              }
+            }
+          } else {
+            const srv = await ensureNativeServerUrl();
+            if (srv && currentRef.current?.id === s.id) {
+              const url = `${srv}/stream?uri=${encodeURIComponent(updatedSong.nativeUri)}&v=${updatedSong.mtime || Date.now()}`;
+              await engineRef.current?.loadSource(url, false, resumePosMs, wasPlayingNow);
+            }
+          }
+        } else if (updatedBlob && currentRef.current?.id === s.id) {
+          await engineRef.current?.loadSource(
+            URL.createObjectURL(updatedBlob),
+            false,
+            resumePosMs,
+            wasPlayingNow
+          );
+        }
+      }
+
       return { err: null, updatedBlob };
     },
-    [edits, current?.id, reloadCoverUrl, proposals]
+    [edits, current?.id, reloadCoverUrl, proposals, isPlaying, ensureNativeServerUrl]
   );
 
   const downloadTaggedFile = useCallback(async (s: Song) => {
@@ -2264,8 +2499,10 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           isDirtyMeta(st.album);
 
         let hit = null;
+        let outcomeConfidence: 'high' | 'medium' | 'none' = 'none';
         let hanTitleHint = '';
         let hanArtistHint = '';
+        let verifiedChinese = hasHan(st.title) || hasHan(st.artist) || hasHan(guessed.title) || hasHan(guessed.artist);
         if ((needMeta || st.lyricKind !== 2) && (baseTitle || baseArtist)) {
           const outcome = await Net.suggestForTrack({
             title: baseTitle,
@@ -2274,8 +2511,12 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             path: st.path,
           });
           hit = outcome.best;
-          hanTitleHint = outcome.hanTitleHint || '';
-          hanArtistHint = outcome.hanArtistHint || '';
+          outcomeConfidence = outcome.confidence;
+          if (outcome.verifiedChinese || verifiedChinese) {
+            verifiedChinese = true;
+            hanTitleHint = outcome.hanTitleHint || '';
+            hanArtistHint = outcome.hanArtistHint || '';
+          }
         }
 
         const prefViTitle = splitViCnTag(baseTitle).vi || splitViCnTag(guessed.title).vi;
@@ -2284,8 +2525,8 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         let rawCandT = '';
         let rawCandA = '';
         if (hit) {
-          rawCandT = !hasHan(hit.title) && hanTitleHint ? hanTitleHint : hit.title || baseTitle;
-          rawCandA = !hasHan(hit.artist) && hanArtistHint ? hanArtistHint : hit.artist || baseArtist;
+          rawCandT = verifiedChinese && !hasHan(hit.title) && hanTitleHint ? hanTitleHint : hit.title || baseTitle;
+          rawCandA = verifiedChinese && !hasHan(hit.artist) && hanArtistHint ? hanArtistHint : hit.artist || baseArtist;
         } else {
           rawCandT = baseTitle;
           rawCandA = baseArtist;
@@ -2293,24 +2534,33 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
         let locTagT = '';
         let locTagA = '';
-        if ((rawCandT && hasHan(rawCandT) && !isDirtyMeta(rawCandT)) || (rawCandA && hasHan(rawCandA) && !isDirtyMeta(rawCandA))) {
+        if (
+          verifiedChinese &&
+          ((rawCandT && hasHan(rawCandT) && !isDirtyMeta(rawCandT)) ||
+            (rawCandA && hasHan(rawCandA) && !isDirtyMeta(rawCandA)))
+        ) {
           const loc = await Net.localizeZhTrackMeta(rawCandT, rawCandA, prefViTitle, prefViArtist);
           locTagT = loc.tagTitle;
           locTagA = loc.tagArtist;
         } else {
-          locTagT = toTitleCaseWords(rawCandT);
-          locTagA = toTitleCaseWords(rawCandA);
+          locTagT = hasHan(rawCandT) && !verifiedChinese && baseTitle ? toTitleCaseWords(baseTitle) : toTitleCaseWords(rawCandT);
+          locTagA = hasHan(rawCandA) && !verifiedChinese && baseArtist ? toTitleCaseWords(baseArtist) : toTitleCaseWords(rawCandA);
         }
 
+        const allowBilingualOverwrite = verifiedChinese && outcomeConfidence === 'high';
         const newTitle =
-          !st.title.trim() || isDirtyMeta(st.title) || (locTagT && hasHan(locTagT) && !hasHan(st.title))
-            ? locTagT && !isDirtyMeta(locTagT) && locTagT !== st.title
+          !st.title.trim() ||
+          isDirtyMeta(st.title) ||
+          (allowBilingualOverwrite && locTagT && hasHan(locTagT) && !hasHan(st.title))
+            ? locTagT && !isDirtyMeta(locTagT) && locTagT !== st.title && (!hasHan(locTagT) || verifiedChinese)
               ? locTagT
               : null
             : null;
         const newArtist =
-          !st.artist.trim() || isDirtyMeta(st.artist) || (locTagA && hasHan(locTagA) && !hasHan(st.artist))
-            ? locTagA && !isDirtyMeta(locTagA) && locTagA !== st.artist
+          !st.artist.trim() ||
+          isDirtyMeta(st.artist) ||
+          (allowBilingualOverwrite && locTagA && hasHan(locTagA) && !hasHan(st.artist))
+            ? locTagA && !isDirtyMeta(locTagA) && locTagA !== st.artist && (!hasHan(locTagA) || verifiedChinese)
               ? locTagA
               : null
             : null;
@@ -2759,9 +3009,11 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // Keep latest handler ref so Android Auto commands are never missed during listener re-subscription
   aaActionHandlerRef.current = (ev) => {
     if (ev.action === 'play') {
-      void engineRef.current?.play();
+      if (usingNativeFallbackRef.current && isNativeAndroid()) void LocalMusic.nativeResume().catch(() => {});
+      else void engineRef.current?.play();
     } else if (ev.action === 'pause') {
-      engineRef.current?.pause();
+      if (usingNativeFallbackRef.current && isNativeAndroid()) void LocalMusic.nativePause().catch(() => {});
+      else engineRef.current?.pause();
     } else if (ev.action === 'togglePlay') {
       togglePlay();
     } else if (ev.action === 'next') {
@@ -2781,6 +3033,9 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     } else if (ev.action === 'repeat') {
       cycleRepeat();
     } else if (ev.action === 'disconnectExit') {
+      usingNativeFallbackRef.current = false;
+      nativeFallbackUriRef.current = '';
+      if (isNativeAndroid()) void LocalMusic.nativeStop().catch(() => {});
       engineRef.current?.pause();
       setIsPlaying(false);
       setCapRunning(false);
@@ -3303,6 +3558,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     unhideAll,
     addFolder,
     removeFolder,
+    deleteFolderFromLibrary,
     deleteSongFromDevice,
 
     applyTags,

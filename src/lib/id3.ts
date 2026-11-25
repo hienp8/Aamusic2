@@ -809,9 +809,66 @@ function makeApicFrame(cover: Uint8Array, mime = 'image/jpeg'): Uint8Array {
   return frame;
 }
 
+type SniffedContainer = 'mp4' | 'flac' | 'ogg' | 'wav' | 'webm' | 'wma' | 'mp3';
+
+function sniffContainerAt(buf: Uint8Array, off: number): { kind: SniffedContainer; mime: string } {
+  if (off + 8 <= buf.length && buf[off + 4] === 0x66 && buf[off + 5] === 0x74 && buf[off + 6] === 0x79 && buf[off + 7] === 0x70) {
+    return { kind: 'mp4', mime: 'audio/mp4' };
+  }
+  if (off + 4 <= buf.length && buf[off] === 0x66 && buf[off + 1] === 0x4c && buf[off + 2] === 0x61 && buf[off + 3] === 0x43) {
+    return { kind: 'flac', mime: 'audio/flac' };
+  }
+  if (off + 4 <= buf.length && buf[off] === 0x4f && buf[off + 1] === 0x67 && buf[off + 2] === 0x67 && buf[off + 3] === 0x53) {
+    return { kind: 'ogg', mime: 'audio/ogg' };
+  }
+  if (off + 4 <= buf.length && buf[off] === 0x52 && buf[off + 1] === 0x49 && buf[off + 2] === 0x46 && buf[off + 3] === 0x46) {
+    return { kind: 'wav', mime: 'audio/wav' };
+  }
+  if (off + 4 <= buf.length && buf[off] === 0x1a && buf[off + 1] === 0x45 && buf[off + 2] === 0xdf && buf[off + 3] === 0xa3) {
+    return { kind: 'webm', mime: 'audio/webm' };
+  }
+  if (off + 4 <= buf.length && buf[off] === 0x30 && buf[off + 1] === 0x26 && buf[off + 2] === 0xb2 && buf[off + 3] === 0x75) {
+    return { kind: 'wma', mime: 'audio/x-ms-wma' };
+  }
+  return { kind: 'mp3', mime: 'audio/mpeg' };
+}
+
+function validateCoverImage(
+  bytes: Uint8Array | null | undefined,
+  fallbackMime = 'image/jpeg'
+): { bytes: Uint8Array; mime: string } | null {
+  if (!bytes || bytes.length < 12) return null;
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return { bytes, mime: 'image/jpeg' };
+  }
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    return { bytes, mime: 'image/png' };
+  }
+  if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) {
+    return { bytes, mime: 'image/gif' };
+  }
+  if (
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return { bytes, mime: 'image/webp' };
+  }
+  if (bytes[0] === 0x42 && bytes[1] === 0x4d) {
+    return { bytes, mime: fallbackMime || 'image/bmp' };
+  }
+  return null;
+}
+
 /**
  * Rewrites or prepends an ID3v2.3 tag onto an MP3 Blob while preserving existing fields
- * that were not explicitly overridden (matching Id3Writer / Tags.kt behavior).
+ * that were not explicitly overridden. Safely avoids corrupting non-MP3 containers (M4A/FLAC/OGG/WAV/WebM)
+ * even if they were saved with a .mp3 extension, and strips accidental ID3 wrappers if present.
  */
 export async function writeId3ToMp3Blob(
   origBlob: Blob,
@@ -828,25 +885,57 @@ export async function writeId3ToMp3Blob(
   let audioOffset = 0;
   let existing: Partial<ParsedAudioTags> = {};
 
-  if (buf.length >= 10 && buf[0] === 0x49 && buf[1] === 0x44 && buf[2] === 0x33) {
-    const tagSize = readSynchsafe(buf, 6);
-    audioOffset = Math.min(buf.length, 10 + tagSize);
-    existing = parseId3v2(buf.slice(0, audioOffset));
+  while (
+    audioOffset + 10 <= buf.length &&
+    buf[audioOffset] === 0x49 &&
+    buf[audioOffset + 1] === 0x44 &&
+    buf[audioOffset + 2] === 0x33 &&
+    buf[audioOffset + 3] <= 4 &&
+    ((buf[audioOffset + 6] | buf[audioOffset + 7] | buf[audioOffset + 8] | buf[audioOffset + 9]) & 0x80) === 0
+  ) {
+    const ver = buf[audioOffset + 3];
+    const flags = buf[audioOffset + 5];
+    const tagSize = readSynchsafe(buf, audioOffset + 6);
+    const footerSize = ver === 4 && (flags & 0x10) !== 0 ? 10 : 0;
+    const tagEnd = Math.min(buf.length, audioOffset + 10 + tagSize + footerSize);
+    const parsedTag = parseId3v2(buf.slice(audioOffset, tagEnd));
+    if (!existing.title && parsedTag.title) existing.title = parsedTag.title;
+    if (!existing.artist && parsedTag.artist) existing.artist = parsedTag.artist;
+    if (!existing.album && parsedTag.album) existing.album = parsedTag.album;
+    if (parsedTag.lyrics) existing.lyrics = pickBetterLyrics(existing.lyrics, parsedTag.lyrics);
+    if (!existing.coverBytes && parsedTag.coverBytes) {
+      existing.coverBytes = parsedTag.coverBytes;
+      existing.coverMime = parsedTag.coverMime;
+    }
+    if (tagEnd <= audioOffset) break;
+    audioOffset = tagEnd;
+  }
+
+  const sniffed = sniffContainerAt(buf, audioOffset);
+  if (sniffed.kind !== 'mp3') {
+    if (audioOffset === 0) {
+      return origBlob;
+    }
+    return new Blob([buf.slice(audioOffset) as BlobPart], {
+      type: sniffed.mime,
+    });
   }
 
   const title = patch.title?.trim() || existing.title || '';
   const artist = patch.artist?.trim() || existing.artist || '';
   const album = patch.album?.trim() || existing.album || '';
   const lyrics = patch.lyrics !== undefined && patch.lyrics !== null ? patch.lyrics : (existing.lyrics || '');
-  const cover = patch.cover ?? existing.coverBytes ?? null;
-  const coverMime = patch.cover ? (patch.coverMime ?? 'image/jpeg') : (existing.coverMime ?? 'image/jpeg');
+  const validCover = validateCoverImage(
+    patch.cover ?? existing.coverBytes ?? null,
+    patch.cover ? (patch.coverMime ?? 'image/jpeg') : (existing.coverMime ?? 'image/jpeg')
+  );
 
   const frames: Uint8Array[] = [];
   if (title) frames.push(makeTextFrame('TIT2', title));
   if (artist) frames.push(makeTextFrame('TPE1', artist));
   if (album) frames.push(makeTextFrame('TALB', album));
   if (lyrics) frames.push(makeUsltFrame(lyrics));
-  if (cover && cover.length > 0) frames.push(makeApicFrame(cover, coverMime));
+  if (validCover) frames.push(makeApicFrame(validCover.bytes, validCover.mime));
 
   const bodyLen = frames.reduce((acc, f) => acc + f.length, 0);
   const header = new Uint8Array(10);
@@ -860,7 +949,7 @@ export async function writeId3ToMp3Blob(
 
   const audioPart = buf.slice(audioOffset);
   return new Blob([header as BlobPart, ...(frames as BlobPart[]), audioPart as BlobPart], {
-    type: origBlob.type || 'audio/mpeg',
+    type: 'audio/mpeg',
   });
 }
 
