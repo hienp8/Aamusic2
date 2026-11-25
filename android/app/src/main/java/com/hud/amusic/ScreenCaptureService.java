@@ -18,16 +18,20 @@ public class ScreenCaptureService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         createChannel();
+        boolean isProjection = intent != null && intent.getBooleanExtra("projection", false);
         Notification notification = new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setContentTitle("Amusic HUD")
-                .setContentText("Đang chụp màn hình hiển thị HUD")
+                .setContentText("Đang giữ kết nối hiển thị app tốc độ trên Android Auto")
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setOngoing(true)
                 .setSilent(true)
                 .build();
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+            int fgsType = isProjection
+                    ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                    : ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC;
+            startForeground(NOTIF_ID, notification, fgsType);
         } else {
             startForeground(NOTIF_ID, notification);
         }

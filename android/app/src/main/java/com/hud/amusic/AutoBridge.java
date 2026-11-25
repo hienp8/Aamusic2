@@ -88,6 +88,7 @@ public final class AutoBridge {
     private final Object artLock = new Object();
     private byte[] wynSquareJpeg = null;
     private byte[] wynBandJpeg = null;
+    private volatile boolean captureActive = false;
 
     private AutoBridge() {
     }
@@ -135,6 +136,14 @@ public final class AutoBridge {
 
     public String getAaReason() {
         return aaReason;
+    }
+
+    public boolean isCaptureActive() {
+        return captureActive;
+    }
+
+    public void setCaptureActive(boolean active) {
+        this.captureActive = active;
     }
 
     public synchronized void updateConnectionSignals(Boolean carConn, Boolean browserActive, String reason) {

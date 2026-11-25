@@ -134,7 +134,24 @@ public class AmusicCaptureAccessibilityService extends AccessibilityService {
                                 if (hw != null) {
                                     wrapped = Bitmap.wrapHardwareBuffer(hw, screenshot.getColorSpace());
                                     if (wrapped != null) {
-                                        ref.set(wrapped.copy(Bitmap.Config.ARGB_8888, false));
+                                        Bitmap sw = wrapped.copy(Bitmap.Config.ARGB_8888, false);
+                                        if (sw != null) {
+                                            int w = sw.getWidth();
+                                            int h = sw.getHeight();
+                                            int shortSide = Math.min(w, h);
+                                            if (shortSide > 540) {
+                                                float scale = 540f / shortSide;
+                                                int tw = Math.max(1, Math.round(w * scale));
+                                                int th = Math.max(1, Math.round(h * scale));
+                                                Bitmap scaled = Bitmap.createScaledBitmap(sw, tw, th, true);
+                                                if (scaled != sw) {
+                                                    sw.recycle();
+                                                }
+                                                ref.set(scaled);
+                                            } else {
+                                                ref.set(sw);
+                                            }
+                                        }
                                     }
                                 }
                             } catch (Exception ignored) {

@@ -368,8 +368,12 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const pickingFolderRef = useRef(false);
   const aaActionHandlerRef = useRef<((ev: { action: string; mediaId?: string; seekPosMs?: number }) => void) | null>(null);
   const autoCapKeyRef = useRef('');
+  const startingCaptureRef = useRef(false);
+  const updateConfigTimerRef = useRef<number | null>(null);
 
   const [settings, setSettings] = useState<AppSettings>(() => prefsStore.getSettings());
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
   const [eqState, setEqState] = useState<EqSettingsData>(() => prefsStore.getEq());
   const [offsets, setOffsets] = useState<Record<string, number>>(() => prefsStore.getOffsets());
 
@@ -2490,50 +2494,49 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   );
 
   const renderPreviewCrop = useCallback(
-    (sourceCanvas: HTMLCanvasElement) => {
-      setCapPreviewUrl(sourceCanvas.toDataURL('image/png'));
-      const w = sourceCanvas.width;
-      const h = sourceCanvas.height;
+    (sourceCanvas: HTMLCanvasElement, updateRawPreview = false) => {
+      if (updateRawPreview) {
+        setCapPreviewUrl(sourceCanvas.toDataURL('image/jpeg', 0.85));
+      }
+      const w = Math.max(2, sourceCanvas.width);
+      const h = Math.max(2, sourceCanvas.height);
 
       const sqOut = document.createElement('canvas');
-      sqOut.width = 512;
-      sqOut.height = 512;
+      sqOut.width = 640;
+      sqOut.height = 640;
       const sqCtx = sqOut.getContext('2d')!;
 
       const bandOut = document.createElement('canvas');
-      bandOut.width = 512;
-      bandOut.height = 256;
+      bandOut.width = 640;
+      bandOut.height = 320;
       const bandCtx = bandOut.getContext('2d')!;
 
-      if (settings.capBand) {
-        const rw = Math.max(32, Math.floor((w * settings.capRw) / 100));
-        const rx = Math.max(0, Math.min(w - rw, Math.floor((w * settings.capRx) / 100)));
-        const rh = Math.floor(rw / 2);
-        const ry = Math.max(0, Math.min(h - rh, Math.floor((h * settings.capRy) / 100)));
-        const side = rw;
-        const top = ry + rh / 2 - side / 2;
-        const sy0 = Math.max(0, top);
-        const sy1 = Math.min(h, top + side);
-        if (sy1 > sy0) {
-          const k = 512 / side;
-          sqCtx.drawImage(sourceCanvas, rx, sy0, side, sy1 - sy0, 0, (sy0 - top) * k, 512, (sy1 - sy0) * k);
-        }
-        bandCtx.drawImage(sourceCanvas, rx, ry, rw, rh, 0, 0, 512, 256);
+      const s = settingsRef.current;
+      if (s.capBand) {
+        const rw = Math.max(32, Math.min(w, Math.floor((w * s.capRw) / 100)));
+        const rx = Math.max(0, Math.min(w - rw, Math.floor((w * s.capRx) / 100)));
+        const rh = Math.max(16, Math.min(h, Math.floor(rw / 2)));
+        const ry = Math.max(0, Math.min(h - rh, Math.floor((h * s.capRy) / 100)));
+        const side = Math.max(32, Math.min(rw, w, h));
+        const sqX = Math.max(0, Math.min(w - side, rx));
+        const sqY = Math.max(0, Math.min(h - side, Math.floor(ry + rh / 2 - side / 2)));
+        sqCtx.drawImage(sourceCanvas, sqX, sqY, side, side, 0, 0, 640, 640);
+        bandCtx.drawImage(sourceCanvas, rx, ry, rw, rh, 0, 0, 640, 320);
         setCapPixelInfo(`Vuông 1:1: ${side}×${side}px · Ngang 2:1 (1/2): ${rw}×${rh}px`);
       } else {
-        const cw = Math.max(32, Math.min(h, Math.floor((w * settings.capS) / 100)));
-        const x0 = Math.max(0, Math.min(w - cw, Math.floor((w * settings.capX) / 100)));
-        const y0 = Math.max(0, Math.min(h - cw, Math.floor((h * settings.capY) / 100)));
-        sqCtx.drawImage(sourceCanvas, x0, y0, cw, cw, 0, 0, 512, 512);
-        const bh = Math.floor(cw / 2);
-        const by = Math.floor(y0 + cw / 4);
-        bandCtx.drawImage(sourceCanvas, x0, by, cw, bh, 0, 0, 512, 256);
+        const cw = Math.max(32, Math.min(w, h, Math.floor((w * s.capS) / 100)));
+        const x0 = Math.max(0, Math.min(w - cw, Math.floor((w * s.capX) / 100)));
+        const y0 = Math.max(0, Math.min(h - cw, Math.floor((h * s.capY) / 100)));
+        sqCtx.drawImage(sourceCanvas, x0, y0, cw, cw, 0, 0, 640, 640);
+        const bh = Math.max(16, Math.floor(cw / 2));
+        const by = Math.max(0, Math.min(h - bh, Math.floor(y0 + cw / 4)));
+        bandCtx.drawImage(sourceCanvas, x0, by, cw, bh, 0, 0, 640, 320);
         setCapPixelInfo(`Vuông 1:1: ${cw}×${cw}px · Ngang 2:1 (1/2): ${cw}×${bh}px`);
       }
-      setCapArtUrl(sqOut.toDataURL('image/png'));
-      setCapBandUrl(bandOut.toDataURL('image/png'));
+      setCapArtUrl(sqOut.toDataURL('image/jpeg', 0.86));
+      setCapBandUrl(bandOut.toDataURL('image/jpeg', 0.86));
     },
-    [settings.capBand, settings.capRx, settings.capRy, settings.capRw, settings.capX, settings.capY, settings.capS]
+    []
   );
 
   // Listen for native Android capture frames
@@ -2597,9 +2600,10 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const startNativeCapture = useCallback(
     async (autoLaunch = false, allowPrompt = false) => {
-      if (!isNativeAndroid()) return;
+      if (!isNativeAndroid() || startingCaptureRef.current) return;
+      startingCaptureRef.current = true;
       try {
-        const cfg = buildCaptureConfig(settings, autoLaunch);
+        const cfg = buildCaptureConfig(settingsRef.current, autoLaunch);
         const res = await ScreenCapture.startCapture(cfg);
         if (res.started) {
           setCapRunning(true);
@@ -2629,9 +2633,11 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       } catch (err) {
         setCapRunning(false);
         setCapDiag(`Lỗi chụp hình HUD: ${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        startingCaptureRef.current = false;
       }
     },
-    [settings, buildCaptureConfig]
+    [buildCaptureConfig]
   );
 
   const startProjectionCapture = useCallback(async () => {
@@ -2794,7 +2800,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const shouldRun = Boolean(settings.capAlways || (settings.capEnabled && aaConnected));
     if (shouldRun) {
       const key = `${settings.capPkg || 'screen'}|${settings.capAlways ? 1 : 0}|${aaConnected ? 1 : 0}`;
-      if (!capRunning && autoCapKeyRef.current !== key) {
+      if (autoCapKeyRef.current !== key && !startingCaptureRef.current) {
         autoCapKeyRef.current = key;
         void startNativeCapture(aaConnected, false);
       }
@@ -2813,7 +2819,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (isNativeAndroid() && !customImageUrl) {
         void (async () => {
           try {
-            const res = await ScreenCapture.captureOnce(buildCaptureConfig(settings));
+            const res = await ScreenCapture.captureOnce(buildCaptureConfig(settingsRef.current));
             if (res.ok) {
               if (res.rawDataUrl) setCapPreviewUrl(res.rawDataUrl);
               if (res.squareDataUrl) setCapArtUrl(res.squareDataUrl);
@@ -2842,7 +2848,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const img = new Image();
         img.onload = () => {
           ctx.drawImage(img, 0, 0, 540, 960);
-          renderPreviewCrop(canvas);
+          renderPreviewCrop(canvas, true);
           setCapDiag('Chụp màn hình: đang xem trước từ ảnh đã chọn');
         };
         img.src = customImageUrl;
@@ -2880,30 +2886,54 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       ctx.fillStyle = '#94A3B8';
       ctx.font = '20px sans-serif';
-      ctx.fillText(settings.capPkg || 'Xem trước khung cắt HUD (Web)', 145, 402);
+      ctx.fillText(settingsRef.current.capPkg || 'Xem trước khung cắt HUD (Web)', 145, 402);
 
-      renderPreviewCrop(canvas);
+      renderPreviewCrop(canvas, true);
       setCapDiag('Chụp màn hình: đang xem trước khung cắt (ảnh mẫu minh hoạ)');
     },
-    [settings, buildCaptureConfig, startNativeCapture, renderPreviewCrop]
+    [capRunning, buildCaptureConfig, startNativeCapture, renderPreviewCrop]
   );
 
-  // Re-compute crop preview in real time whenever sliders change
+  // Push updated crop bounds (debounced) to native service ONLY when sliders change
   useEffect(() => {
-    if (isNativeAndroid() && capRunning) {
-      void ScreenCapture.updateConfig(buildCaptureConfig(settings));
+    if (!isNativeAndroid() || !capRunning) return;
+    if (updateConfigTimerRef.current !== null) {
+      window.clearTimeout(updateConfigTimerRef.current);
     }
-    if (!capPreviewUrl) return;
-    const img = new Image();
-    img.onload = () => {
-      const c = document.createElement('canvas');
-      c.width = img.width;
-      c.height = img.height;
-      c.getContext('2d')?.drawImage(img, 0, 0);
-      renderPreviewCrop(c);
+    updateConfigTimerRef.current = window.setTimeout(() => {
+      updateConfigTimerRef.current = null;
+      void ScreenCapture.updateConfig(buildCaptureConfig(settingsRef.current)).catch(() => {});
+    }, 90);
+    return () => {
+      if (updateConfigTimerRef.current !== null) {
+        window.clearTimeout(updateConfigTimerRef.current);
+        updateConfigTimerRef.current = null;
+      }
     };
-    img.src = capPreviewUrl;
-  }, [settings.capBand, settings.capRx, settings.capRy, settings.capRw, settings.capX, settings.capY, settings.capS]);
+  }, [settings.capBand, settings.capRx, settings.capRy, settings.capRw, settings.capX, settings.capY, settings.capS, capRunning, buildCaptureConfig]);
+
+  // Re-compute local crop preview cleanly on slider drag
+  useEffect(() => {
+    if (!capPreviewUrl) return;
+    let cancelled = false;
+    const rafId = window.requestAnimationFrame(() => {
+      if (cancelled) return;
+      const img = new Image();
+      img.onload = () => {
+        if (cancelled) return;
+        const c = document.createElement('canvas');
+        c.width = img.width;
+        c.height = img.height;
+        c.getContext('2d')?.drawImage(img, 0, 0);
+        renderPreviewCrop(c, false);
+      };
+      img.src = capPreviewUrl;
+    });
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [settings.capBand, settings.capRx, settings.capRy, settings.capRw, settings.capX, settings.capY, settings.capS, renderPreviewCrop]);
 
   const stopCapture = useCallback(() => {
     if (isNativeAndroid()) {

@@ -85,6 +85,7 @@ export const TagEditorModal: React.FC = () => {
   const [syncMode, setSyncMode] = useState(false);
   const [liveMs, setLiveMs] = useState(0);
   const [lastStampedIdx, setLastStampedIdx] = useState<number | null>(null);
+  const [waitingLineIdx, setWaitingLineIdx] = useState<number | null>(null);
 
   const coverInputRef = useRef<HTMLInputElement>(null);
   const lyricsAreaRef = useRef<HTMLTextAreaElement>(null);
@@ -112,6 +113,7 @@ export const TagEditorModal: React.FC = () => {
     setStatus('');
     setSyncMode(false);
     setLastStampedIdx(null);
+    setWaitingLineIdx(null);
 
     if (editingSong.path) {
       const g = guessFromPath(editingSong.path);
@@ -360,6 +362,52 @@ export const TagEditorModal: React.FC = () => {
     else playList([s], 0);
   };
 
+  const handleToggleSyncPlay = () => {
+    if (current?.id === s.id) {
+      togglePlay();
+      return;
+    }
+    ensureEditingTrackPlaying(true);
+  };
+
+  const findNextTargetLineIdx = (text: string, afterIdx: number): number | null => {
+    const lines = text.split(/\r?\n/);
+    const stampedLine = afterIdx >= 0 && afterIdx < lines.length ? lines[afterIdx] : '';
+    const stampedContent = stripLeadingLrcTags(stampedLine);
+    const stampedIsHan = hasHan(stampedContent);
+    const stampedTag = extractLeadingLrcTag(stampedLine);
+
+    let firstFallback: number | null = null;
+    for (let j = Math.max(0, afterIdx + 1); j < lines.length; j++) {
+      const cand = lines[j].trim();
+      if (!cand || isLrcMetaTagLine(cand)) continue;
+      if (firstFallback === null) firstFallback = j;
+
+      // If previous stamped line was Hanzi, skip immediately following auto-stamped Pinyin/Vi sublines (up to 2 lines)
+      if (stampedIsHan && j <= afterIdx + 2) {
+        const subContent = stripLeadingLrcTags(cand);
+        const subTag = extractLeadingLrcTag(cand);
+        if (!hasHan(subContent) && subTag && subTag === stampedTag) {
+          continue;
+        }
+      }
+      return j;
+    }
+    return firstFallback;
+  };
+
+  const findInitialTargetLineIdx = (text: string): number | null => {
+    const lines = text.split(/\r?\n/);
+    let firstValid: number | null = null;
+    for (let j = 0; j < lines.length; j++) {
+      const cand = lines[j].trim();
+      if (!cand || isLrcMetaTagLine(cand)) continue;
+      if (firstValid === null) firstValid = j;
+      if (!extractLeadingLrcTag(cand)) return j;
+    }
+    return firstValid;
+  };
+
   const handleToggleSyncMode = () => {
     if (syncMode) {
       setSyncMode(false);
@@ -369,10 +417,17 @@ export const TagEditorModal: React.FC = () => {
       setStatus('Chưa có lời bài hát — hãy dán hoặc tải lời trước khi sửa lời đồng bộ.');
       return;
     }
+    const initTarget = findInitialTargetLineIdx(lyricsText);
     setSyncMode(true);
     setLastStampedIdx(null);
+    setWaitingLineIdx(initTarget);
     ensureEditingTrackPlaying(true);
-    setStatus('Đang bật sửa lời đồng bộ — chạm vào đầu dòng bất kỳ khi câu đó vang lên để gắn giờ.');
+    setStatus('Đang bật sửa lời đồng bộ — bấm "Gắn giờ dòng chờ" hoặc chạm trực tiếp vào dòng chờ bên dưới để gắn giờ.');
+    if (initTarget !== null) {
+      window.setTimeout(() => {
+        syncRowRefs.current[initTarget]?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }, 80);
+    }
   };
 
   const handleStampLine = (lineIdx: number) => {
@@ -389,13 +444,12 @@ export const TagEditorModal: React.FC = () => {
     setLyricsDirty(true);
     setLastStampedIdx(lineIdx);
     setLiveMs(stampMs);
-    const lines = next.split(/\r?\n/);
-    for (let j = lineIdx + 1; j < lines.length; j++) {
-      const cand = lines[j].trim();
-      if (cand && !isLrcMetaTagLine(cand)) {
-        syncRowRefs.current[j]?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-        break;
-      }
+    const nextTarget = findNextTargetLineIdx(next, lineIdx);
+    setWaitingLineIdx(nextTarget);
+    if (nextTarget !== null) {
+      window.setTimeout(() => {
+        syncRowRefs.current[nextTarget]?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }, 30);
     }
   };
 
@@ -404,6 +458,7 @@ export const TagEditorModal: React.FC = () => {
     if (next !== lyricsText) {
       setLyricsText(next);
       setLyricsDirty(true);
+      setWaitingLineIdx(lineIdx);
     }
   };
 
@@ -838,16 +893,17 @@ export const TagEditorModal: React.FC = () => {
             {syncMode ? (
               <div className="flex flex-col gap-2.5">
                 {/* Mini Playback Controls & Live Stamp Clock */}
-                <div className="rounded-xl bg-white/[0.05] border border-white/[0.1] p-2.5 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
+                <div className="rounded-xl bg-white/[0.06] border border-white/[0.12] p-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 sm:gap-2">
                     <button
                       type="button"
-                      onClick={() => ensureEditingTrackPlaying(true)}
-                      className="w-8 h-8 rounded-lg flex items-center justify-center text-white cursor-pointer shrink-0"
+                      onClick={handleToggleSyncPlay}
+                      className="h-8 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-xs font-semibold text-white cursor-pointer shrink-0 active:scale-95 transition-transform"
                       style={{ background: 'linear-gradient(135deg, #FF7A18, #FF3D81)' }}
                       title={isEditingCurrent && isPlaying ? 'Tạm dừng' : 'Phát bài này'}
                     >
-                      {isEditingCurrent && isPlaying ? <Pause size={15} /> : <Play size={15} />}
+                      {isEditingCurrent && isPlaying ? <Pause size={14} /> : <Play size={14} />}
+                      <span>{isEditingCurrent && isPlaying ? 'Tạm dừng' : 'Phát'}</span>
                     </button>
                     <button
                       type="button"
@@ -859,7 +915,7 @@ export const TagEditorModal: React.FC = () => {
                           setLiveMs(next);
                         }
                       }}
-                      className="px-2 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-xs font-medium text-white inline-flex items-center gap-1 cursor-pointer"
+                      className="px-2 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-xs font-medium text-white inline-flex items-center gap-1 cursor-pointer"
                     >
                       <RotateCcw size={12} />
                       <span>3s</span>
@@ -875,22 +931,31 @@ export const TagEditorModal: React.FC = () => {
                           setLiveMs(next);
                         }
                       }}
-                      className="px-2 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-xs font-medium text-white inline-flex items-center gap-1 cursor-pointer"
+                      className="px-2 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-xs font-medium text-white inline-flex items-center gap-1 cursor-pointer"
                     >
                       <RotateCw size={12} />
                       <span>3s</span>
                     </button>
                   </div>
                   <div className="flex items-center gap-2">
-                    <span className="text-[11px] text-[#8B93A1]">Đang phát:</span>
-                    <span className="px-2.5 py-1 rounded-lg bg-[#FF7A18]/15 border border-[#FF7A18]/40 text-xs font-bold text-[#FF7A18] font-mono-num">
+                    <span className="px-2 py-1 rounded-lg bg-[#FF7A18]/15 border border-[#FF7A18]/40 text-xs font-bold text-[#FF7A18] font-mono-num">
                       {formatLrcTag(liveMs)}
                     </span>
+                    {waitingLineIdx !== null && (
+                      <button
+                        type="button"
+                        onClick={() => handleStampLine(waitingLineIdx)}
+                        className="h-8 px-2.5 rounded-lg bg-[#4CD964]/20 hover:bg-[#4CD964]/30 border border-[#4CD964]/50 text-xs font-bold text-[#4CD964] inline-flex items-center gap-1 cursor-pointer active:scale-95 transition-transform"
+                        title="Gắn thời gian hiện tại vào dòng đang chờ và chuyển xuống dòng tiếp theo"
+                      >
+                        <Timer size={13} />
+                        <span>Gắn dòng chờ</span>
+                      </button>
+                    )}
                   </div>
                 </div>
                 <p className="text-[11px] text-[#8B93A1] px-0.5">
-                  Chạm vào đầu dòng (ô <span className="text-[#FF7A18] font-medium">Gắn giờ</span>{' '}
-                  hoặc thời gian) để lấy đúng thời điểm đang phát gắn vào đầu dòng đó.
+                  Bấm <span className="text-[#4CD964] font-semibold">Gắn dòng chờ</span> (hoặc chạm trực tiếp vào dòng nổi sáng) — app sẽ gắn giờ và tự chuyển xuống dòng tiếp theo.
                 </p>
 
                 {/* Interactive Tap-Sync Lines */}
@@ -913,6 +978,7 @@ export const TagEditorModal: React.FC = () => {
                     const isHanLine = hasHan(content);
                     const isPy = !isHanLine && isPinyinLine(content);
                     const isVi = !isHanLine && !isPy && isVietnameseText(content);
+                    const isWaiting = waitingLineIdx === idx;
                     const justStamped = lastStampedIdx === idx;
 
                     return (
@@ -921,23 +987,27 @@ export const TagEditorModal: React.FC = () => {
                         ref={(el) => {
                           syncRowRefs.current[idx] = el;
                         }}
-                        className={`flex items-center gap-2 rounded-xl px-2 py-1.5 border transition-colors ${
-                          justStamped
-                            ? 'bg-[#FF7A18]/15 border-[#FF7A18]/50'
-                            : 'bg-white/[0.02] hover:bg-white/[0.06] border-white/[0.06]'
+                        className={`flex items-center gap-2 rounded-xl px-2 py-2 border transition-colors ${
+                          isWaiting
+                            ? 'bg-[#4CD964]/12 border-[#4CD964] ring-1 ring-[#4CD964]/45'
+                            : justStamped
+                              ? 'bg-[#FF7A18]/15 border-[#FF7A18]/50'
+                              : 'bg-white/[0.02] hover:bg-white/[0.06] border-white/[0.06]'
                         }`}
                       >
                         <button
                           type="button"
                           onClick={() => handleStampLine(idx)}
                           className={`shrink-0 px-2 py-1 rounded-lg text-[11px] font-semibold font-mono-num cursor-pointer transition-all active:scale-95 ${
-                            tag
-                              ? 'bg-[#FF7A18]/20 border border-[#FF7A18]/45 text-[#FF7A18]'
-                              : 'bg-white/[0.06] border border-dashed border-white/25 text-[#CFD3D8] hover:border-[#FF7A18]/60 hover:text-white'
+                            isWaiting
+                              ? 'bg-[#4CD964]/25 border border-[#4CD964]/70 text-[#4CD964]'
+                              : tag
+                                ? 'bg-[#FF7A18]/20 border border-[#FF7A18]/45 text-[#FF7A18]'
+                                : 'bg-white/[0.06] border border-dashed border-white/25 text-[#CFD3D8] hover:border-[#FF7A18]/60 hover:text-white'
                           }`}
                           title="Chạm để gắn thời gian phát hiện tại vào đầu dòng"
                         >
-                          {tag || '+ Gắn giờ'}
+                          {isWaiting ? (tag ? `${tag} • Chờ` : 'Chờ gắn') : tag || '+ Gắn giờ'}
                         </button>
                         <button
                           type="button"

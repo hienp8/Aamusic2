@@ -55,6 +55,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public class MusicService extends MediaBrowserServiceCompat implements AutoBridge.Listener {
     public static final String CHANNEL_ID = "amusic_playback";
@@ -77,6 +78,8 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
     private MediaSessionCompat mediaSession;
     private Handler mainHandler;
     private ExecutorService ioPool;
+    private ExecutorService sessionPool;
+    private final AtomicInteger refreshSeq = new AtomicInteger(0);
     private MediaPlayer fallbackPlayer;
     private volatile boolean fallbackActive = false;
     private volatile boolean fallbackPreparing = false;
@@ -132,6 +135,7 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
         AutoBridge.get().init(getApplicationContext());
         mainHandler = new Handler(Looper.getMainLooper());
         ioPool = Executors.newCachedThreadPool();
+        sessionPool = Executors.newSingleThreadExecutor();
         audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
 
         try {
@@ -206,6 +210,7 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
             mediaSession.setActive(false);
             mediaSession.release();
         }
+        if (sessionPool != null) sessionPool.shutdownNow();
         if (ioPool != null) ioPool.shutdownNow();
         super.onDestroy();
     }
@@ -945,15 +950,18 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
     }
 
     private void refreshSessionAndNotification() {
-        ioPool.execute(() -> {
+        final int seq = refreshSeq.incrementAndGet();
+        if (sessionPool == null || sessionPool.isShutdown()) return;
+        sessionPool.execute(() -> {
+            if (seq != refreshSeq.get()) return;
+
             AutoBridge.StateSnapshot st = AutoBridge.get().getPlaybackCopy();
             boolean hasWyn = AutoBridge.get().hasWynArt();
-            boolean useWyn = hasWyn && (st.capAlways || st.capEnabled || AutoBridge.get().isAaConnected());
+            boolean useWyn = hasWyn && (st.capAlways || st.capEnabled || AutoBridge.get().isAaConnected() || AutoBridge.get().isCaptureActive());
             Bitmap wynSq = useWyn ? AutoBridge.get().decodeWynSquare() : null;
             Bitmap wynBand = useWyn ? AutoBridge.get().decodeWynBand() : null;
 
-            Bitmap trackCover = resolveTrackCoverBitmap(st);
-            Bitmap sqArt = wynSq != null ? wynSq : trackCover;
+            Bitmap sqArt = wynSq != null ? wynSq : resolveTrackCoverBitmap(st);
             Bitmap bandArt = wynBand != null ? wynBand : sqArt;
 
             String title = st.title != null && !st.title.isEmpty() ? st.title : "Amusic";
@@ -1019,6 +1027,8 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
                     .putString(MediaMetadataCompat.METADATA_KEY_MEDIA_ID, st.songId == null ? "" : st.songId)
                     .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
                     .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, artistText)
+                    .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_TITLE, title)
+                    .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_SUBTITLE, artistText)
                     .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, st.album == null ? "" : st.album)
                     .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, Math.max(0L, st.durationMs))
                     .putBitmap(MediaMetadataCompat.METADATA_KEY_ART, sqArt)
@@ -1027,6 +1037,7 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
 
             Notification notification = buildNotification(title, artistText, st, bandArt);
 
+            if (seq != refreshSeq.get()) return;
             mainHandler.post(() -> {
                 if (mediaSession == null) return;
                 mediaSession.setMetadata(mb.build());
