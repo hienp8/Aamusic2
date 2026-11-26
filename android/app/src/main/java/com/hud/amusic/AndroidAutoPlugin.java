@@ -83,6 +83,12 @@ public class AndroidAutoPlugin extends Plugin implements AutoBridge.Listener {
         Boolean lockLyr = call.getBoolean("lockLyrics");
         snap.lockLyrics = lockLyr == null || lockLyr;
         snap.lyricLine = call.getString("lyricLine", "");
+        snap.lrcText = call.getString("lrcText", "");
+        Integer lyrOff = call.getInt("lyricOffsetMs");
+        snap.lyricOffsetMs = lyrOff != null ? lyrOff : 0;
+        Boolean nPin = call.getBoolean("notifPinyin");
+        snap.notifPinyin = nPin != null && nPin;
+        snap.updatedAtMs = System.currentTimeMillis();
         snap.notifExtra = call.getString("notifExtra", "shuffle");
         Boolean capEn = call.getBoolean("capEnabled");
         snap.capEnabled = capEn == null || capEn;

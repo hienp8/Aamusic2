@@ -84,9 +84,26 @@ public class AmusicCaptureAccessibilityService extends AccessibilityService {
         Context ctx = sInstance;
         if (ctx == null) return false;
         try {
-            android.content.Intent launch = ctx.getPackageManager().getLaunchIntentForPackage(pkg);
+            android.content.pm.PackageManager pm = ctx.getPackageManager();
+            android.content.Intent launch = pm.getLaunchIntentForPackage(pkg);
+            if (launch == null) {
+                android.content.Intent probe = new android.content.Intent(android.content.Intent.ACTION_MAIN, null);
+                probe.addCategory(android.content.Intent.CATEGORY_LAUNCHER);
+                probe.setPackage(pkg);
+                java.util.List<android.content.pm.ResolveInfo> infos = pm.queryIntentActivities(probe, 0);
+                if (infos != null && !infos.isEmpty() && infos.get(0).activityInfo != null) {
+                    launch = new android.content.Intent(android.content.Intent.ACTION_MAIN);
+                    launch.addCategory(android.content.Intent.CATEGORY_LAUNCHER);
+                    launch.setComponent(new ComponentName(
+                            infos.get(0).activityInfo.packageName,
+                            infos.get(0).activityInfo.name
+                    ));
+                }
+            }
             if (launch != null) {
-                launch.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK | android.content.Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+                launch.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+                        | android.content.Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+                        | android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
                 ctx.startActivity(launch);
                 return true;
             }

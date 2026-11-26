@@ -29,6 +29,7 @@ public final class AutoBridge {
         public String artworkUrl = "";
         public String source = "local";
         public String externalId = "";
+        public String lrc = "";
     }
 
     public static class StateSnapshot {
@@ -40,12 +41,16 @@ public final class AutoBridge {
         public String artworkUrl = "";
         public long durationMs = 0L;
         public long positionMs = 0L;
+        public long updatedAtMs = 0L;
         public boolean isPlaying = false;
         public boolean isFav = false;
         public boolean shuffle = false;
         public String repeatMode = "off";
         public boolean lockLyrics = true;
         public String lyricLine = "";
+        public String lrcText = "";
+        public int lyricOffsetMs = 0;
+        public boolean notifPinyin = false;
         public String notifExtra = "shuffle";
         public boolean capEnabled = true;
         public boolean capAlways = false;
@@ -95,6 +100,7 @@ public final class AutoBridge {
     private List<TrackEntry> tracks = new ArrayList<>();
     private List<String> favoriteIds = new ArrayList<>();
     private Map<String, List<String>> playlists = new HashMap<>();
+    private Map<String, String> trackLyrics = new HashMap<>();
 
     private final Object artLock = new Object();
     private byte[] wynSquareJpeg = null;
@@ -214,6 +220,21 @@ public final class AutoBridge {
         if (!next.fromFallback) {
             jsSyncSeq++;
         }
+        if (next.updatedAtMs <= 0L) {
+            next.updatedAtMs = System.currentTimeMillis();
+        }
+        if (next.songId != null && !next.songId.isEmpty()) {
+            if (next.lrcText != null && !next.lrcText.isEmpty()) {
+                synchronized (libraryLock) {
+                    trackLyrics.put(next.songId, next.lrcText);
+                }
+            } else {
+                String cachedLrc = getTrackLyrics(next.songId);
+                if (!cachedLrc.isEmpty()) {
+                    next.lrcText = cachedLrc;
+                }
+            }
+        }
         synchronized (stateLock) {
             state = next;
         }
@@ -267,12 +288,16 @@ public final class AutoBridge {
         s.artworkUrl = state.artworkUrl;
         s.durationMs = state.durationMs;
         s.positionMs = state.positionMs;
+        s.updatedAtMs = state.updatedAtMs;
         s.isPlaying = state.isPlaying;
         s.isFav = state.isFav;
         s.shuffle = state.shuffle;
         s.repeatMode = state.repeatMode;
         s.lockLyrics = state.lockLyrics;
         s.lyricLine = state.lyricLine;
+        s.lrcText = state.lrcText;
+        s.lyricOffsetMs = state.lyricOffsetMs;
+        s.notifPinyin = state.notifPinyin;
         s.notifExtra = state.notifExtra;
         s.capEnabled = state.capEnabled;
         s.capAlways = state.capAlways;
@@ -295,15 +320,32 @@ public final class AutoBridge {
         }
     }
 
+    public String getTrackLyrics(String songId) {
+        if (songId == null || songId.isEmpty()) return "";
+        synchronized (libraryLock) {
+            String l = trackLyrics.get(songId);
+            return l != null ? l : "";
+        }
+    }
+
     public void setLibrary(JSONArray tracksArr, JSONArray favArr, JSONObject playlistsObj) {
         List<TrackEntry> parsed = parseTracks(tracksArr);
         List<String> favs = parseStringList(favArr);
         Map<String, List<String>> pls = parsePlaylists(playlistsObj);
+        Map<String, String> lyrMap = new HashMap<>();
+        for (TrackEntry e : parsed) {
+            if (e.lrc != null && !e.lrc.isEmpty()) {
+                lyrMap.put(e.id, e.lrc);
+            }
+        }
 
         synchronized (libraryLock) {
             this.tracks = parsed;
             this.favoriteIds = favs;
             this.playlists = pls;
+            for (Map.Entry<String, String> entry : lyrMap.entrySet()) {
+                this.trackLyrics.put(entry.getKey(), entry.getValue());
+            }
         }
         if (appContext != null) {
             persistLibrary(appContext, tracksArr, favArr, playlistsObj);
@@ -332,6 +374,7 @@ public final class AutoBridge {
                 e.artworkUrl = o.optString("artworkUrl", "");
                 e.source = o.optString("source", "local");
                 e.externalId = o.optString("externalId", "");
+                e.lrc = o.optString("lrc", "");
                 if (!e.id.isEmpty()) parsed.add(e);
             }
         }
@@ -396,6 +439,9 @@ public final class AutoBridge {
             o.put("shuffle", s.shuffle);
             o.put("repeatMode", s.repeatMode);
             o.put("lockLyrics", s.lockLyrics);
+            o.put("lrcText", s.lrcText != null ? s.lrcText : "");
+            o.put("lyricOffsetMs", s.lyricOffsetMs);
+            o.put("notifPinyin", s.notifPinyin);
             o.put("notifExtra", s.notifExtra);
             o.put("capEnabled", s.capEnabled);
             o.put("capAlways", s.capAlways);
@@ -428,6 +474,11 @@ public final class AutoBridge {
                         this.tracks = parsed;
                         this.favoriteIds = favs;
                         this.playlists = pls;
+                        for (TrackEntry e : parsed) {
+                            if (e.lrc != null && !e.lrc.isEmpty()) {
+                                this.trackLyrics.put(e.id, e.lrc);
+                            }
+                        }
                     }
                 }
             }
@@ -447,6 +498,9 @@ public final class AutoBridge {
                         state.shuffle = o.optBoolean("shuffle", false);
                         state.repeatMode = o.optString("repeatMode", "off");
                         state.lockLyrics = o.optBoolean("lockLyrics", true);
+                        state.lrcText = o.optString("lrcText", "");
+                        state.lyricOffsetMs = o.optInt("lyricOffsetMs", 0);
+                        state.notifPinyin = o.optBoolean("notifPinyin", false);
                         state.notifExtra = o.optString("notifExtra", "shuffle");
                         state.capEnabled = o.optBoolean("capEnabled", true);
                         state.capAlways = o.optBoolean("capAlways", false);

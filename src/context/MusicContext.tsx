@@ -403,6 +403,8 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // Lyrics state
   const [lyricLines, setLyricLines] = useState<LrcLine[]>([]);
   const [plainLyrics, setPlainLyrics] = useState('');
+  const [rawLyricsText, setRawLyricsText] = useState('');
+  const [lyricsVersion, setLyricsVersion] = useState(0);
   const [lyricOffsetMs, setLyricOffsetMs] = useState(0);
   const [lyricSaveMsg, setLyricSaveMsg] = useState('');
 
@@ -602,6 +604,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       syncScanLyricKind(enriched);
       if (!alreadyStored || enriched !== raw) {
         await dbStore.saveLyricsText(s.id, enriched).catch(() => {});
+        setLyricsVersion((v) => v + 1);
       }
       return enriched;
     };
@@ -642,6 +645,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (!s) {
         setLyricLines([]);
         setPlainLyrics('');
+        setRawLyricsText('');
         setLyricOffsetMs(0);
         setLyricSaveMsg('');
         return;
@@ -652,15 +656,18 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (!text.trim()) {
         setLyricLines([]);
         setPlainLyrics('');
+        setRawLyricsText('');
         return;
       }
       const parsed = Lrc.parse(text);
       if (parsed.length > 0) {
         setLyricLines(parsed);
         setPlainLyrics('');
+        setRawLyricsText(text);
       } else {
         setLyricLines([]);
         setPlainLyrics(text);
+        setRawLyricsText('');
       }
     },
     [loadSongLyricsText, offsets]
@@ -1221,7 +1228,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   // Browser MediaSession API & Android Auto / Notification (shows synced lyric line or pinyin if available & notifPinyin enabled)
   const activeLyricLine = useMemo(() => {
-    if (lyricLines.length === 0) return '';
+    if (!settings.lockLyrics || lyricLines.length === 0) return '';
     const pos = positionMs + lyricOffsetMs;
     let found = '';
     let foundExtras: string[] = [];
@@ -2115,14 +2122,17 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       if (normalizedLyrics !== null && normalizedLyrics.trim() !== '') {
         await dbStore.saveLyricsText(s.id, normalizedLyrics);
+        setLyricsVersion((v) => v + 1);
         if (current?.id === s.id) {
           const parsed = Lrc.parse(normalizedLyrics);
           if (parsed.length > 0) {
             setLyricLines(parsed);
             setPlainLyrics('');
+            setRawLyricsText(normalizedLyrics);
           } else {
             setLyricLines([]);
             setPlainLyrics(normalizedLyrics);
+            setRawLyricsText('');
           }
         }
       }
@@ -2953,6 +2963,9 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       repeatMode,
       lockLyrics: settings.lockLyrics,
       lyricLine: activeLyricLine,
+      lrcText: rawLyricsText,
+      lyricOffsetMs,
+      notifPinyin: settings.notifPinyin,
       notifExtra: settings.notifExtra,
       capEnabled: settings.capEnabled,
       capAlways: settings.capAlways,
@@ -2972,11 +2985,14 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     durationMs,
     Math.floor(positionMs / 500),
     activeLyricLine,
+    rawLyricsText,
+    lyricOffsetMs,
     lists.favorites,
     shuffle,
     repeatMode,
     aaConnected,
     settings.lockLyrics,
+    settings.notifPinyin,
     settings.notifExtra,
     settings.capEnabled,
     settings.capAlways,
@@ -2997,29 +3013,42 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // Sync browseable song library / favorites / playlists to MusicService for Android Auto browse tree
   useEffect(() => {
     if (!isNativeAndroid()) return;
-    const tracksPayload = songs.slice(0, 1500).map((s) => ({
-      id: s.id,
-      title: getTitle(s),
-      artist: getArtist(s),
-      album: getAlbum(s),
-      durationMs: s.durationMs || 0,
-      uri: s.nativeUri || s.streamUrl || '',
-      artworkUrl: s.artworkUrl || '',
-      source: s.source || 'local',
-      externalId: s.externalId || '',
-    }));
-    const keyToId = new Map([...allSongs, ...streams].map((s) => [songKey(s), s.id]));
-    const favIds = lists.favorites.map((k) => keyToId.get(k) || k);
-    const playlistsIds: Record<string, string[]> = {};
-    for (const [plName, keys] of Object.entries(lists.playlists)) {
-      playlistsIds[plName] = keys.map((k) => keyToId.get(k) || k);
-    }
-    void AndroidAuto.syncLibrary({
-      tracks: tracksPayload,
-      favorites: favIds,
-      playlists: playlistsIds,
-    }).catch(() => {});
-  }, [songs, allSongs, streams, lists.favorites, lists.playlists, editsVersion, getTitle, getArtist, getAlbum]);
+    let cancelled = false;
+    void (async () => {
+      const lyricsMap = await dbStore.getAllLyricsMap().catch(() => ({} as Record<string, string>));
+      if (cancelled) return;
+      const tracksPayload = songs.slice(0, 1500).map((s) => {
+        const rawLrc = lyricsMap[s.id];
+        const timedLrc = rawLrc && rawLrc.includes('[') ? rawLrc.slice(0, 16384) : '';
+        return {
+          id: s.id,
+          title: getTitle(s),
+          artist: getArtist(s),
+          album: getAlbum(s),
+          durationMs: s.durationMs || 0,
+          uri: s.nativeUri || s.streamUrl || '',
+          artworkUrl: s.artworkUrl || '',
+          source: s.source || 'local',
+          externalId: s.externalId || '',
+          lrc: timedLrc,
+        };
+      });
+      const keyToId = new Map([...allSongs, ...streams].map((s) => [songKey(s), s.id]));
+      const favIds = lists.favorites.map((k) => keyToId.get(k) || k);
+      const playlistsIds: Record<string, string[]> = {};
+      for (const [plName, keys] of Object.entries(lists.playlists)) {
+        playlistsIds[plName] = keys.map((k) => keyToId.get(k) || k);
+      }
+      await AndroidAuto.syncLibrary({
+        tracks: tracksPayload,
+        favorites: favIds,
+        playlists: playlistsIds,
+      }).catch(() => {});
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [songs, allSongs, streams, lists.favorites, lists.playlists, editsVersion, lyricsVersion, getTitle, getArtist, getAlbum]);
 
   // Keep latest handler ref so Android Auto commands are never missed during listener re-subscription
   aaActionHandlerRef.current = (ev) => {

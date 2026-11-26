@@ -44,6 +44,9 @@ export interface AndroidAutoPluginInterface {
     repeatMode: string;
     lockLyrics: boolean;
     lyricLine: string;
+    lrcText?: string;
+    lyricOffsetMs?: number;
+    notifPinyin?: boolean;
     notifExtra: string;
     capEnabled: boolean;
     capAlways: boolean;
@@ -68,6 +71,7 @@ export interface AndroidAutoPluginInterface {
       artworkUrl?: string;
       source?: string;
       externalId?: string;
+      lrc?: string;
     }>;
     favorites: string[];
     playlists: Record<string, string[]>;

@@ -58,6 +58,8 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class MusicService extends MediaBrowserServiceCompat implements AutoBridge.Listener {
     public static final String CHANNEL_ID = "amusic_playback";
@@ -119,6 +121,55 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
     private Runnable pendingDisconnectTask = null;
     private final List<AutoBridge.TrackEntry> fallbackStoreTracks = new ArrayList<>();
 
+    private static class LrcItem {
+        final long timeMs;
+        final String text;
+        LrcItem(long timeMs, String text) {
+            this.timeMs = timeMs;
+            this.text = text;
+        }
+    }
+
+    private static final Pattern LRC_LINE_PATTERN = Pattern.compile("\\[(\\d{1,3}):(\\d{2})(?:[.:](\\d{1,3}))?\\]");
+    private String cachedLrcSource = "";
+    private List<LrcItem> cachedLrcItems = Collections.emptyList();
+    private volatile String lastDispatchedLyric = "";
+
+    private String resolveEffectiveLrc(AutoBridge.StateSnapshot st) {
+        if (st == null) return "";
+        if (st.lrcText != null && !st.lrcText.isEmpty()) return st.lrcText;
+        if (st.songId != null && !st.songId.isEmpty()) {
+            String cached = AutoBridge.get().getTrackLyrics(st.songId);
+            if (cached != null && !cached.isEmpty()) return cached;
+        }
+        return "";
+    }
+
+    private final Runnable lyricTicker = new Runnable() {
+        @Override
+        public void run() {
+            AutoBridge.StateSnapshot st = AutoBridge.get().getPlaybackCopy();
+            String rawLrc = resolveEffectiveLrc(st);
+            if (!st.isPlaying || !st.lockLyrics || rawLrc.isEmpty() || st.fromFallback) {
+                return;
+            }
+            long effPos = st.positionMs;
+            if (st.updatedAtMs > 0L) {
+                long delta = Math.max(0L, System.currentTimeMillis() - st.updatedAtMs);
+                if (delta > 250L && delta < 300000L) {
+                    effPos += delta;
+                }
+            }
+            String nextLine = computeActiveLyricLine(rawLrc, effPos + st.lyricOffsetMs, st.notifPinyin);
+            if (!nextLine.equals(lastDispatchedLyric)) {
+                refreshSessionAndNotification();
+            }
+            if (mainHandler != null) {
+                mainHandler.postDelayed(this, 500L);
+            }
+        }
+    };
+
     private final Runnable fallbackTicker = new Runnable() {
         @Override
         public void run() {
@@ -126,7 +177,7 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
                 try {
                     if (fallbackPlayer.isPlaying()) {
                         updateFallbackSnapshot(true);
-                        mainHandler.postDelayed(this, 1000L);
+                        mainHandler.postDelayed(this, 500L);
                     }
                 } catch (Exception ignored) {
                 }
@@ -205,6 +256,7 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
         cancelPendingVerify();
         if (mainHandler != null) {
             mainHandler.removeCallbacks(fallbackTicker);
+            mainHandler.removeCallbacks(lyricTicker);
             if (pendingDisconnectTask != null) {
                 mainHandler.removeCallbacks(pendingDisconnectTask);
                 pendingDisconnectTask = null;
@@ -578,7 +630,7 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
             // Bản final để dùng trong lambda (tránh lỗi "must be final or effectively final")
             final boolean isOnlineCtxFinal = isOnlineCtx;
 
-            long waitMs = jsFg ? (isOnlineCtx ? 3200L : 1400L) : (isOnlineCtx ? 2600L : 850L);
+            long waitMs = jsFg ? (isOnlineCtx ? 3200L : 2000L) : (isOnlineCtx ? 3000L : 2200L);
             Runnable verify = () -> {
                 pendingVerifyTask = null;
                 AutoBridge.StateSnapshot cur = AutoBridge.get().getPlaybackCopy();
@@ -728,6 +780,7 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
             fallbackSongId = t.id;
 
             AutoBridge.StateSnapshot prev = AutoBridge.get().getPlaybackCopy();
+            String lrcForTrack = (t.lrc != null && !t.lrc.isEmpty()) ? t.lrc : AutoBridge.get().getTrackLyrics(t.id);
             AutoBridge.StateSnapshot loadingSnap = new AutoBridge.StateSnapshot();
             loadingSnap.songId = t.id;
             loadingSnap.title = safeNonEmpty(t.title, "Amusic");
@@ -737,14 +790,28 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
             loadingSnap.artworkUrl = safe(t.artworkUrl);
             loadingSnap.durationMs = t.durationMs;
             loadingSnap.positionMs = 0L;
+            loadingSnap.updatedAtMs = System.currentTimeMillis();
             loadingSnap.isPlaying = true;
             loadingSnap.isFav = AutoBridge.get().getFavoriteIdsCopy().contains(t.id);
             loadingSnap.shuffle = prev.shuffle;
             loadingSnap.repeatMode = prev.repeatMode;
             loadingSnap.lockLyrics = prev.lockLyrics;
+            loadingSnap.notifPinyin = prev.notifPinyin;
+            loadingSnap.lrcText = safe(lrcForTrack);
+            loadingSnap.lyricOffsetMs = 0;
+            loadingSnap.lyricLine = computeActiveLyricLine(loadingSnap.lrcText, 0L, loadingSnap.notifPinyin);
             loadingSnap.notifExtra = prev.notifExtra;
             loadingSnap.capEnabled = prev.capEnabled;
             loadingSnap.capAlways = prev.capAlways;
+            loadingSnap.capPrivate = prev.capPrivate;
+            loadingSnap.capPkg = prev.capPkg;
+            loadingSnap.capBand = prev.capBand;
+            loadingSnap.capX = prev.capX;
+            loadingSnap.capY = prev.capY;
+            loadingSnap.capS = prev.capS;
+            loadingSnap.capRx = prev.capRx;
+            loadingSnap.capRy = prev.capRy;
+            loadingSnap.capRw = prev.capRw;
             loadingSnap.fromFallback = true;
             AutoBridge.get().updatePlayback(loadingSnap);
 
@@ -755,11 +822,16 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
                     AutoBridge.StateSnapshot readySnap = AutoBridge.get().getPlaybackCopy();
                     readySnap.durationMs = Math.max(player.getDuration(), t.durationMs);
                     readySnap.positionMs = 0L;
+                    readySnap.updatedAtMs = System.currentTimeMillis();
                     readySnap.isPlaying = true;
                     readySnap.fromFallback = true;
+                    if (readySnap.lrcText == null || readySnap.lrcText.isEmpty()) {
+                        readySnap.lrcText = safe(AutoBridge.get().getTrackLyrics(t.id));
+                    }
+                    readySnap.lyricLine = computeActiveLyricLine(readySnap.lrcText, 0L, readySnap.notifPinyin);
                     AutoBridge.get().updatePlayback(readySnap);
                     mainHandler.removeCallbacks(fallbackTicker);
-                    mainHandler.postDelayed(fallbackTicker, 1000L);
+                    mainHandler.postDelayed(fallbackTicker, 500L);
                 } catch (Exception e) {
                     lastErrorMessage = "Không thể phát bài hát này";
                     releaseFallbackPlayer();
@@ -791,6 +863,7 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
         AutoBridge.StateSnapshot snap = AutoBridge.get().getPlaybackCopy();
         snap.isPlaying = playing;
         snap.fromFallback = true;
+        snap.updatedAtMs = System.currentTimeMillis();
         if (!fallbackPreparing) {
             try {
                 snap.positionMs = fallbackPlayer.getCurrentPosition();
@@ -798,6 +871,12 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
                 if (d > 0) snap.durationMs = d;
             } catch (Exception ignored) {
             }
+        }
+        if ((snap.lrcText == null || snap.lrcText.isEmpty()) && snap.songId != null && !snap.songId.isEmpty()) {
+            snap.lrcText = safe(AutoBridge.get().getTrackLyrics(snap.songId));
+        }
+        if (snap.lrcText != null && !snap.lrcText.isEmpty()) {
+            snap.lyricLine = computeActiveLyricLine(snap.lrcText, snap.positionMs + snap.lyricOffsetMs, snap.notifPinyin);
         }
         AutoBridge.get().updatePlayback(snap);
     }
@@ -949,6 +1028,13 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
         if (connected) {
             wasAaConnected = true;
             triggerAutoHudOnConnect();
+            if (mainHandler != null) {
+                mainHandler.postDelayed(() -> {
+                    if (AutoBridge.get().isAaConnected()) {
+                        triggerAutoHudOnConnect();
+                    }
+                }, 1500L);
+            }
             refreshSessionAndNotification();
             return;
         }
@@ -1049,9 +1135,36 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
             Bitmap bandArt = wynBand != null ? wynBand : sqArt;
 
             String title = st.title != null && !st.title.isEmpty() ? st.title : "Amusic";
-            String artistText = (st.lockLyrics && st.lyricLine != null && !st.lyricLine.isEmpty())
-                    ? st.lyricLine
+            String rawLrc = resolveEffectiveLrc(st);
+            String effectiveLyric = safe(st.lyricLine);
+            if (st.lockLyrics && !rawLrc.isEmpty()) {
+                long effPos = st.positionMs;
+                boolean extrapolated = false;
+                if (st.isPlaying && !st.fromFallback && st.updatedAtMs > 0L) {
+                    long delta = Math.max(0L, System.currentTimeMillis() - st.updatedAtMs);
+                    if (delta > 250L && delta < 300000L) {
+                        effPos += delta;
+                        extrapolated = true;
+                    }
+                }
+                if (effectiveLyric.isEmpty() || st.fromFallback || extrapolated) {
+                    String computed = computeActiveLyricLine(rawLrc, effPos + st.lyricOffsetMs, st.notifPinyin);
+                    if (!computed.isEmpty()) {
+                        effectiveLyric = computed;
+                    }
+                }
+            }
+            lastDispatchedLyric = effectiveLyric;
+            String artistText = (st.lockLyrics && !effectiveLyric.isEmpty())
+                    ? effectiveLyric
                     : (st.artist != null && !st.artist.isEmpty() ? st.artist : "Sẵn sàng phát nhạc");
+
+            if (mainHandler != null) {
+                mainHandler.removeCallbacks(lyricTicker);
+                if (st.isPlaying && st.lockLyrics && !rawLrc.isEmpty() && !st.fromFallback) {
+                    mainHandler.postDelayed(lyricTicker, 500L);
+                }
+            }
 
             long actions = PlaybackStateCompat.ACTION_PLAY
                     | PlaybackStateCompat.ACTION_PAUSE
@@ -1290,5 +1403,74 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
         } else {
             stopForeground(removeNotification);
         }
+    }
+
+    private synchronized List<LrcItem> getParsedLrc(String raw) {
+        if (raw == null || raw.isEmpty()) return Collections.emptyList();
+        if (raw.equals(cachedLrcSource)) return cachedLrcItems;
+        List<LrcItem> parsed = new ArrayList<>();
+        String[] lines = raw.split("\\r?\\n");
+        for (String line : lines) {
+            if (line == null || line.trim().isEmpty()) continue;
+            Matcher m = LRC_LINE_PATTERN.matcher(line);
+            List<Long> times = new ArrayList<>();
+            int lastEnd = 0;
+            while (m.find()) {
+                try {
+                    long min = Long.parseLong(m.group(1));
+                    long sec = Long.parseLong(m.group(2));
+                    String fracStr = m.group(3);
+                    long ms = 0L;
+                    if (fracStr != null && !fracStr.isEmpty()) {
+                        if (fracStr.length() == 1) ms = Long.parseLong(fracStr) * 100L;
+                        else if (fracStr.length() == 2) ms = Long.parseLong(fracStr) * 10L;
+                        else ms = Long.parseLong(fracStr.substring(0, 3));
+                    }
+                    times.add(min * 60000L + sec * 1000L + ms);
+                    lastEnd = m.end();
+                } catch (Exception ignored) {
+                }
+            }
+            if (!times.isEmpty()) {
+                String text = line.substring(lastEnd).trim();
+                for (Long tm : times) {
+                    parsed.add(new LrcItem(tm, text));
+                }
+            }
+        }
+        Collections.sort(parsed, (a, b) -> Long.compare(a.timeMs, b.timeMs));
+        cachedLrcSource = raw;
+        cachedLrcItems = parsed;
+        return parsed;
+    }
+
+    private String computeActiveLyricLine(String raw, long posMs, boolean preferPinyin) {
+        List<LrcItem> list = getParsedLrc(raw);
+        if (list.isEmpty()) return "";
+        String found = "";
+        for (int i = 0; i < list.size(); i++) {
+            LrcItem item = list.get(i);
+            if (item.timeMs <= posMs + 150L) {
+                found = item.text;
+                if (preferPinyin && i + 1 < list.size() && Math.abs(list.get(i + 1).timeMs - item.timeMs) < 100L) {
+                    String nextText = list.get(i + 1).text;
+                    if (!containsHan(nextText)) {
+                        found = nextText;
+                    }
+                }
+            } else {
+                break;
+            }
+        }
+        return found;
+    }
+
+    private static boolean containsHan(String s) {
+        if (s == null || s.isEmpty()) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= '\u4e00' && c <= '\u9fff') return true;
+        }
+        return false;
     }
 }

@@ -1,9 +1,12 @@
 package com.hud.amusic;
 
 import android.app.KeyguardManager;
+import android.app.PendingIntent;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
@@ -27,6 +30,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.ByteBuffer;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -118,7 +122,9 @@ public final class HudCaptureManager {
     private volatile int autoLaunchAttempts = 0;
     private volatile long lastLaunchAttemptMs = 0L;
     private volatile boolean rootAvailable = false;
+    private volatile String lastLaunchDiag = "";
     private volatile long lastAccCaptureMs = 0L;
+    private volatile boolean lastLoopScreenLocked = false;
 
     private final Object frameLock = new Object();
     private Bitmap latestRawBitmap;
@@ -248,16 +254,18 @@ public final class HudCaptureManager {
             ensureCaptureForegroundService("projection".equals(activeMode));
             if (autoLaunch && !activePkg.isEmpty()) {
                 long now = System.currentTimeMillis();
+                boolean fgOk = !"root-vd".equals(activeMode) && isPackageInForegroundAny(activePkg);
                 boolean needLaunch = !launchedTargetThisSession
                         || !activePkg.equals(launchedPkg)
-                        || (rootAvailable && !"root-vd".equals(activeMode)
-                        && !isPackageInForegroundRoot(activePkg)
-                        && (now - lastLaunchAttemptMs > 2500L));
+                        || (!"root-vd".equals(activeMode) && !fgOk && (now - lastLaunchAttemptMs > 2000L));
                 if (needLaunch) {
                     autoLaunchAttempts = 0;
                     pendingAutoLaunch = true;
                     if ("root-vd".equals(activeMode) && vdDisplayId > 0) {
-                        launchAppOnDisplay(activePkg, vdDisplayId, true);
+                        if (launchAppOnDisplay(activePkg, vdDisplayId, true)) {
+                            launchedPkg = activePkg;
+                            launchedTargetThisSession = true;
+                        }
                         pendingAutoLaunch = false;
                     } else if (!isScreenLockedOrOff()) {
                         if (launchAppOnMainDisplay(activePkg, rootAvailable || "root-screencap".equals(activeMode))) {
@@ -303,6 +311,7 @@ public final class HudCaptureManager {
             launchedPkg = "";
             autoLaunchAttempts = 0;
             lastLaunchAttemptMs = 0L;
+            lastLoopScreenLocked = isScreenLockedOrOff();
             pendingAutoLaunch = autoLaunch && !activePkg.isEmpty();
             vdStartMs = System.currentTimeMillis();
             AutoBridge.get().setCaptureActive(true);
@@ -313,15 +322,9 @@ public final class HudCaptureManager {
                 pendingAutoLaunch = false;
             } else {
                 activeMode = "root-screencap";
-                if (autoLaunch && !activePkg.isEmpty()) {
-                    if (!isScreenLockedOrOff()) {
-                        if (launchAppOnMainDisplay(activePkg, true)) {
-                            pendingAutoLaunch = false;
-                        }
-                    } else {
-                        // Also issue background launch once in case screen wakes via Smart Lock; keep pendingAutoLaunch=true for unlock
-                        launchAppOnMainDisplay(activePkg, true);
-                        pendingAutoLaunch = true;
+                if (autoLaunch && !activePkg.isEmpty() && !isScreenLockedOrOff()) {
+                    if (launchAppOnMainDisplay(activePkg, true)) {
+                        pendingAutoLaunch = false;
                     }
                 }
             }
@@ -722,90 +725,191 @@ public final class HudCaptureManager {
         return s.contains("/");
     }
 
-    private boolean isPackageInForegroundRoot(String pkg) {
+    private boolean isPackageInForegroundAny(String pkg) {
         if (!isValidPkgName(pkg)) return false;
-        RootRes r = runRootCmd(
-                "dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity|ResumedActivity:' | head -n 6",
-                1500
-        );
-        if (r.ok && r.out != null && r.out.contains(pkg + "/")) {
+        if (pkg.equals(AmusicCaptureAccessibilityService.getLastWindowPackage())) {
             return true;
         }
-        RootRes rw = runRootCmd(
-                "dumpsys window displays | grep -E 'mCurrentFocus|mFocusedApp' | head -n 6",
-                1500
-        );
-        return rw.ok && rw.out != null && rw.out.contains(pkg + "/");
+        if (rootAvailable || "root-screencap".equals(activeMode)) {
+            RootRes rAct = runRootCmd(
+                    "dumpsys activity activities 2>/dev/null | grep -E 'topResumedActivity|mResumedActivity|ResumedActivity' | head -n 5; " +
+                            "dumpsys window displays 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp|mTopFullscreenOpaqueWindowState' | head -n 6",
+                    1400
+            );
+            if (rAct.ok && rAct.out != null) {
+                String out = rAct.out;
+                if (out.contains(pkg + "/") || out.contains(" " + pkg + "}") || out.contains(" " + pkg + "\n")) {
+                    return true;
+                }
+            }
+            RootRes rTop = runRootCmd("dumpsys activity top 2>/dev/null | head -n 10", 1200);
+            if (rTop.ok && rTop.out != null && rTop.out.contains(pkg + "/")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasAmError(RootRes r) {
+        if (r == null) return true;
+        String o = r.out != null ? r.out : "";
+        String e = r.err != null ? r.err : "";
+        return o.contains("Error:") || o.contains("Exception") || o.contains("does not exist")
+                || o.contains("Unknown option")
+                || e.contains("Error:") || e.contains("SecurityException")
+                || e.contains("Permission Denial") || e.contains("does not exist")
+                || e.contains("Unknown option");
+    }
+
+    private boolean tryStartActivityDirect(String pkg) {
+        if (!isValidPkgName(pkg)) return false;
+        try {
+            PackageManager pm = appContext.getPackageManager();
+            Intent launch = pm.getLaunchIntentForPackage(pkg);
+            if (launch == null) {
+                Intent probe = new Intent(Intent.ACTION_MAIN, null);
+                probe.addCategory(Intent.CATEGORY_LAUNCHER);
+                probe.setPackage(pkg);
+                List<ResolveInfo> infos = pm.queryIntentActivities(probe, 0);
+                if (infos != null && !infos.isEmpty() && infos.get(0).activityInfo != null) {
+                    launch = new Intent(Intent.ACTION_MAIN);
+                    launch.addCategory(Intent.CATEGORY_LAUNCHER);
+                    launch.setComponent(new ComponentName(
+                            infos.get(0).activityInfo.packageName,
+                            infos.get(0).activityInfo.name
+                    ));
+                }
+            }
+            if (launch == null) return false;
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+                    | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+            try {
+                appContext.startActivity(launch);
+                return true;
+            } catch (Exception e) {
+                PendingIntent pi = PendingIntent.getActivity(
+                        appContext,
+                        pkg.hashCode(),
+                        launch,
+                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                );
+                pi.send();
+                return true;
+            }
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     private boolean launchAppOnDisplay(String pkg, int displayId, boolean hasRoot) {
         if (!isValidPkgName(pkg)) return false;
         if (!hasRoot) return false;
         String launchComp = resolveMainComponentRoot(pkg);
-        String cmd;
         if (isValidCompName(launchComp)) {
-            cmd = "am start --user 0 --display " + displayId + " -f 0x10200000 -n " + launchComp;
-        } else {
-            cmd = "am start --user 0 --display " + displayId + " -f 0x10200000 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p " + pkg;
+            String[] cmds = displayId == 0
+                    ? new String[]{
+                    "am start --user 0 -W -f 0x10200000 -n " + launchComp,
+                    "am start -W -f 0x10200000 -n " + launchComp,
+                    "cmd activity start-activity --user 0 -f 0x10200000 -n " + launchComp,
+                    "am start --user 0 --display 0 -f 0x10200000 -n " + launchComp
+            }
+                    : new String[]{
+                    "am start --user 0 --display " + displayId + " -f 0x10200000 -n " + launchComp,
+                    "am start --display " + displayId + " -f 0x10200000 -n " + launchComp
+            };
+            String lastErr = "";
+            for (String cmd : cmds) {
+                RootRes r = runRootCmd(cmd, 4500);
+                if (r.ok && !hasAmError(r)) {
+                    lastLaunchDiag = "OK:" + launchComp;
+                    return true;
+                }
+                lastErr = !r.err.isEmpty() ? r.err : r.out;
+            }
+            if (displayId == 0) {
+                RootRes mk = runRootCmd("monkey -p " + pkg + " -c android.intent.category.LAUNCHER 1", 4000);
+                if (mk.ok) {
+                    lastLaunchDiag = "OK:monkey";
+                    return true;
+                }
+                lastLaunchDiag = "ERR:" + (lastErr.isEmpty() ? mk.err : lastErr);
+            } else {
+                lastLaunchDiag = "ERR:" + lastErr;
+            }
+            return false;
         }
-        RootRes r = runRootCmd(cmd, 5000);
-        if (!r.ok && isValidCompName(launchComp)) {
-            r = runRootCmd("am start --display " + displayId + " -f 0x10200000 -n " + launchComp, 4000);
+
+        if (displayId == 0) {
+            RootRes mk1 = runRootCmd("monkey -p " + pkg + " -c android.intent.category.LAUNCHER 1", 4000);
+            if (mk1.ok) {
+                lastLaunchDiag = "OK:monkey";
+                return true;
+            }
+            RootRes mk2 = runRootCmd("monkey -p " + pkg + " 1", 4000);
+            if (mk2.ok) {
+                lastLaunchDiag = "OK:monkey2";
+                return true;
+            }
+            lastLaunchDiag = "ERR:NO_COMP(" + (!mk1.err.isEmpty() ? mk1.err : mk2.err) + ")";
         }
-        boolean hasError = (r.out != null && (r.out.contains("Error:") || r.out.contains("Exception")))
-                || (r.err != null && (r.err.contains("Error:") || r.err.contains("SecurityException")));
-        if ((!r.ok || hasError) && displayId == 0) {
-            RootRes mk = runRootCmd("monkey -p " + pkg + " -c android.intent.category.LAUNCHER 1", 4000);
-            return mk.ok;
-        }
-        return r.ok && !hasError;
+        return false;
     }
 
     private boolean launchAppOnMainDisplay(String pkg, boolean hasRoot) {
         if (!isValidPkgName(pkg)) return false;
+        if (isPackageInForegroundAny(pkg)) {
+            launchedPkg = pkg;
+            launchedTargetThisSession = true;
+            lastLaunchDiag = "";
+            return true;
+        }
         lastLaunchAttemptMs = System.currentTimeMillis();
         autoLaunchAttempts++;
 
         if (hasRoot || rootAvailable) {
-            if (isPackageInForegroundRoot(pkg)) {
+            boolean cmdOk = launchAppOnDisplay(pkg, 0, true);
+            if (!cmdOk) {
+                if (!AmusicCaptureAccessibilityService.launchPackage(pkg)) {
+                    tryStartActivityDirect(pkg);
+                }
+            }
+            try {
+                Thread.sleep(650);
+            } catch (InterruptedException ignored) {
+            }
+            if (isPackageInForegroundAny(pkg)) {
                 launchedPkg = pkg;
                 launchedTargetThisSession = true;
+                lastLaunchDiag = "";
                 return true;
             }
-            boolean cmdOk = launchAppOnDisplay(pkg, 0, true);
-            launchedPkg = pkg;
-            launchedTargetThisSession = true;
             if (cmdOk) {
-                try {
-                    Thread.sleep(220);
-                } catch (InterruptedException ignored) {
-                }
-                if (isPackageInForegroundRoot(pkg)) {
-                    return true;
-                }
+                AmusicCaptureAccessibilityService.launchPackage(pkg);
             }
-            // Fallback to AccessibilityService if root am start didn't foreground it
-            AmusicCaptureAccessibilityService.launchPackage(pkg);
             return false;
         }
 
-        if (AmusicCaptureAccessibilityService.launchPackage(pkg)) {
-            launchedPkg = pkg;
-            launchedTargetThisSession = true;
-            return !isScreenLockedOrOff();
+        boolean triggered = AmusicCaptureAccessibilityService.launchPackage(pkg);
+        if (!triggered) {
+            triggered = tryStartActivityDirect(pkg);
         }
-        if (AutoBridge.get().isAppInForeground()) {
+        if (triggered) {
             try {
-                Intent launch = appContext.getPackageManager().getLaunchIntentForPackage(pkg);
-                if (launch != null) {
-                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
-                    appContext.startActivity(launch);
-                    launchedPkg = pkg;
-                    launchedTargetThisSession = true;
-                    return true;
-                }
-            } catch (Exception ignored) {
+                Thread.sleep(550);
+            } catch (InterruptedException ignored) {
             }
+            if (isPackageInForegroundAny(pkg)) {
+                launchedPkg = pkg;
+                launchedTargetThisSession = true;
+                lastLaunchDiag = "";
+                return true;
+            }
+            lastLaunchDiag = "ERR:WAIT_FG";
+        } else {
+            lastLaunchDiag = AmusicCaptureAccessibilityService.isReady()
+                    ? "ERR:NO_INTENT"
+                    : "ERR:NO_BAL_OR_ACCESSIBILITY";
         }
         return false;
     }
@@ -835,7 +939,37 @@ public final class HudCaptureManager {
             if (i != null && i.getComponent() != null) {
                 return i.getComponent().flattenToShortString();
             }
+            Intent q = new Intent(Intent.ACTION_MAIN);
+            q.addCategory(Intent.CATEGORY_LAUNCHER);
+            q.setPackage(pkg);
+            List<ResolveInfo> infos = pm.queryIntentActivities(q, 0);
+            if (infos != null) {
+                for (ResolveInfo ri : infos) {
+                    if (ri.activityInfo != null && ri.activityInfo.packageName != null && ri.activityInfo.name != null) {
+                        return new ComponentName(
+                                ri.activityInfo.packageName, ri.activityInfo.name
+                        ).flattenToShortString();
+                    }
+                }
+            }
         } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private static String extractComponentFromOutput(String out, String pkg) {
+        if (out == null || out.isEmpty()) return null;
+        String prefix = pkg + "/";
+        String[] lines = out.split("\\r?\\n");
+        for (String line : lines) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty()) continue;
+            String[] tokens = trimmed.split("\\s+");
+            for (String tok : tokens) {
+                if (tok.startsWith(prefix) && isValidCompName(tok)) {
+                    return tok;
+                }
+            }
         }
         return null;
     }
@@ -844,19 +978,42 @@ public final class HudCaptureManager {
         String local = resolveMainComponent(pkg);
         if (isValidCompName(local)) return local;
         if (!isValidPkgName(pkg)) return null;
-        RootRes r = runRootCmd(
+
+        RootRes q1 = runRootCmd(
+                "cmd package resolve-activity --brief --user 0 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER " + pkg,
+                2500
+        );
+        String c1 = q1.ok ? extractComponentFromOutput(q1.out, pkg) : null;
+        if (isValidCompName(c1)) return c1;
+
+        RootRes q2 = runRootCmd(
                 "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER " + pkg,
                 2500
         );
-        if (r.ok && r.out != null && !r.out.isEmpty()) {
-            String[] lines = r.out.split("\\r?\\n");
-            for (int i = lines.length - 1; i >= 0; i--) {
-                String line = lines[i].trim();
-                if (line.startsWith(pkg + "/") && isValidCompName(line)) {
-                    return line;
-                }
-            }
-        }
+        String c2 = q2.ok ? extractComponentFromOutput(q2.out, pkg) : null;
+        if (isValidCompName(c2)) return c2;
+
+        RootRes q3 = runRootCmd(
+                "pm resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER " + pkg,
+                2500
+        );
+        String c3 = q3.ok ? extractComponentFromOutput(q3.out, pkg) : null;
+        if (isValidCompName(c3)) return c3;
+
+        RootRes q4 = runRootCmd(
+                "cmd package query-activities --brief --user 0 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER | grep -F '" + pkg + "/' | head -n 4",
+                2500
+        );
+        String c4 = q4.ok ? extractComponentFromOutput(q4.out, pkg) : null;
+        if (isValidCompName(c4)) return c4;
+
+        RootRes q5 = runRootCmd(
+                "dumpsys package " + pkg + " | grep -B 1 -A 4 'android.intent.action.MAIN' | grep -F '" + pkg + "/' | head -n 4",
+                2500
+        );
+        String c5 = q5.ok ? extractComponentFromOutput(q5.out, pkg) : null;
+        if (isValidCompName(c5)) return c5;
+
         return null;
     }
 
@@ -933,55 +1090,63 @@ public final class HudCaptureManager {
                         }
                     }
                     if (bmp == null) return;
-                } else if ("root-screencap".equals(activeMode)) {
-                    if (isScreenLockedOrOff()) return;
-                    if (pendingAutoLaunch && activePkg != null && !activePkg.isEmpty() && now - lastLaunchAttemptMs >= 1400L) {
-                        boolean ok = launchAppOnMainDisplay(activePkg, true);
-                        if (ok || autoLaunchAttempts >= 2) {
-                            pendingAutoLaunch = false;
-                        }
-                    }
-                    bmp = grabViaRootScreencap(-1);
-                    if (bmp != null && !isMostlyBlack(bmp)) {
-                        statusMsg = "Đang chụp " + (activePkg.isEmpty() ? "ứng dụng" : activePkg) + " (Root)";
-                    } else {
-                        if (bmp != null) bmp.recycle();
+                } else if ("root-screencap".equals(activeMode) || "projection".equals(activeMode) || "accessibility".equals(activeMode)) {
+                    boolean locked = isScreenLockedOrOff();
+                    if (locked) {
+                        lastLoopScreenLocked = true;
                         return;
                     }
-                } else if ("projection".equals(activeMode)) {
-                    if (isScreenLockedOrOff()) return;
-                    if (pendingAutoLaunch && activePkg != null && !activePkg.isEmpty() && now - lastLaunchAttemptMs >= 1400L) {
-                        boolean ok = launchAppOnMainDisplay(activePkg, rootAvailable);
-                        if (ok || autoLaunchAttempts >= 2) {
-                            pendingAutoLaunch = false;
+                    if (lastLoopScreenLocked) {
+                        lastLoopScreenLocked = false;
+                        if (activePkg != null && !activePkg.isEmpty() && !launchedTargetThisSession) {
+                            autoLaunchAttempts = 0;
+                            pendingAutoLaunch = true;
                         }
                     }
-                    bmp = grabFromImageReader();
-                    if (bmp != null && !isMostlyBlack(bmp)) {
-                        statusMsg = "Đang chụp màn hình (MediaProjection)";
-                    } else {
-                        if (bmp != null) bmp.recycle();
-                        return;
-                    }
-                } else if ("accessibility".equals(activeMode)) {
-                    if (isScreenLockedOrOff()) return;
-                    if (pendingAutoLaunch && activePkg != null && !activePkg.isEmpty() && now - lastLaunchAttemptMs >= 1400L) {
-                        boolean ok = launchAppOnMainDisplay(activePkg, false);
-                        if (ok || autoLaunchAttempts >= 2) {
+                    if (pendingAutoLaunch && activePkg != null && !activePkg.isEmpty()) {
+                        if (isPackageInForegroundAny(activePkg)) {
+                            launchedPkg = activePkg;
+                            launchedTargetThisSession = true;
                             pendingAutoLaunch = false;
+                            lastLaunchDiag = "";
+                        } else if (now - lastLaunchAttemptMs >= 1800L) {
+                            boolean useRoot = "root-screencap".equals(activeMode) || ("projection".equals(activeMode) && rootAvailable);
+                            boolean ok = launchAppOnMainDisplay(activePkg, useRoot);
+                            if (ok || autoLaunchAttempts >= 5) {
+                                pendingAutoLaunch = false;
+                            }
                         }
                     }
-                    if (now - lastAccCaptureMs >= Math.max(950L, intervalMs)) {
-                        lastAccCaptureMs = now;
-                        bmp = AmusicCaptureAccessibilityService.captureScreenshotBlocking(2000);
+                    String diagSuffix = (lastLaunchDiag != null && lastLaunchDiag.startsWith("ERR:")) ? (" · " + lastLaunchDiag) : "";
+                    if ("root-screencap".equals(activeMode)) {
+                        bmp = grabViaRootScreencap(-1);
                         if (bmp != null && !isMostlyBlack(bmp)) {
-                            statusMsg = "Đang chụp tự động (Trợ năng)";
+                            statusMsg = "Đang chụp " + (activePkg.isEmpty() ? "ứng dụng" : activePkg) + " (Root" + diagSuffix + ")";
+                        } else {
+                            if (bmp != null) bmp.recycle();
+                            return;
+                        }
+                    } else if ("projection".equals(activeMode)) {
+                        bmp = grabFromImageReader();
+                        if (bmp != null && !isMostlyBlack(bmp)) {
+                            statusMsg = "Đang chụp màn hình (MediaProjection" + diagSuffix + ")";
                         } else {
                             if (bmp != null) bmp.recycle();
                             return;
                         }
                     } else {
-                        return;
+                        if (now - lastAccCaptureMs >= Math.max(950L, intervalMs)) {
+                            lastAccCaptureMs = now;
+                            bmp = AmusicCaptureAccessibilityService.captureScreenshotBlocking(2000);
+                            if (bmp != null && !isMostlyBlack(bmp)) {
+                                statusMsg = "Đang chụp tự động (Trợ năng" + diagSuffix + ")";
+                            } else {
+                                if (bmp != null) bmp.recycle();
+                                return;
+                            }
+                        } else {
+                            return;
+                        }
                     }
                 }
 
@@ -1243,6 +1408,7 @@ public final class HudCaptureManager {
         pendingAutoLaunch = false;
         autoLaunchAttempts = 0;
         lastLaunchAttemptMs = 0L;
+        lastLaunchDiag = "";
         releaseWakeLock();
         if (stopService) {
             AutoBridge.get().setCaptureActive(false);
