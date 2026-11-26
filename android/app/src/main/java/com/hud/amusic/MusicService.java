@@ -300,10 +300,13 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
     public BrowserRoot onGetRoot(@NonNull String clientPackageName, int clientUid, @Nullable Bundle rootHints) {
         AutoBridge.get().init(getApplicationContext());
         if (isCarPackage(clientPackageName)) {
+            boolean wasAlreadyConnected = AutoBridge.get().isAaConnected();
             AutoBridge.get().updateConnectionSignals(null, true, "browser:" + clientPackageName);
             if (AutoBridge.get().isAaConnected()) {
                 wasAaConnected = true;
-                triggerAutoHudOnConnect();
+                if (!wasAlreadyConnected || !HudCaptureManager.get(getApplicationContext()).isCapturing()) {
+                    triggerAutoHudOnConnect();
+                }
             }
         }
         Bundle extras = new Bundle();

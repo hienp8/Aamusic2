@@ -2848,9 +2848,19 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, []);
 
+  const pendingStartArgsRef = useRef<{ autoLaunch: boolean; allowPrompt: boolean } | null>(null);
+
   const startNativeCapture = useCallback(
     async (autoLaunch = false, allowPrompt = false) => {
-      if (!isNativeAndroid() || startingCaptureRef.current) return;
+      if (!isNativeAndroid()) return;
+      if (startingCaptureRef.current) {
+        const prev = pendingStartArgsRef.current;
+        pendingStartArgsRef.current = {
+          autoLaunch: Boolean(prev?.autoLaunch || autoLaunch),
+          allowPrompt: Boolean(prev?.allowPrompt || allowPrompt),
+        };
+        return;
+      }
       startingCaptureRef.current = true;
       try {
         const cfg = buildCaptureConfig(settingsRef.current, autoLaunch);
@@ -2885,6 +2895,11 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setCapDiag(`Lỗi chụp hình HUD: ${err instanceof Error ? err.message : String(err)}`);
       } finally {
         startingCaptureRef.current = false;
+        const queued = pendingStartArgsRef.current;
+        pendingStartArgsRef.current = null;
+        if (queued) {
+          void startNativeCapture(queued.autoLaunch, queued.allowPrompt);
+        }
       }
     },
     [buildCaptureConfig]
@@ -3079,7 +3094,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const shouldRun = Boolean(settings.capAlways || (settings.capEnabled && aaConnected));
     if (shouldRun) {
       const key = `${settings.capPkg || 'screen'}|${settings.capAlways ? 1 : 0}|${aaConnected ? 1 : 0}`;
-      if (autoCapKeyRef.current !== key && !startingCaptureRef.current) {
+      if (autoCapKeyRef.current !== key) {
         autoCapKeyRef.current = key;
         void startNativeCapture(aaConnected, false);
       }
