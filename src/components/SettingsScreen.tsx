@@ -100,6 +100,8 @@ export const SettingsScreen: React.FC = () => {
   const [customPkg, setCustomPkg] = useState('');
   const [a11yEnabled, setA11yEnabled] = useState(false);
   const [a11ySupported, setA11ySupported] = useState(true);
+  const [rootGranted, setRootGranted] = useState<boolean | null>(null);
+  const [captureMode, setCaptureMode] = useState<string>('stopped');
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
@@ -124,13 +126,15 @@ export const SettingsScreen: React.FC = () => {
         .then((st) => {
           setA11yEnabled(Boolean(st.accessibilityEnabled));
           setA11ySupported(st.accessibilitySupported !== false);
+          setRootGranted(Boolean(st.rootGranted));
+          setCaptureMode(st.mode || 'stopped');
         })
         .catch(() => {});
     };
     refreshStatus();
     window.addEventListener('focus', refreshStatus);
     return () => window.removeEventListener('focus', refreshStatus);
-  }, []);
+  }, [capRunning]);
 
   const openAppPicker = async () => {
     setPickingApp(true);
@@ -299,11 +303,24 @@ export const SettingsScreen: React.FC = () => {
                   : '(chưa chọn app tốc độ)'}
               </span>
             </div>
-            {capRunning && (
-              <span className="px-2 py-0.5 rounded-lg bg-[#4CD964]/15 text-[#4CD964] text-[11px] font-semibold shrink-0">
-                Đang chạy
-              </span>
-            )}
+            <div className="flex items-center gap-1.5 shrink-0">
+              {isNativeAndroid() && rootGranted !== null && (
+                <span
+                  className={`px-2 py-0.5 rounded-lg text-[11px] font-semibold ${
+                    rootGranted
+                      ? 'bg-[#4CD964]/15 text-[#4CD964]'
+                      : 'bg-white/[0.07] text-[#8B93A1]'
+                  }`}
+                >
+                  {rootGranted ? (captureMode === 'root-vd' ? 'Root VD (khoá máy OK)' : 'Có Root') : 'Chưa Root'}
+                </span>
+              )}
+              {capRunning && (
+                <span className="px-2 py-0.5 rounded-lg bg-[#4CD964]/15 text-[#4CD964] text-[11px] font-semibold">
+                  Đang chạy
+                </span>
+              )}
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -339,11 +356,6 @@ export const SettingsScreen: React.FC = () => {
             text="Chế độ 2 kiểu: Dải ngang 2:1 (thông báo) + Vuông 1:1 (Full)"
             checked={settings.capBand}
             onChange={(v) => updateSettings({ capBand: v })}
-          />
-          <CheckRow
-            text="Hiển thị rõ khi chia đôi màn hình cùng Google Maps (đưa hình tốc độ lên vùng thoáng phía trên chữ)"
-            checked={settings.capCoolwalk}
-            onChange={(v) => updateSettings({ capCoolwalk: v })}
           />
 
           <div className="flex flex-wrap items-center gap-1.5">

@@ -53,7 +53,6 @@ export interface AndroidAutoPluginInterface {
     capPrivate?: boolean;
     capPkg?: string;
     capBand?: boolean;
-    capCoolwalk?: boolean;
     capX?: number;
     capY?: number;
     capS?: number;

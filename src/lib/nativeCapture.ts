@@ -8,7 +8,6 @@ export interface InstalledAppInfo {
 export interface CaptureConfigInput {
   pkg?: string;
   capBand?: boolean;
-  capCoolwalk?: boolean;
   capPrivate?: boolean;
   capX?: number;
   capY?: number;

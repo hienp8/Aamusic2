@@ -99,8 +99,6 @@ public class AndroidAutoPlugin extends Plugin implements AutoBridge.Listener {
         snap.capPkg = call.getString("capPkg", "");
         Boolean capBand = call.getBoolean("capBand");
         snap.capBand = capBand == null || capBand;
-        Boolean capCool = call.getBoolean("capCoolwalk");
-        snap.capCoolwalk = capCool == null || capCool;
         Double capX = call.getDouble("capX");
         snap.capX = capX != null ? capX : 26.0;
         Double capY = call.getDouble("capY");

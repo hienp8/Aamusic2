@@ -220,7 +220,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
   capY: 14,
   capS: 72,
   capBand: true,
-  capCoolwalk: true,
   capRx: 26,
   capRy: 23,
   capRw: 70,

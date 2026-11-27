@@ -10,12 +10,12 @@ import android.hardware.display.VirtualDisplay;
 import android.hardware.display.VirtualDisplayConfig;
 import android.media.Image;
 import android.media.ImageReader;
-import android.media.projection.MediaProjection;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.Process;
+import android.system.Os;
 import android.view.Display;
 import android.view.Surface;
 
@@ -23,6 +23,7 @@ import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.InputStreamReader;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.net.InetAddress;
 import java.net.ServerSocket;
@@ -32,16 +33,22 @@ import java.util.concurrent.Executor;
 
 /**
  * Standalone privileged helper launched via `su -c "CLASSPATH=... app_process /system/bin com.hud.amusic.RootVdHelper ..."`.
- * Runs under uid=0 (or uid=2000) so it holds system permissions to create a PUBLIC off-screen VirtualDisplay
- * that keeps rendering target navigation/speed apps even when the physical screen (Display 0) is locked/off.
+ * Drops UID to 1000 (SYSTEM_UID, owning "android") when requested so DisplayManagerService
+ * grants trusted VirtualDisplay creation with its own unlocked DisplayGroup, keeping
+ * navigation/speed apps rendering smoothly even while Display 0 is locked/off.
  */
 public final class RootVdHelper {
 
     private static final int FLAG_PUBLIC = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC;
     private static final int FLAG_PRESENTATION = DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION;
     private static final int FLAG_OWN_CONTENT_ONLY = DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY;
+    private static final int FLAG_CAN_SHOW_WITH_INSECURE_KEYGUARD = 1 << 5;
     private static final int FLAG_SUPPORTS_TOUCH = 1 << 6;
+    private static final int FLAG_ROTATES_WITH_CONTENT = 1 << 7;
+    private static final int FLAG_DESTROY_CONTENT_ON_REMOVAL = 1 << 8;
     private static final int FLAG_TRUSTED = 1 << 10;
+    private static final int FLAG_OWN_DISPLAY_GROUP = 1 << 11;
+    private static final int FLAG_ALWAYS_UNLOCKED = 1 << 12;
 
     private static volatile boolean running = true;
     private static volatile VirtualDisplay virtualDisplay;
@@ -50,6 +57,7 @@ public final class RootVdHelper {
     private static final Object frameLock = new Object();
     private static volatile byte[] latestJpeg = null;
     private static volatile long lastEncodeMs = 0L;
+    private static volatile String lastCreateErr = "";
 
     private static final class FakeContext extends ContextWrapper {
         private final String pkg;
@@ -70,6 +78,11 @@ public final class RootVdHelper {
         }
 
         @Override
+        public String getAttributionTag() {
+            return null;
+        }
+
+        @Override
         public Context getApplicationContext() {
             return this;
         }
@@ -84,15 +97,40 @@ public final class RootVdHelper {
         int width = 540;
         int height = 960;
         int dpi = 240;
-        try {
-            if (args != null && args.length >= 2) {
-                width = Math.max(320, Math.min(1080, Integer.parseInt(args[0])));
-                height = Math.max(480, Math.min(1920, Integer.parseInt(args[1])));
+        int requestedUid = -1;
+        if (args != null) {
+            int posIdx = 0;
+            for (String a : args) {
+                if (a == null) continue;
+                if (a.startsWith("--uid=")) {
+                    try {
+                        requestedUid = Integer.parseInt(a.substring(6).trim());
+                    } catch (Throwable ignored) {
+                    }
+                    continue;
+                }
+                try {
+                    int val = Integer.parseInt(a.trim());
+                    if (posIdx == 0) width = Math.max(320, Math.min(1080, val));
+                    else if (posIdx == 1) height = Math.max(480, Math.min(1920, val));
+                    else if (posIdx == 2) dpi = Math.max(120, Math.min(480, val));
+                    posIdx++;
+                } catch (Throwable ignored) {
+                }
             }
-            if (args != null && args.length >= 3) {
-                dpi = Math.max(120, Math.min(480, Integer.parseInt(args[2])));
+        }
+
+        // Drop to requested UID (e.g. 1000=system or 2000=shell) BEFORE Binder/Looper/ActivityThread init
+        if (requestedUid > 0 && Process.myUid() == 0) {
+            try {
+                Os.setgid(requestedUid);
+                Os.setuid(requestedUid);
+            } catch (Throwable t) {
+                System.out.println("VD_ERR:SETUID_" + requestedUid + ":" + t.getMessage());
+                System.out.flush();
+                System.exit(1);
+                return;
             }
-        } catch (Throwable ignored) {
         }
 
         try {
@@ -152,7 +190,8 @@ public final class RootVdHelper {
 
             virtualDisplay = createPrivilegedVirtualDisplay(width, height, dpi, imageReader.getSurface(), imgHandler);
             if (virtualDisplay == null) {
-                System.out.println("VD_ERR:CREATE_FAILED");
+                String detail = lastCreateErr != null && !lastCreateErr.isEmpty() ? lastCreateErr : "CREATE_FAILED";
+                System.out.println("VD_ERR:UID" + Process.myUid() + ":" + detail);
                 System.out.flush();
                 cleanup();
                 System.exit(1);
@@ -186,24 +225,30 @@ public final class RootVdHelper {
             stdinWatcher.setDaemon(true);
             stdinWatcher.start();
 
-            System.out.println("VD_READY:" + displayId + ":" + port);
-            System.out.flush();
-
-            while (running && serverSocket != null && !serverSocket.isClosed()) {
-                Socket client = null;
-                try {
-                    client = serverSocket.accept();
-                    handleClient(client);
-                } catch (Throwable ignored) {
-                } finally {
-                    if (client != null) {
-                        try {
-                            client.close();
-                        } catch (Throwable ignored) {
+            Thread acceptThread = new Thread(() -> {
+                while (running && serverSocket != null && !serverSocket.isClosed()) {
+                    Socket client = null;
+                    try {
+                        client = serverSocket.accept();
+                        handleClient(client);
+                    } catch (Throwable ignored) {
+                    } finally {
+                        if (client != null) {
+                            try {
+                                client.close();
+                            } catch (Throwable ignored) {
+                            }
                         }
                     }
                 }
-            }
+            }, "RootVdAccept");
+            acceptThread.setDaemon(true);
+            acceptThread.start();
+
+            System.out.println("VD_READY:" + displayId + ":" + port);
+            System.out.flush();
+
+            Looper.loop();
         } catch (Throwable t) {
             System.out.println("VD_ERR:" + t.getClass().getSimpleName() + ":" + t.getMessage());
             System.out.flush();
@@ -253,6 +298,15 @@ public final class RootVdHelper {
         }
     }
 
+    private static String unwrapThrowable(Throwable t) {
+        if (t == null) return "";
+        if (t instanceof InvocationTargetException && ((InvocationTargetException) t).getTargetException() != null) {
+            t = ((InvocationTargetException) t).getTargetException();
+        }
+        String msg = t.getMessage();
+        return t.getClass().getSimpleName() + (msg != null && !msg.isEmpty() ? ":" + msg : "");
+    }
+
     private static Context resolveSystemContext() {
         try {
             Class<?> atClass = Class.forName("android.app.ActivityThread");
@@ -260,7 +314,8 @@ public final class RootVdHelper {
             try {
                 Method sysMain = atClass.getMethod("systemMain");
                 at = sysMain.invoke(null);
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                lastCreateErr = "systemMain:" + unwrapThrowable(t);
             }
             if (at == null) {
                 try {
@@ -269,12 +324,24 @@ public final class RootVdHelper {
                 } catch (Throwable ignored) {
                 }
             }
+            if (at == null) {
+                try {
+                    Object inst = atClass.getDeclaredConstructor().newInstance();
+                    Method attach = atClass.getDeclaredMethod("attach", boolean.class, long.class);
+                    attach.setAccessible(true);
+                    attach.invoke(inst, false, 0L);
+                    at = inst;
+                } catch (Throwable t) {
+                    lastCreateErr = "attach:" + unwrapThrowable(t);
+                }
+            }
             if (at != null) {
                 Method getCtx = atClass.getMethod("getSystemContext");
                 Object ctx = getCtx.invoke(at);
                 if (ctx instanceof Context) return (Context) ctx;
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            lastCreateErr = "resolveCtx:" + unwrapThrowable(t);
         }
         return null;
     }
@@ -288,21 +355,39 @@ public final class RootVdHelper {
     ) {
         Context baseCtx = resolveSystemContext();
         int uid = Process.myUid();
-        String[] pkgCandidates = uid == 2000
-                ? new String[]{"com.android.shell", "root", "android"}
-                : new String[]{"root", "com.android.shell", "android"};
+        String[] pkgCandidates;
+        if (uid == 1000) {
+            pkgCandidates = new String[]{"android", "com.android.shell"};
+        } else if (uid == 2000) {
+            pkgCandidates = new String[]{"com.android.shell", "android"};
+        } else {
+            pkgCandidates = new String[]{"android", "com.android.shell", "root"};
+        }
 
         int[] flagCandidates = new int[]{
-                FLAG_PUBLIC | FLAG_PRESENTATION | FLAG_OWN_CONTENT_ONLY | FLAG_SUPPORTS_TOUCH | FLAG_TRUSTED,
-                FLAG_PUBLIC | FLAG_PRESENTATION | FLAG_OWN_CONTENT_ONLY | FLAG_SUPPORTS_TOUCH,
+                FLAG_PUBLIC | FLAG_OWN_CONTENT_ONLY | FLAG_SUPPORTS_TOUCH | FLAG_ROTATES_WITH_CONTENT
+                        | FLAG_DESTROY_CONTENT_ON_REMOVAL | FLAG_TRUSTED | FLAG_OWN_DISPLAY_GROUP | FLAG_ALWAYS_UNLOCKED,
+                FLAG_PUBLIC | FLAG_OWN_CONTENT_ONLY | FLAG_SUPPORTS_TOUCH | FLAG_DESTROY_CONTENT_ON_REMOVAL
+                        | FLAG_TRUSTED | FLAG_OWN_DISPLAY_GROUP,
+                FLAG_PUBLIC | FLAG_PRESENTATION | FLAG_OWN_CONTENT_ONLY | FLAG_SUPPORTS_TOUCH
+                        | FLAG_TRUSTED | FLAG_OWN_DISPLAY_GROUP | FLAG_ALWAYS_UNLOCKED,
+                FLAG_PUBLIC | FLAG_OWN_CONTENT_ONLY | FLAG_SUPPORTS_TOUCH | FLAG_TRUSTED
+                        | FLAG_CAN_SHOW_WITH_INSECURE_KEYGUARD,
+                FLAG_PUBLIC | FLAG_OWN_CONTENT_ONLY | FLAG_SUPPORTS_TOUCH,
                 FLAG_PUBLIC | FLAG_PRESENTATION | FLAG_OWN_CONTENT_ONLY,
-                FLAG_PUBLIC | FLAG_PRESENTATION
+                FLAG_PUBLIC
+        };
+
+        VirtualDisplay.Callback vdCallback = new VirtualDisplay.Callback() {
         };
 
         try {
             Class<?> dmgClass = Class.forName("android.hardware.display.DisplayManagerGlobal");
             Object dmg = dmgClass.getMethod("getInstance").invoke(null);
-            if (dmg == null) return null;
+            if (dmg == null) {
+                lastCreateErr = "DMG_NULL";
+                return null;
+            }
 
             Method[] methods = dmgClass.getMethods();
             Executor inlineExec = Runnable::run;
@@ -328,18 +413,29 @@ public final class RootVdHelper {
                             if (!hasCfg) continue;
                             try {
                                 Object[] invokeArgs = new Object[p.length];
+                                boolean usedCtx = false;
                                 for (int k = 0; k < p.length; k++) {
-                                    if (Context.class.isAssignableFrom(p[k])) invokeArgs[k] = ctx;
-                                    else if (VirtualDisplayConfig.class.isAssignableFrom(p[k])) invokeArgs[k] = cfg;
-                                    else if (p[k] == Handler.class) invokeArgs[k] = handler;
-                                    else if (p[k] == Executor.class) invokeArgs[k] = inlineExec;
-                                    else invokeArgs[k] = null;
+                                    if (Context.class.isAssignableFrom(p[k])) {
+                                        invokeArgs[k] = usedCtx ? null : ctx;
+                                        usedCtx = true;
+                                    } else if (VirtualDisplayConfig.class.isAssignableFrom(p[k])) {
+                                        invokeArgs[k] = cfg;
+                                    } else if (VirtualDisplay.Callback.class.isAssignableFrom(p[k])) {
+                                        invokeArgs[k] = vdCallback;
+                                    } else if (p[k] == Handler.class) {
+                                        invokeArgs[k] = handler;
+                                    } else if (p[k] == Executor.class) {
+                                        invokeArgs[k] = inlineExec;
+                                    } else {
+                                        invokeArgs[k] = null;
+                                    }
                                 }
                                 Object res = m.invoke(dmg, invokeArgs);
                                 if (res instanceof VirtualDisplay) {
                                     return (VirtualDisplay) res;
                                 }
-                            } catch (Throwable ignored) {
+                            } catch (Throwable t) {
+                                lastCreateErr = pkg + "(f=" + flags + "):" + unwrapThrowable(t);
                             }
                         }
                     }
@@ -363,7 +459,7 @@ public final class RootVdHelper {
                                     invokeArgs[5] = dpi;
                                     invokeArgs[6] = surface;
                                     invokeArgs[7] = flags;
-                                    invokeArgs[8] = null;
+                                    invokeArgs[8] = vdCallback;
                                     invokeArgs[9] = p[9] == Executor.class ? inlineExec : handler;
                                     for (int k = 10; k < p.length; k++) {
                                         invokeArgs[k] = null;
@@ -372,7 +468,8 @@ public final class RootVdHelper {
                                     if (res instanceof VirtualDisplay) {
                                         return (VirtualDisplay) res;
                                     }
-                                } catch (Throwable ignored) {
+                                } catch (Throwable t) {
+                                    lastCreateErr = pkg + "(legacy,f=" + flags + "):" + unwrapThrowable(t);
                                 }
                             }
                         }
@@ -390,21 +487,24 @@ public final class RootVdHelper {
                                     .setFlags(flags)
                                     .setSurface(surface)
                                     .build();
-                            VirtualDisplay vd = dm.createVirtualDisplay(cfg, handler, (VirtualDisplay.Callback) null);
+                            VirtualDisplay vd = dm.createVirtualDisplay(cfg, handler, vdCallback);
                             if (vd != null) return vd;
-                        } catch (Throwable ignored) {
+                        } catch (Throwable t) {
+                            lastCreateErr = "DM33(f=" + flags + "):" + unwrapThrowable(t);
                         }
                         try {
                             VirtualDisplay vd = dm.createVirtualDisplay(
-                                    "AmusicHUD", width, height, dpi, surface, flags, (VirtualDisplay.Callback) null, handler
+                                    "AmusicHUD", width, height, dpi, surface, flags, vdCallback, handler
                             );
                             if (vd != null) return vd;
-                        } catch (Throwable ignored) {
+                        } catch (Throwable t) {
+                            lastCreateErr = "DM(f=" + flags + "):" + unwrapThrowable(t);
                         }
                     }
                 }
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            lastCreateErr = "TOP:" + unwrapThrowable(t);
         }
         return null;
     }

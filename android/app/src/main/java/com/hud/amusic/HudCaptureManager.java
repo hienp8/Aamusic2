@@ -9,17 +9,8 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.ColorMatrix;
-import android.graphics.ColorMatrixColorFilter;
-import android.graphics.LinearGradient;
-import android.graphics.Paint;
-import android.graphics.Path;
 import android.graphics.PixelFormat;
-import android.graphics.Rect;
-import android.graphics.RectF;
-import android.graphics.Shader;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
 import android.media.Image;
@@ -124,7 +115,6 @@ public final class HudCaptureManager {
 
     // Crop configuration (percentage 0-100)
     private volatile boolean capBand = true;
-    private volatile boolean capCoolwalk = true;
     private volatile boolean capPrivate = true;
     private volatile double capX = 26;
     private volatile double capY = 14;
@@ -174,7 +164,6 @@ public final class HudCaptureManager {
         if (st.capPkg != null) this.activePkg = st.capPkg.trim();
         this.capPrivate = st.capPrivate;
         this.capBand = st.capBand;
-        this.capCoolwalk = st.capCoolwalk;
         this.capX = clampDouble(st.capX, 0.0, 100.0);
         this.capY = clampDouble(st.capY, 0.0, 100.0);
         this.capS = clampDouble(st.capS, 10.0, 100.0);
@@ -186,7 +175,6 @@ public final class HudCaptureManager {
     public void applyConfig(
             String pkg,
             Boolean band,
-            Boolean coolwalk,
             Boolean priv,
             Double x,
             Double y,
@@ -198,7 +186,6 @@ public final class HudCaptureManager {
             Integer iv
     ) {
         if (band != null) capBand = band;
-        if (coolwalk != null) capCoolwalk = coolwalk;
         if (priv != null) capPrivate = priv;
         if (x != null) capX = clampDouble(x, 0.0, 100.0);
         if (y != null) capY = clampDouble(y, 0.0, 100.0);
@@ -211,7 +198,7 @@ public final class HudCaptureManager {
         if (pkg != null) activePkg = pkg.trim();
 
         AutoBridge.get().saveHudConfig(
-                activePkg, capPrivate, capBand, capCoolwalk, capX, capY, capS, capRx, capRy, capRw
+                activePkg, capPrivate, capBand, capX, capY, capS, capRx, capRy, capRw
         );
     }
 
@@ -345,6 +332,7 @@ public final class HudCaptureManager {
             AutoBridge.get().setCaptureActive(true);
 
             boolean vdCreated = capPrivate && setupVirtualDisplayForRoot(activePkg);
+            String vdErr = !vdCreated && capPrivate ? lastLaunchDiag : "";
             if (vdCreated) {
                 activeMode = "root-vd";
                 pendingAutoLaunch = false;
@@ -363,8 +351,9 @@ public final class HudCaptureManager {
             ret.mode = activeMode;
             ret.accessibilityEnabled = AmusicCaptureAccessibilityService.isReady();
             ret.message = vdCreated
-                    ? "Đang chạy ẩn " + activePkg + " và liên tục chụp hiển thị HUD"
-                    : "Đang mở & chụp " + (activePkg.isEmpty() ? "ứng dụng tốc độ" : activePkg) + " (Root)";
+                    ? "Đang chạy ẩn " + activePkg + " trên màn hình ảo (hoạt động cả khi khóa máy)"
+                    : "Đang mở & chụp " + (activePkg.isEmpty() ? "ứng dụng tốc độ" : activePkg) + " (Root Display 0"
+                      + (vdErr != null && !vdErr.isEmpty() ? " · " + vdErr : "") + ")";
             return ret;
         }
 
@@ -662,22 +651,22 @@ public final class HudCaptureManager {
         }
     }
 
-    private boolean spawnRootVdHelper(String suTargetUser) {
+    private boolean spawnRootVdHelper(int targetUid) {
         String apkPath = appContext.getPackageCodePath();
         if (apkPath == null || apkPath.isEmpty()) return false;
         String safeApk = apkPath.replace("'", "");
+        String uidArg = targetUid >= 0 ? (" --uid=" + targetUid) : "";
         String cmd = "CLASSPATH='" + safeApk + "' app_process /system/bin com.hud.amusic.RootVdHelper "
-                + vdWidth + " " + vdHeight + " 240";
+                + vdWidth + " " + vdHeight + " 240" + uidArg;
         Process proc = null;
         try {
-            ProcessBuilder pb = suTargetUser != null && !suTargetUser.isEmpty()
-                    ? new ProcessBuilder("su", suTargetUser, "-c", cmd)
-                    : new ProcessBuilder("su", "-c", cmd);
+            ProcessBuilder pb = new ProcessBuilder("su", "-c", cmd);
             pb.redirectErrorStream(true);
             proc = pb.start();
             BufferedReader reader = new BufferedReader(new InputStreamReader(proc.getInputStream()));
-            long deadline = System.currentTimeMillis() + 3500L;
+            long deadline = System.currentTimeMillis() + 5500L;
             String readyLine = null;
+            String errLine = null;
             while (System.currentTimeMillis() < deadline) {
                 if (reader.ready()) {
                     String line = reader.readLine();
@@ -688,8 +677,12 @@ public final class HudCaptureManager {
                         break;
                     }
                     if (t.startsWith("VD_ERR:")) {
+                        errLine = t;
                         lastLaunchDiag = t;
                         break;
+                    }
+                    if (!t.isEmpty()) {
+                        errLine = t;
                     }
                 } else {
                     try {
@@ -701,6 +694,9 @@ public final class HudCaptureManager {
                 }
             }
             if (readyLine == null) {
+                if (errLine != null && (lastLaunchDiag == null || lastLaunchDiag.isEmpty())) {
+                    lastLaunchDiag = errLine;
+                }
                 try {
                     proc.destroyForcibly();
                 } catch (Exception ignored) {
@@ -738,7 +734,8 @@ public final class HudCaptureManager {
                 }
             });
             return true;
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            lastLaunchDiag = "SPAWN_ERR:" + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
             if (proc != null) {
                 try {
                     proc.destroyForcibly();
@@ -752,10 +749,12 @@ public final class HudCaptureManager {
     private boolean setupVirtualDisplayForRoot(String pkg) {
         try {
             resolveDesiredVdDimensions();
-            boolean spawned = spawnRootVdHelper(null);
+            boolean spawned = spawnRootVdHelper(1000);
             if (!spawned) {
-                // On some OEM ROMs (e.g. Samsung One UI), AppOps requires callingUid == packageUid (shell=2000)
-                spawned = spawnRootVdHelper("2000");
+                spawned = spawnRootVdHelper(0);
+            }
+            if (!spawned) {
+                spawned = spawnRootVdHelper(2000);
             }
             if (!spawned || vdDisplayId <= 0) {
                 releaseVirtualDisplayOnly();
@@ -765,7 +764,7 @@ public final class HudCaptureManager {
             if (isValidPkgName(pkg)) {
                 runRootCmd("am force-stop " + pkg, 2500);
                 try {
-                    Thread.sleep(150);
+                    Thread.sleep(180);
                 } catch (InterruptedException ignored) {
                 }
 
@@ -778,7 +777,8 @@ public final class HudCaptureManager {
                 launchedTargetThisSession = true;
             }
             return true;
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            lastLaunchDiag = "VD_SETUP_ERR:" + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
             releaseVirtualDisplayOnly();
             return false;
         }
@@ -897,7 +897,9 @@ public final class HudCaptureManager {
             }
                     : new String[]{
                     "am start --user 0 --display " + displayId + " -f 0x10200000 -n " + launchComp,
-                    "am start --display " + displayId + " -f 0x10200000 -n " + launchComp
+                    "cmd activity start-activity --user 0 --display " + displayId + " -f 0x10200000 -n " + launchComp,
+                    "am start --display " + displayId + " -f 0x10200000 -n " + launchComp,
+                    "am start --user 0 --display " + displayId + " -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000 " + pkg
             };
             String lastErr = "";
             for (String cmd : cmds) {
@@ -1186,7 +1188,7 @@ public final class HudCaptureManager {
                                     }
                                 }
                             }
-                        } else if (now - lastVdFrameMs >= Math.max(700L, intervalMs)) {
+                        } else if (now - lastVdFrameMs >= Math.max(550L, intervalMs - 120L)) {
                             bmp = grabFromVdHelperSocket();
                             if (bmp == null || isMostlyBlack(bmp)) {
                                 if (bmp != null) bmp.recycle();
@@ -1505,9 +1507,7 @@ public final class HudCaptureManager {
             bandCrop.recycle();
         }
 
-        Bitmap aaSquare = capCoolwalk ? composeCoolwalkSquare(squareScaled, bandScaled) : squareScaled;
-
-        byte[] sqBytes = bitmapToJpegBytes(aaSquare, 88);
+        byte[] sqBytes = bitmapToJpegBytes(squareScaled, 88);
         byte[] bandBytes = bitmapToJpegBytes(bandScaled, 88);
         AutoBridge.get().setWynArtJpeg(sqBytes, bandBytes);
 
@@ -1523,7 +1523,6 @@ public final class HudCaptureManager {
         out.put("squareDataUrl", "data:image/jpeg;base64," + Base64.encodeToString(sqBytes, Base64.NO_WRAP));
         out.put("bandDataUrl", "data:image/jpeg;base64," + Base64.encodeToString(bandBytes, Base64.NO_WRAP));
 
-        if (aaSquare != squareScaled && !aaSquare.isRecycled()) aaSquare.recycle();
         if (squareScaled != fullBmp && !squareScaled.isRecycled()) squareScaled.recycle();
         if (bandScaled != fullBmp && !bandScaled.isRecycled()) bandScaled.recycle();
 
@@ -1537,70 +1536,6 @@ public final class HudCaptureManager {
                 out.put("rawDataUrl", bitmapToJpegDataUrl(previewScaled, 55));
                 if (previewScaled != fullBmp && !previewScaled.isRecycled()) previewScaled.recycle();
             }
-        }
-        return out;
-    }
-
-    /**
-     * Composes the 640x640 artwork for Android Auto so BOTH:
-     * - Coolwalk split-screen alongside Google Maps (where title/lyric/seekbar/controls cover bottom ~59%
-     *   and AA applies a ~45% dark scrim over the full card, with a tiny note badge at top-left)
-     * - Fullscreen Now Playing view (unobstructed right-hand square)
-     * render the speed/map HUD cleanly, brightly, and unobstructed at the top.
-     */
-    private static Bitmap composeCoolwalkSquare(Bitmap bgSq, Bitmap hudBand) {
-        Bitmap out = Bitmap.createBitmap(640, 640, Bitmap.Config.ARGB_8888);
-        Canvas c = new Canvas(out);
-        c.drawColor(Color.rgb(7, 11, 18));
-
-        if (bgSq != null && !bgSq.isRecycled()) {
-            Paint dimPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-            ColorMatrix dimCm = new ColorMatrix();
-            dimCm.setScale(0.28f, 0.28f, 0.30f, 1.0f);
-            dimPaint.setColorFilter(new ColorMatrixColorFilter(dimCm));
-            c.drawBitmap(bgSq, null, new Rect(0, 0, 640, 640), dimPaint);
-        }
-
-        Paint gradPaint = new Paint();
-        gradPaint.setShader(new LinearGradient(
-                0f, 190f, 0f, 640f,
-                new int[]{0x44070B12, 0xD8070B12, 0xF5070B12},
-                new float[]{0.0f, 0.25f, 1.0f},
-                Shader.TileMode.CLAMP
-        ));
-        c.drawRect(0f, 190f, 640f, 640f, gradPaint);
-
-        if (hudBand != null && !hudBand.isRecycled()) {
-            // Unobstructed Coolwalk top slot: clears top-left music badge (x < 72, y < 72) and clears song title (y >= 260)
-            RectF box = new RectF(72f, 10f, 588f, 258f);
-            Path clip = new Path();
-            clip.addRoundRect(box, 20f, 20f, Path.Direction.CW);
-            c.save();
-            c.clipPath(clip);
-
-            // Boost contrast & brightness slightly to shine cleanly through Coolwalk's translucent dark scrim
-            float contrast = 1.15f;
-            float translate = (-0.5f * contrast + 0.5f) * 255f + 12f;
-            ColorMatrix boostCm = new ColorMatrix(new float[]{
-                    contrast, 0f, 0f, 0f, translate,
-                    0f, contrast, 0f, 0f, translate,
-                    0f, 0f, contrast, 0f, translate,
-                    0f, 0f, 0f, 1f, 0f
-            });
-            ColorMatrix satCm = new ColorMatrix();
-            satCm.setSaturation(1.12f);
-            boostCm.postConcat(satCm);
-
-            Paint hudPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-            hudPaint.setColorFilter(new ColorMatrixColorFilter(boostCm));
-            c.drawBitmap(hudBand, null, box, hudPaint);
-            c.restore();
-
-            Paint border = new Paint(Paint.ANTI_ALIAS_FLAG);
-            border.setStyle(Paint.Style.STROKE);
-            border.setStrokeWidth(2f);
-            border.setColor(0x55FFFFFF);
-            c.drawRoundRect(box, 20f, 20f, border);
         }
         return out;
     }
