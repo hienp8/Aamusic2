@@ -63,6 +63,7 @@ public final class AutoBridge {
         public double capRx = 26;
         public double capRy = 23;
         public double capRw = 70;
+        public double capRh = 20;
         public boolean fromFallback = false;
     }
 
@@ -258,7 +259,8 @@ public final class AutoBridge {
             double capS,
             double capRx,
             double capRy,
-            double capRw
+            double capRw,
+            double capRh
     ) {
         StateSnapshot snap;
         synchronized (stateLock) {
@@ -271,6 +273,7 @@ public final class AutoBridge {
             state.capRx = capRx;
             state.capRy = capRy;
             state.capRw = capRw;
+            state.capRh = capRh;
             snap = copyStateLocked();
         }
         if (appContext != null) {
@@ -310,6 +313,7 @@ public final class AutoBridge {
         s.capRx = state.capRx;
         s.capRy = state.capRy;
         s.capRw = state.capRw;
+        s.capRh = state.capRh;
         s.fromFallback = state.fromFallback;
         return s;
     }
@@ -454,6 +458,7 @@ public final class AutoBridge {
             o.put("capRx", s.capRx);
             o.put("capRy", s.capRy);
             o.put("capRw", s.capRw);
+            o.put("capRh", s.capRh);
             SharedPreferences sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
             sp.edit().putString(KEY_STATE_JSON, o.toString()).apply();
         } catch (Exception ignored) {
@@ -513,6 +518,7 @@ public final class AutoBridge {
                         state.capRx = o.optDouble("capRx", 26);
                         state.capRy = o.optDouble("capRy", 23);
                         state.capRw = o.optDouble("capRw", 70);
+                        state.capRh = o.optDouble("capRh", 20);
                     }
                 }
             }

@@ -122,6 +122,7 @@ public final class HudCaptureManager {
     private volatile double capRx = 26;
     private volatile double capRy = 23;
     private volatile double capRw = 70;
+    private volatile double capRh = 20;
     private volatile boolean includeRaw = true;
     private volatile int intervalMs = 900;
     private volatile boolean launchedTargetThisSession = false;
@@ -170,6 +171,7 @@ public final class HudCaptureManager {
         this.capRx = clampDouble(st.capRx, 0.0, 100.0);
         this.capRy = clampDouble(st.capRy, 0.0, 100.0);
         this.capRw = clampDouble(st.capRw, 10.0, 100.0);
+        this.capRh = clampDouble(st.capRh, 8.0, 100.0);
     }
 
     public void applyConfig(
@@ -182,6 +184,7 @@ public final class HudCaptureManager {
             Double rx,
             Double ry,
             Double rw,
+            Double rh,
             Boolean raw,
             Integer iv
     ) {
@@ -193,12 +196,13 @@ public final class HudCaptureManager {
         if (rx != null) capRx = clampDouble(rx, 0.0, 100.0);
         if (ry != null) capRy = clampDouble(ry, 0.0, 100.0);
         if (rw != null) capRw = clampDouble(rw, 10.0, 100.0);
+        if (rh != null) capRh = clampDouble(rh, 8.0, 100.0);
         if (raw != null) includeRaw = raw;
         if (iv != null) intervalMs = Math.max(600, Math.min(5000, iv));
         if (pkg != null) activePkg = pkg.trim();
 
         AutoBridge.get().saveHudConfig(
-                activePkg, capPrivate, capBand, capX, capY, capS, capRx, capRy, capRw
+                activePkg, capPrivate, capBand, capX, capY, capS, capRx, capRy, capRw, capRh
         );
     }
 
@@ -269,7 +273,7 @@ public final class HudCaptureManager {
                 boolean fgOk = !"root-vd".equals(activeMode) && isPackageInForegroundAny(activePkg);
                 boolean needLaunch = !launchedTargetThisSession
                         || !activePkg.equals(launchedPkg)
-                        || (!"root-vd".equals(activeMode) && !fgOk && (now - lastLaunchAttemptMs > 2000L));
+                        || (!"root-vd".equals(activeMode) && (!fgOk || AutoBridge.get().isAppInForeground()));
                 if (needLaunch) {
                     autoLaunchAttempts = 0;
                     pendingAutoLaunch = true;
@@ -514,29 +518,64 @@ public final class HudCaptureManager {
         void onResult(JSObject payload);
     }
 
+    private void bringAmusicToFront(boolean useRoot) {
+        String selfPkg = appContext.getPackageName();
+        if (useRoot) {
+            String comp = resolveMainComponent(selfPkg);
+            if (isValidCompName(comp)) {
+                RootRes r = runRootCmd("am start --user 0 -f 0x10200000 -n " + comp, 2000);
+                if (r.ok && !hasAmError(r)) return;
+            }
+        }
+        tryStartActivityDirect(selfPkg);
+    }
+
     public void captureOnceAsync(CaptureOnceCallback callback) {
         captureExecutor.execute(() -> {
-            Bitmap bmp = grabFromVdHelperSocket();
+            Bitmap bmp = null;
             String modeUsed = activeMode;
-            if (bmp == null || isMostlyBlack(bmp)) {
-                if (bmp != null) bmp.recycle();
-                bmp = grabFromImageReader();
+            boolean switchedApp = false;
+            boolean useRoot = rootAvailable || "root-screencap".equals(activeMode);
+
+            if ("root-vd".equals(activeMode) && vdDisplayId > 0) {
+                bmp = grabFromVdHelperSocket();
+                if (bmp == null || isMostlyBlack(bmp)) {
+                    if (bmp != null) bmp.recycle();
+                    bmp = grabViaRootScreencap(vdDisplayId);
+                }
+            } else {
+                if (!isScreenLockedOrOff()
+                        && isValidPkgName(activePkg)
+                        && AutoBridge.get().isAppInForeground()
+                        && !isPackageInForegroundAny(activePkg)) {
+                    boolean launched = launchAppOnMainDisplay(activePkg, useRoot);
+                    if (launched) {
+                        switchedApp = true;
+                        try {
+                            Thread.sleep(1500);
+                        } catch (InterruptedException ignored) {
+                        }
+                    }
+                }
+
+                if ("projection".equals(activeMode)) {
+                    bmp = grabFromImageReader();
+                }
+                if ((bmp == null || isMostlyBlack(bmp)) && useRoot) {
+                    if (bmp != null) bmp.recycle();
+                    bmp = grabViaRootScreencap(-1);
+                    if (bmp != null && !isMostlyBlack(bmp)) modeUsed = "root-screencap";
+                }
+                if ((bmp == null || isMostlyBlack(bmp)) && AmusicCaptureAccessibilityService.isReady()) {
+                    if (bmp != null) bmp.recycle();
+                    bmp = AmusicCaptureAccessibilityService.captureScreenshotBlocking(2000);
+                    if (bmp != null && !isMostlyBlack(bmp)) modeUsed = "accessibility";
+                }
+                if (switchedApp) {
+                    bringAmusicToFront(useRoot);
+                }
             }
-            if ((bmp == null || isMostlyBlack(bmp)) && vdDisplayId > 0) {
-                if (bmp != null) bmp.recycle();
-                bmp = grabViaRootScreencap(vdDisplayId);
-                if (bmp != null && !isMostlyBlack(bmp)) modeUsed = "root-vd";
-            }
-            if (bmp == null || isMostlyBlack(bmp)) {
-                if (bmp != null) bmp.recycle();
-                bmp = grabViaRootScreencap(-1);
-                if (bmp != null && !isMostlyBlack(bmp)) modeUsed = "root-screencap";
-            }
-            if ((bmp == null || isMostlyBlack(bmp)) && AmusicCaptureAccessibilityService.isReady()) {
-                if (bmp != null) bmp.recycle();
-                bmp = AmusicCaptureAccessibilityService.captureScreenshotBlocking(2000);
-                if (bmp != null && !isMostlyBlack(bmp)) modeUsed = "accessibility";
-            }
+
             if (bmp == null || isMostlyBlack(bmp)) {
                 if (bmp != null) bmp.recycle();
                 bmp = null;
@@ -551,12 +590,14 @@ public final class HudCaptureManager {
                 ret.put("ok", false);
                 ret.put("message", activePkg.isEmpty()
                         ? "Chưa có khung hình hợp lệ. Hãy chọn app tốc độ rồi bấm \"Bắt đầu chụp\"."
-                        : "Màn hình ảo chưa có khung hình của " + activePkg + ". Mở " + activePkg + " hoặc bấm \"Bắt đầu chụp\".");
+                        : ("root-vd".equals(activeMode)
+                            ? "Màn hình ảo chưa có khung hình của " + activePkg + ". Chờ vài giây hoặc bấm \"Bắt đầu chụp\"."
+                            : "Chưa chụp được " + activePkg + ". Bấm \"Bắt đầu chụp\" hoặc cấp Root/Trợ năng."));
                 if (callback != null) callback.onResult(ret);
                 return;
             }
             storeLatestBitmap(bmp);
-            JSObject payload = buildFramePayload(bmp, modeUsed, "Đã chụp ảnh màn hình (" + bmp.getWidth() + "×" + bmp.getHeight() + ")", true);
+            JSObject payload = buildFramePayload(bmp, modeUsed, "Đã chụp " + (activePkg.isEmpty() ? "màn hình" : activePkg) + " (" + bmp.getWidth() + "×" + bmp.getHeight() + ")", true);
             bmp.recycle();
             payload.put("ok", true);
             dispatchFrame(payload);
@@ -1248,11 +1289,17 @@ public final class HudCaptureManager {
                             }
                         }
                     }
+                    if (!pendingAutoLaunch
+                            && isValidPkgName(activePkg)
+                            && AutoBridge.get().isAppInForeground()
+                            && !isPackageInForegroundAny(activePkg)) {
+                        return;
+                    }
                     String diagSuffix = (lastLaunchDiag != null && lastLaunchDiag.startsWith("ERR:")) ? (" · " + lastLaunchDiag) : "";
                     if ("root-screencap".equals(activeMode)) {
                         bmp = grabViaRootScreencap(-1);
                         if (bmp != null && !isMostlyBlack(bmp)) {
-                            statusMsg = "Đang chụp " + (activePkg.isEmpty() ? "ứng dụng" : activePkg) + " (Root" + diagSuffix + ")";
+                            statusMsg = "Đang chụp " + (activePkg.isEmpty() ? "ứng dụng" : activePkg) + " (Root Display 0" + diagSuffix + ")";
                         } else {
                             if (bmp != null) bmp.recycle();
                             return;
@@ -1453,14 +1500,14 @@ public final class HudCaptureManager {
 
         if (capBand) {
             bwFrac = Math.max(0.15, Math.min(1.0, capRw / 100.0));
-            double bandPxW = bwFrac * W;
-            double bandPxH = bandPxW / 2.0;
-            bhFrac = Math.min(0.9, bandPxH / H);
+            bhFrac = Math.max(0.08, Math.min(1.0, capRh / 100.0));
             bxFrac = Math.max(0.0, Math.min(1.0 - bwFrac, capRx / 100.0));
             byFrac = Math.max(0.0, Math.min(1.0 - bhFrac, capRy / 100.0));
 
-            double sqSize = Math.min(bandPxW, Math.min(W, H));
-            double sqLeft = Math.max(0.0, Math.min(W - sqSize, bxFrac * W));
+            double bandPxW = bwFrac * W;
+            double bandPxH = bhFrac * H;
+            double sqSize = Math.min(Math.max(bandPxW, bandPxH), Math.min(W, H));
+            double sqLeft = Math.max(0.0, Math.min(W - sqSize, bxFrac * W + bandPxW / 2.0 - sqSize / 2.0));
             double sqTop = Math.max(0.0, Math.min(H - sqSize, byFrac * H + bandPxH / 2.0 - sqSize / 2.0));
 
             sxFrac = sqLeft / W;
@@ -1502,7 +1549,8 @@ public final class HudCaptureManager {
         int bh = Math.max(1, Math.min(H - by, (int) Math.round(bhFrac * H)));
 
         Bitmap bandCrop = Bitmap.createBitmap(fullBmp, bx, by, bw, bh);
-        Bitmap bandScaled = Bitmap.createScaledBitmap(bandCrop, 640, 320, true);
+        int bandOutH = capBand ? Math.max(160, Math.min(640, (int) Math.round(640.0 * bh / bw))) : 320;
+        Bitmap bandScaled = Bitmap.createScaledBitmap(bandCrop, 640, bandOutH, true);
         if (bandCrop != fullBmp && bandCrop != bandScaled && !bandCrop.isRecycled()) {
             bandCrop.recycle();
         }

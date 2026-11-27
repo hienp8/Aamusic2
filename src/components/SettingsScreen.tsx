@@ -154,6 +154,7 @@ export const SettingsScreen: React.FC = () => {
       capRx: 26,
       capRy: 23,
       capRw: 70,
+      capRh: 20,
     });
   };
 
@@ -353,7 +354,7 @@ export const SettingsScreen: React.FC = () => {
           )}
 
           <CheckRow
-            text="Chế độ 2 kiểu: Dải ngang 2:1 (thông báo) + Vuông 1:1 (Full)"
+            text="Chế độ 2 kiểu: Chữ nhật (thông báo) + Vuông 1:1 (Full)"
             checked={settings.capBand}
             onChange={(v) => updateSettings({ capBand: v })}
           />
@@ -382,7 +383,7 @@ export const SettingsScreen: React.FC = () => {
           {settings.capBand ? (
             <div className="flex flex-col gap-2 rounded-xl bg-white/[0.03] border border-white/[0.06] p-3">
               <p className="text-xs text-[#8B93A1] leading-relaxed">
-                Khung hồng (2:1) nằm giữa khung vuông cam (1:1). Khi phóng to hiện đủ ảnh vuông; khi thông báo thu nhỏ còn 1/2 sẽ giữ trọn dải hồng ở giữa.
+                Khung hồng (Chữ nhật) nằm giữa khung vuông cam (1:1). Khi phóng to hiện đủ ảnh vuông; khi thông báo thu nhỏ sẽ hiển thị vùng chữ nhật hồng.
               </p>
               <CropSlider
                 label="Trái"
@@ -404,6 +405,13 @@ export const SettingsScreen: React.FC = () => {
                 min={20}
                 max={100}
                 onChange={(v) => updateSettings({ capRw: v })}
+              />
+              <CropSlider
+                label="Cao"
+                value={settings.capRh ?? 20}
+                min={8}
+                max={100}
+                onChange={(v) => updateSettings({ capRh: v })}
               />
             </div>
           ) : (
@@ -469,7 +477,7 @@ export const SettingsScreen: React.FC = () => {
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <span className="w-3 h-2 rounded-sm border-2 border-[#FF3D81]" />
-                <span>Ngang 2:1 (Thu nhỏ 1/2)</span>
+                <span>Chữ nhật (Thông báo)</span>
               </span>
             </div>
 
@@ -492,20 +500,22 @@ export const SettingsScreen: React.FC = () => {
 
                 {settings.capBand ? (
                   (() => {
-                    const bw = settings.capRw;
-                    const bh = (bw / 2) * (9 / 16);
+                    const bw = Math.max(15, Math.min(100, settings.capRw));
+                    const bh = Math.max(8, Math.min(100, settings.capRh ?? 20));
                     const bx = Math.max(0, Math.min(100 - bw, settings.capRx));
                     const by = Math.max(0, Math.min(100 - bh, settings.capRy));
-                    const sqH = bw * (9 / 16);
+                    const sqW = Math.min(100, Math.max(bw, bh * (16 / 9)));
+                    const sqH = sqW * (9 / 16);
+                    const sx = Math.max(0, Math.min(100 - sqW, bx + bw / 2 - sqW / 2));
                     const sy = Math.max(0, Math.min(100 - sqH, by + bh / 2 - sqH / 2));
                     return (
                       <>
                         <div
                           className="absolute border-[2.5px] border-[#FF7A18] bg-[#FF7A18]/10 pointer-events-none"
                           style={{
-                            left: `${bx}%`,
+                            left: `${sx}%`,
                             top: `${sy}%`,
-                            width: `${bw}%`,
+                            width: `${sqW}%`,
                             height: `${sqH}%`,
                           }}
                         />
@@ -572,13 +582,13 @@ export const SettingsScreen: React.FC = () => {
                   {(capBandUrl || capArtUrl) && (
                     <div>
                       <p className="text-[11px] text-[#FF3D81] font-semibold mb-1">
-                        Kiểu 2: Ngang 2:1 (Thu nhỏ 1/2)
+                        Kiểu 2: Chữ nhật (Thông báo)
                       </p>
-                      <div className="w-full max-w-[220px] aspect-[2/1] rounded-xl overflow-hidden border border-[#FF3D81]/40">
+                      <div className="w-full max-w-[220px] rounded-xl overflow-hidden border border-[#FF3D81]/40 bg-[#090C14]">
                         <img
                           src={capBandUrl || capArtUrl!}
-                          alt="Half-height band HUD crop"
-                          className="w-full h-full object-cover"
+                          alt="Rectangular band HUD crop"
+                          className="w-full h-auto block"
                         />
                       </div>
                     </div>

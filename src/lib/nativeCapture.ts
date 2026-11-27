@@ -15,6 +15,7 @@ export interface CaptureConfigInput {
   capRx?: number;
   capRy?: number;
   capRw?: number;
+  capRh?: number;
   includeRaw?: boolean;
   intervalMs?: number;
   autoLaunch?: boolean;

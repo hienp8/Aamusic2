@@ -223,6 +223,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   capRx: 26,
   capRy: 23,
   capRw: 70,
+  capRh: 20,
 };
 
 export const prefsStore = {

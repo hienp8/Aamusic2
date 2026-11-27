@@ -111,6 +111,8 @@ public class AndroidAutoPlugin extends Plugin implements AutoBridge.Listener {
         snap.capRy = capRy != null ? capRy : 23.0;
         Double capRw = call.getDouble("capRw");
         snap.capRw = capRw != null ? capRw : 70.0;
+        Double capRh = call.getDouble("capRh");
+        snap.capRh = capRh != null ? capRh : 20.0;
         snap.fromFallback = false;
 
         AutoBridge.get().updatePlayback(snap);
