@@ -53,6 +53,7 @@ public class ScreenCapturePlugin extends Plugin {
         HudCaptureManager.get(getContext()).applyConfig(
                 call.getString("pkg"),
                 call.getBoolean("capBand"),
+                call.getBoolean("capCoolwalk"),
                 call.getBoolean("capPrivate"),
                 call.getDouble("capX"),
                 call.getDouble("capY"),

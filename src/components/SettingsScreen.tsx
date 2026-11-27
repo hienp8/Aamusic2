@@ -340,6 +340,11 @@ export const SettingsScreen: React.FC = () => {
             checked={settings.capBand}
             onChange={(v) => updateSettings({ capBand: v })}
           />
+          <CheckRow
+            text="Hiển thị rõ khi chia đôi màn hình cùng Google Maps (đưa hình tốc độ lên vùng thoáng phía trên chữ)"
+            checked={settings.capCoolwalk}
+            onChange={(v) => updateSettings({ capCoolwalk: v })}
+          />
 
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-[11px] text-[#8B93A1] mr-1">Cỡ nhanh:</span>

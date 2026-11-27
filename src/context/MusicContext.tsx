@@ -2739,6 +2739,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     (s: AppSettings, autoLaunch = false): CaptureConfigInput => ({
       pkg: s.capPkg || '',
       capBand: s.capBand,
+      capCoolwalk: s.capCoolwalk,
       capPrivate: s.capPrivate,
       capX: s.capX,
       capY: s.capY,
@@ -2761,10 +2762,10 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const w = Math.max(2, sourceCanvas.width);
       const h = Math.max(2, sourceCanvas.height);
 
-      const sqOut = document.createElement('canvas');
-      sqOut.width = 640;
-      sqOut.height = 640;
-      const sqCtx = sqOut.getContext('2d')!;
+      const rawSq = document.createElement('canvas');
+      rawSq.width = 640;
+      rawSq.height = 640;
+      const rawSqCtx = rawSq.getContext('2d')!;
 
       const bandOut = document.createElement('canvas');
       bandOut.width = 640;
@@ -2780,20 +2781,69 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const side = Math.max(32, Math.min(rw, w, h));
         const sqX = Math.max(0, Math.min(w - side, rx));
         const sqY = Math.max(0, Math.min(h - side, Math.floor(ry + rh / 2 - side / 2)));
-        sqCtx.drawImage(sourceCanvas, sqX, sqY, side, side, 0, 0, 640, 640);
+        rawSqCtx.drawImage(sourceCanvas, sqX, sqY, side, side, 0, 0, 640, 640);
         bandCtx.drawImage(sourceCanvas, rx, ry, rw, rh, 0, 0, 640, 320);
         setCapPixelInfo(`Vuông 1:1: ${side}×${side}px · Ngang 2:1 (1/2): ${rw}×${rh}px`);
       } else {
         const cw = Math.max(32, Math.min(w, h, Math.floor((w * s.capS) / 100)));
         const x0 = Math.max(0, Math.min(w - cw, Math.floor((w * s.capX) / 100)));
         const y0 = Math.max(0, Math.min(h - cw, Math.floor((h * s.capY) / 100)));
-        sqCtx.drawImage(sourceCanvas, x0, y0, cw, cw, 0, 0, 640, 640);
+        rawSqCtx.drawImage(sourceCanvas, x0, y0, cw, cw, 0, 0, 640, 640);
         const bh = Math.max(16, Math.floor(cw / 2));
         const by = Math.max(0, Math.min(h - bh, Math.floor(y0 + cw / 4)));
         bandCtx.drawImage(sourceCanvas, x0, by, cw, bh, 0, 0, 640, 320);
         setCapPixelInfo(`Vuông 1:1: ${cw}×${cw}px · Ngang 2:1 (1/2): ${cw}×${bh}px`);
       }
-      setCapArtUrl(sqOut.toDataURL('image/jpeg', 0.86));
+
+      let finalSq = rawSq;
+      if (s.capCoolwalk) {
+        const cwOut = document.createElement('canvas');
+        cwOut.width = 640;
+        cwOut.height = 640;
+        const c = cwOut.getContext('2d')!;
+        c.fillStyle = '#070B12';
+        c.fillRect(0, 0, 640, 640);
+        c.save();
+        c.globalAlpha = 0.28;
+        c.drawImage(rawSq, 0, 0, 640, 640);
+        c.restore();
+
+        const g = c.createLinearGradient(0, 190, 0, 640);
+        g.addColorStop(0, 'rgba(7,11,18,0.27)');
+        g.addColorStop(0.25, 'rgba(7,11,18,0.85)');
+        g.addColorStop(1, 'rgba(7,11,18,0.96)');
+        c.fillStyle = g;
+        c.fillRect(0, 190, 640, 450);
+
+        const x = 72;
+        const y = 10;
+        const bw = 516;
+        const bh = 248;
+        const r = 20;
+        c.save();
+        c.beginPath();
+        c.moveTo(x + r, y);
+        c.lineTo(x + bw - r, y);
+        c.quadraticCurveTo(x + bw, y, x + bw, y + r);
+        c.lineTo(x + bw, y + bh - r);
+        c.quadraticCurveTo(x + bw, y + bh, x + bw - r, y + bh);
+        c.lineTo(x + r, y + bh);
+        c.quadraticCurveTo(x, y + bh, x, y + bh - r);
+        c.lineTo(x, y + r);
+        c.quadraticCurveTo(x, y, x + r, y);
+        c.closePath();
+        c.clip();
+        c.filter = 'contrast(1.15) brightness(1.06) saturate(1.12)';
+        c.drawImage(bandOut, x, y, bw, bh);
+        c.restore();
+
+        c.strokeStyle = 'rgba(255,255,255,0.33)';
+        c.lineWidth = 2;
+        c.stroke();
+        finalSq = cwOut;
+      }
+
+      setCapArtUrl(finalSq.toDataURL('image/jpeg', 0.86));
       setCapBandUrl(bandOut.toDataURL('image/jpeg', 0.86));
     },
     []
@@ -2972,6 +3022,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       capPrivate: settings.capPrivate,
       capPkg: settings.capPkg,
       capBand: settings.capBand,
+      capCoolwalk: settings.capCoolwalk,
       capX: settings.capX,
       capY: settings.capY,
       capS: settings.capS,
@@ -2999,6 +3050,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     settings.capPrivate,
     settings.capPkg,
     settings.capBand,
+    settings.capCoolwalk,
     settings.capX,
     settings.capY,
     settings.capS,
@@ -3233,7 +3285,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         updateConfigTimerRef.current = null;
       }
     };
-  }, [settings.capBand, settings.capRx, settings.capRy, settings.capRw, settings.capX, settings.capY, settings.capS, capRunning, buildCaptureConfig]);
+  }, [settings.capBand, settings.capCoolwalk, settings.capRx, settings.capRy, settings.capRw, settings.capX, settings.capY, settings.capS, capRunning, buildCaptureConfig]);
 
   // Re-compute local crop preview cleanly on slider drag
   useEffect(() => {
@@ -3256,7 +3308,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       cancelled = true;
       window.cancelAnimationFrame(rafId);
     };
-  }, [settings.capBand, settings.capRx, settings.capRy, settings.capRw, settings.capX, settings.capY, settings.capS, renderPreviewCrop]);
+  }, [settings.capBand, settings.capCoolwalk, settings.capRx, settings.capRy, settings.capRw, settings.capX, settings.capY, settings.capS, renderPreviewCrop]);
 
   const stopCapture = useCallback(() => {
     if (isNativeAndroid()) {

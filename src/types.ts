@@ -130,6 +130,7 @@ export interface AppSettings {
   capY: number;
   capS: number;
   capBand: boolean;
+  capCoolwalk: boolean;
   capRx: number;
   capRy: number;
   capRw: number;

@@ -57,6 +57,7 @@ public final class AutoBridge {
         public boolean capPrivate = true;
         public String capPkg = "";
         public boolean capBand = true;
+        public boolean capCoolwalk = true;
         public double capX = 26;
         public double capY = 14;
         public double capS = 72;
@@ -253,6 +254,7 @@ public final class AutoBridge {
             String pkg,
             boolean capPrivate,
             boolean capBand,
+            boolean capCoolwalk,
             double capX,
             double capY,
             double capS,
@@ -265,6 +267,7 @@ public final class AutoBridge {
             state.capPrivate = capPrivate;
             if (pkg != null) state.capPkg = pkg;
             state.capBand = capBand;
+            state.capCoolwalk = capCoolwalk;
             state.capX = capX;
             state.capY = capY;
             state.capS = capS;
@@ -304,6 +307,7 @@ public final class AutoBridge {
         s.capPrivate = state.capPrivate;
         s.capPkg = state.capPkg;
         s.capBand = state.capBand;
+        s.capCoolwalk = state.capCoolwalk;
         s.capX = state.capX;
         s.capY = state.capY;
         s.capS = state.capS;
@@ -448,6 +452,7 @@ public final class AutoBridge {
             o.put("capPrivate", s.capPrivate);
             o.put("capPkg", s.capPkg);
             o.put("capBand", s.capBand);
+            o.put("capCoolwalk", s.capCoolwalk);
             o.put("capX", s.capX);
             o.put("capY", s.capY);
             o.put("capS", s.capS);
@@ -507,6 +512,7 @@ public final class AutoBridge {
                         state.capPrivate = o.optBoolean("capPrivate", true);
                         state.capPkg = o.optString("capPkg", "");
                         state.capBand = o.optBoolean("capBand", true);
+                        state.capCoolwalk = o.optBoolean("capCoolwalk", true);
                         state.capX = o.optDouble("capX", 26);
                         state.capY = o.optDouble("capY", 14);
                         state.capS = o.optDouble("capS", 72);
