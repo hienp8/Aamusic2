@@ -60,7 +60,7 @@ public class ScreenCapturePlugin extends Plugin {
                 call.getDouble("capRx"),
                 call.getDouble("capRy"),
                 call.getDouble("capRw"),
-                call.getDouble("capRh"),
+                call.getDouble("capBandPos"),
                 call.getBoolean("includeRaw"),
                 call.getInt("intervalMs")
         );

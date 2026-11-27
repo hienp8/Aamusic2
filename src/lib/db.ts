@@ -221,9 +221,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   capS: 72,
   capBand: true,
   capRx: 26,
-  capRy: 23,
+  capRy: 14,
   capRw: 70,
-  capRh: 20,
+  capBandPos: 50,
 };
 
 export const prefsStore = {

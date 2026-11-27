@@ -2746,7 +2746,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       capRx: s.capRx,
       capRy: s.capRy,
       capRw: s.capRw,
-      capRh: s.capRh ?? 20,
+      capBandPos: s.capBandPos ?? 50,
       includeRaw: true,
       intervalMs: 900,
       autoLaunch,
@@ -2774,17 +2774,16 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       const s = settingsRef.current;
       if (s.capBand) {
-        const rw = Math.max(32, Math.min(w, Math.floor((w * s.capRw) / 100)));
-        const rx = Math.max(0, Math.min(w - rw, Math.floor((w * s.capRx) / 100)));
-        const rh = Math.max(24, Math.min(h, Math.floor((h * (s.capRh ?? 20)) / 100)));
-        const ry = Math.max(0, Math.min(h - rh, Math.floor((h * s.capRy) / 100)));
-        const side = Math.max(32, Math.min(Math.max(rw, rh), w, h));
-        const sqX = Math.max(0, Math.min(w - side, Math.floor(rx + rw / 2 - side / 2)));
-        const sqY = Math.max(0, Math.min(h - side, Math.floor(ry + rh / 2 - side / 2)));
+        const side = Math.max(32, Math.min(w, h, Math.floor((w * s.capRw) / 100)));
+        const sqX = Math.max(0, Math.min(w - side, Math.floor((w * s.capRx) / 100)));
+        const sqY = Math.max(0, Math.min(h - side, Math.floor((h * s.capRy) / 100)));
+        const bh = Math.max(16, Math.floor(side / 2));
+        const posFrac = Math.max(0, Math.min(100, s.capBandPos ?? 50)) / 100;
+        const by = Math.max(0, Math.min(h - bh, Math.round(sqY + (side - bh) * posFrac)));
         sqCtx.drawImage(sourceCanvas, sqX, sqY, side, side, 0, 0, 640, 640);
-        bandOut.height = Math.max(160, Math.min(640, Math.round((640 * rh) / rw)));
-        bandCtx.drawImage(sourceCanvas, rx, ry, rw, rh, 0, 0, 640, bandOut.height);
-        setCapPixelInfo(`Vuông 1:1: ${side}×${side}px · Chữ nhật: ${rw}×${rh}px`);
+        bandOut.height = 320;
+        bandCtx.drawImage(sourceCanvas, sqX, by, side, bh, 0, 0, 640, 320);
+        setCapPixelInfo(`Vuông 1:1: ${side}×${side}px · Ngang 2:1 (1/2): ${side}×${bh}px`);
       } else {
         const cw = Math.max(32, Math.min(w, h, Math.floor((w * s.capS) / 100)));
         const x0 = Math.max(0, Math.min(w - cw, Math.floor((w * s.capX) / 100)));
@@ -2814,7 +2813,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       else if (ev.ok === false && ev.mode === 'stopped') setCapRunning(false);
       if (ev.squareWidthPx && ev.bandWidthPx && ev.bandHeightPx) {
         setCapPixelInfo(
-          `Vuông 1:1: ${ev.squareWidthPx}×${ev.squareWidthPx}px · Chữ nhật: ${ev.bandWidthPx}×${ev.bandHeightPx}px`
+          `Vuông 1:1: ${ev.squareWidthPx}×${ev.squareWidthPx}px · Ngang 2:1 (1/2): ${ev.bandWidthPx}×${ev.bandHeightPx}px`
         );
       }
     });
@@ -2981,7 +2980,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       capRx: settings.capRx,
       capRy: settings.capRy,
       capRw: settings.capRw,
-      capRh: settings.capRh ?? 20,
+      capBandPos: settings.capBandPos ?? 50,
     }).catch(() => {});
   }, [
     current,
@@ -3009,7 +3008,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     settings.capRx,
     settings.capRy,
     settings.capRw,
-    settings.capRh,
+    settings.capBandPos,
     getTitle,
     getArtist,
     getAlbum,
@@ -3238,7 +3237,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         updateConfigTimerRef.current = null;
       }
     };
-  }, [settings.capBand, settings.capRx, settings.capRy, settings.capRw, settings.capRh, settings.capX, settings.capY, settings.capS, capRunning, buildCaptureConfig]);
+  }, [settings.capBand, settings.capRx, settings.capRy, settings.capRw, settings.capBandPos, settings.capX, settings.capY, settings.capS, capRunning, buildCaptureConfig]);
 
   // Re-compute local crop preview cleanly on slider drag
   useEffect(() => {
@@ -3261,7 +3260,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       cancelled = true;
       window.cancelAnimationFrame(rafId);
     };
-  }, [settings.capBand, settings.capRx, settings.capRy, settings.capRw, settings.capRh, settings.capX, settings.capY, settings.capS, renderPreviewCrop]);
+  }, [settings.capBand, settings.capRx, settings.capRy, settings.capRw, settings.capBandPos, settings.capX, settings.capY, settings.capS, renderPreviewCrop]);
 
   const stopCapture = useCallback(() => {
     if (isNativeAndroid()) {

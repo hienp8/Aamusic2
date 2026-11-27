@@ -120,9 +120,9 @@ public final class HudCaptureManager {
     private volatile double capY = 14;
     private volatile double capS = 72;
     private volatile double capRx = 26;
-    private volatile double capRy = 23;
+    private volatile double capRy = 14;
     private volatile double capRw = 70;
-    private volatile double capRh = 20;
+    private volatile double capBandPos = 50;
     private volatile boolean includeRaw = true;
     private volatile int intervalMs = 900;
     private volatile boolean launchedTargetThisSession = false;
@@ -171,7 +171,7 @@ public final class HudCaptureManager {
         this.capRx = clampDouble(st.capRx, 0.0, 100.0);
         this.capRy = clampDouble(st.capRy, 0.0, 100.0);
         this.capRw = clampDouble(st.capRw, 10.0, 100.0);
-        this.capRh = clampDouble(st.capRh, 8.0, 100.0);
+        this.capBandPos = clampDouble(st.capBandPos, 0.0, 100.0);
     }
 
     public void applyConfig(
@@ -184,7 +184,7 @@ public final class HudCaptureManager {
             Double rx,
             Double ry,
             Double rw,
-            Double rh,
+            Double bandPos,
             Boolean raw,
             Integer iv
     ) {
@@ -196,13 +196,13 @@ public final class HudCaptureManager {
         if (rx != null) capRx = clampDouble(rx, 0.0, 100.0);
         if (ry != null) capRy = clampDouble(ry, 0.0, 100.0);
         if (rw != null) capRw = clampDouble(rw, 10.0, 100.0);
-        if (rh != null) capRh = clampDouble(rh, 8.0, 100.0);
+        if (bandPos != null) capBandPos = clampDouble(bandPos, 0.0, 100.0);
         if (raw != null) includeRaw = raw;
         if (iv != null) intervalMs = Math.max(600, Math.min(5000, iv));
         if (pkg != null) activePkg = pkg.trim();
 
         AutoBridge.get().saveHudConfig(
-                activePkg, capPrivate, capBand, capX, capY, capS, capRx, capRy, capRw, capRh
+                activePkg, capPrivate, capBand, capX, capY, capS, capRx, capRy, capRw, capBandPos
         );
     }
 
@@ -1499,21 +1499,22 @@ public final class HudCaptureManager {
         double bxFrac, byFrac, bwFrac, bhFrac;
 
         if (capBand) {
-            bwFrac = Math.max(0.15, Math.min(1.0, capRw / 100.0));
-            bhFrac = Math.max(0.08, Math.min(1.0, capRh / 100.0));
-            bxFrac = Math.max(0.0, Math.min(1.0 - bwFrac, capRx / 100.0));
-            byFrac = Math.max(0.0, Math.min(1.0 - bhFrac, capRy / 100.0));
-
-            double bandPxW = bwFrac * W;
-            double bandPxH = bhFrac * H;
-            double sqSize = Math.min(Math.max(bandPxW, bandPxH), Math.min(W, H));
-            double sqLeft = Math.max(0.0, Math.min(W - sqSize, bxFrac * W + bandPxW / 2.0 - sqSize / 2.0));
-            double sqTop = Math.max(0.0, Math.min(H - sqSize, byFrac * H + bandPxH / 2.0 - sqSize / 2.0));
+            double sideFracW = Math.max(0.15, Math.min(1.0, capRw / 100.0));
+            double sqSize = Math.min(sideFracW * W, (double) H);
+            double sqLeft = Math.max(0.0, Math.min(W - sqSize, (capRx / 100.0) * W));
+            double sqTop = Math.max(0.0, Math.min(H - sqSize, (capRy / 100.0) * H));
 
             sxFrac = sqLeft / W;
             syFrac = sqTop / H;
             swFrac = sqSize / W;
             shFrac = sqSize / H;
+
+            double bandH = sqSize / 2.0;
+            double posFrac = clampDouble(capBandPos / 100.0, 0.0, 1.0);
+            bwFrac = sqSize / W;
+            bhFrac = bandH / H;
+            bxFrac = sxFrac;
+            byFrac = (sqTop + (sqSize - bandH) * posFrac) / H;
         } else {
             double sideFracW = Math.max(0.15, Math.min(1.0, capS / 100.0));
             double sqSize = Math.min(sideFracW * W, (double) H);
@@ -1549,8 +1550,7 @@ public final class HudCaptureManager {
         int bh = Math.max(1, Math.min(H - by, (int) Math.round(bhFrac * H)));
 
         Bitmap bandCrop = Bitmap.createBitmap(fullBmp, bx, by, bw, bh);
-        int bandOutH = capBand ? Math.max(160, Math.min(640, (int) Math.round(640.0 * bh / bw))) : 320;
-        Bitmap bandScaled = Bitmap.createScaledBitmap(bandCrop, 640, bandOutH, true);
+        Bitmap bandScaled = Bitmap.createScaledBitmap(bandCrop, 640, 320, true);
         if (bandCrop != fullBmp && bandCrop != bandScaled && !bandCrop.isRecycled()) {
             bandCrop.recycle();
         }

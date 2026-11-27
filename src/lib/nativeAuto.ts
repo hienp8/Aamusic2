@@ -59,7 +59,7 @@ export interface AndroidAutoPluginInterface {
     capRx?: number;
     capRy?: number;
     capRw?: number;
-    capRh?: number;
+    capBandPos?: number;
   }): Promise<void>;
   syncLibrary(opts: {
     tracks: Array<{

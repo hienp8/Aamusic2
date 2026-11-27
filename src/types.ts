@@ -133,5 +133,5 @@ export interface AppSettings {
   capRx: number;
   capRy: number;
   capRw: number;
-  capRh: number;
+  capBandPos: number;
 }

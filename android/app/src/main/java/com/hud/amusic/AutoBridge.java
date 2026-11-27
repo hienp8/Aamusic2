@@ -61,9 +61,9 @@ public final class AutoBridge {
         public double capY = 14;
         public double capS = 72;
         public double capRx = 26;
-        public double capRy = 23;
+        public double capRy = 14;
         public double capRw = 70;
-        public double capRh = 20;
+        public double capBandPos = 50;
         public boolean fromFallback = false;
     }
 
@@ -260,7 +260,7 @@ public final class AutoBridge {
             double capRx,
             double capRy,
             double capRw,
-            double capRh
+            double capBandPos
     ) {
         StateSnapshot snap;
         synchronized (stateLock) {
@@ -273,7 +273,7 @@ public final class AutoBridge {
             state.capRx = capRx;
             state.capRy = capRy;
             state.capRw = capRw;
-            state.capRh = capRh;
+            state.capBandPos = capBandPos;
             snap = copyStateLocked();
         }
         if (appContext != null) {
@@ -313,7 +313,7 @@ public final class AutoBridge {
         s.capRx = state.capRx;
         s.capRy = state.capRy;
         s.capRw = state.capRw;
-        s.capRh = state.capRh;
+        s.capBandPos = state.capBandPos;
         s.fromFallback = state.fromFallback;
         return s;
     }
@@ -458,7 +458,7 @@ public final class AutoBridge {
             o.put("capRx", s.capRx);
             o.put("capRy", s.capRy);
             o.put("capRw", s.capRw);
-            o.put("capRh", s.capRh);
+            o.put("capBandPos", s.capBandPos);
             SharedPreferences sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
             sp.edit().putString(KEY_STATE_JSON, o.toString()).apply();
         } catch (Exception ignored) {
@@ -516,9 +516,9 @@ public final class AutoBridge {
                         state.capY = o.optDouble("capY", 14);
                         state.capS = o.optDouble("capS", 72);
                         state.capRx = o.optDouble("capRx", 26);
-                        state.capRy = o.optDouble("capRy", 23);
+                        state.capRy = o.optDouble("capRy", 14);
                         state.capRw = o.optDouble("capRw", 70);
-                        state.capRh = o.optDouble("capRh", 20);
+                        state.capBandPos = o.optDouble("capBandPos", 50);
                     }
                 }
             }
