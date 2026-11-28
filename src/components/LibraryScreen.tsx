@@ -35,14 +35,12 @@ import {
   Art,
   EmptyHint,
   GradBtn,
-  IconPause,
-  IconPlay,
-  IconSkip,
   Pill,
   PlayingBars,
   ScreenHeader,
   SoftBtn,
 } from './UiPrimitives';
+export { MiniPlayer } from './UiPrimitives';
 
 const SUB_TABS: Array<{ label: string; icon: React.ReactNode }> = [
   { label: 'Bài hát', icon: <Music size={14} /> },
@@ -92,7 +90,8 @@ const SongRow: React.FC<{
     if (!btn) return;
     const rect = btn.getBoundingClientRect();
     const mh = menuRef.current?.offsetHeight || 310;
-    const bottomReserve = current ? 72 : 16;
+    const isDesktop = window.innerWidth >= 768;
+    const bottomReserve = current ? (isDesktop ? 84 : 132) : isDesktop ? 16 : 72;
     const spaceBelow = window.innerHeight - rect.bottom - bottomReserve;
     const spaceAbove = rect.top - 12;
     const openUp = spaceBelow < mh + 8 && spaceAbove > spaceBelow;
@@ -104,9 +103,9 @@ const SongRow: React.FC<{
       const top = Math.max(12, rect.top - usedH - 6);
       setMenuStyle({ top, right, maxH });
     } else {
-      const maxH = Math.max(160, window.innerHeight - rect.bottom - 18);
+      const maxH = Math.max(160, window.innerHeight - rect.bottom - bottomReserve);
       const usedH = Math.min(mh, maxH);
-      const top = Math.max(12, Math.min(rect.bottom + 6, window.innerHeight - usedH - 12));
+      const top = Math.max(12, Math.min(rect.bottom + 6, window.innerHeight - usedH - bottomReserve));
       setMenuStyle({ top, right, maxH });
     }
   };
@@ -316,15 +315,44 @@ const SongList: React.FC<{
   header: boolean;
   playlistName?: string | null;
   alpha?: boolean;
-}> = ({ list, header, playlistName = null, alpha = false }) => {
-  const { playList, playShuffled, getTitle, handleListScroll } = useMusic();
+  listKey?: string;
+  disableAutoScroll?: boolean;
+}> = ({ list, header, playlistName = null, alpha = false, listKey = 'default', disableAutoScroll = false }) => {
+  const { current, playList, playShuffled, getTitle, handleListScroll } = useMusic();
   const scrollRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const lastScrolledKeyRef = useRef<string>('');
+  const prevCurIdRef = useRef<string | undefined>(current?.id);
 
   const letters = useMemo(() => {
     if (!alpha) return [];
     return alphaIndex(list.map((s) => getTitle(s)));
   }, [alpha, list, getTitle]);
+
+  useEffect(() => {
+    if (disableAutoScroll) return;
+    const curId = current?.id;
+    const keyChanged = lastScrolledKeyRef.current !== listKey;
+    const songChanged = prevCurIdRef.current !== curId;
+    prevCurIdRef.current = curId;
+    if (!curId) {
+      if (keyChanged) lastScrolledKeyRef.current = listKey;
+      return;
+    }
+    const curIdx = list.findIndex((s) => s.id === curId);
+    if (curIdx < 0) {
+      if (keyChanged && list.length > 0) lastScrolledKeyRef.current = listKey;
+      return;
+    }
+    if (!keyChanged && !songChanged) return;
+    lastScrolledKeyRef.current = listKey;
+    const behavior: ScrollBehavior = keyChanged ? 'auto' : 'smooth';
+    const block: ScrollLogicalPosition = keyChanged ? 'center' : 'nearest';
+    const raf = window.requestAnimationFrame(() => {
+      itemRefs.current[curIdx]?.scrollIntoView({ block, behavior });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [list, listKey, current?.id, disableAutoScroll]);
 
   if (list.length === 0) {
     return (
@@ -372,15 +400,27 @@ const GroupList: React.FC<{
   groups: Record<string, Song[]>;
   onOpen: (name: string) => void;
 }> = ({ groups, onOpen }) => {
-  const { handleListScroll } = useMusic();
+  const { current, isPlaying, handleListScroll } = useMusic();
   const scrollRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const didInitialScrollRef = useRef(false);
 
   const keys = useMemo(
     () => Object.keys(groups).sort((a, b) => sortKey(a).localeCompare(sortKey(b))),
     [groups]
   );
   const letters = useMemo(() => alphaIndex(keys), [keys]);
+
+  useEffect(() => {
+    if (didInitialScrollRef.current || !current?.id || keys.length === 0) return;
+    const idx = keys.findIndex((k) => groups[k]?.some((s) => s.id === current.id));
+    if (idx < 0) return;
+    didInitialScrollRef.current = true;
+    const raf = window.requestAnimationFrame(() => {
+      itemRefs.current[idx]?.scrollIntoView({ block: 'center', behavior: 'auto' });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [keys, groups, current?.id]);
 
   if (keys.length === 0) {
     return <EmptyHint text="Không có mục nào." />;
@@ -396,23 +436,31 @@ const GroupList: React.FC<{
         itemRefs.current[idx]?.scrollIntoView({ block: 'start' });
       }}
     >
-      {keys.map((k, i) => (
-        <button
-          key={k}
-          ref={(el) => {
-            itemRefs.current[i] = el;
-          }}
-          type="button"
-          onClick={() => onOpen(k)}
-          className="w-full flex items-center gap-3.5 px-4 py-2 text-left hover:bg-white/[0.04] rounded-xl cursor-pointer transition-colors"
-        >
-          <Art song={groups[k]?.[0]} className="w-12 h-12" radius="rounded-xl" />
-          <div className="min-w-0 flex-1">
-            <p className="text-sm font-semibold text-white truncate">{k}</p>
-            <p className="text-xs text-[#8B93A1] tabular-nums">{groups[k]?.length ?? 0} bài</p>
-          </div>
-        </button>
-      ))}
+      {keys.map((k, i) => {
+        const hasCur = Boolean(current?.id && groups[k]?.some((s) => s.id === current.id));
+        return (
+          <button
+            key={k}
+            ref={(el) => {
+              itemRefs.current[i] = el;
+            }}
+            type="button"
+            onClick={() => onOpen(k)}
+            className={`w-full flex items-center gap-3.5 px-4 py-2 text-left rounded-xl cursor-pointer transition-colors ${
+              hasCur ? 'bg-[#FF7A18]/10' : 'hover:bg-white/[0.04]'
+            }`}
+          >
+            <Art song={groups[k]?.[0]} className="w-12 h-12" radius="rounded-xl" />
+            <div className="min-w-0 flex-1">
+              <p className={`text-sm font-semibold truncate ${hasCur ? 'text-[#FF7A18]' : 'text-white'}`}>
+                {k}
+              </p>
+              <p className="text-xs text-[#8B93A1] tabular-nums">{groups[k]?.length ?? 0} bài</p>
+            </div>
+            {hasCur && isPlaying && <PlayingBars />}
+          </button>
+        );
+      })}
     </AlphabetScrollContainer>
   );
 };
@@ -420,6 +468,8 @@ const GroupList: React.FC<{
 const FolderTab: React.FC<{ onOpenFolder: (dir: string) => void }> = ({ onOpenFolder }) => {
   const {
     songs,
+    current,
+    isPlaying,
     lists,
     unhideAll,
     removeFolder,
@@ -450,7 +500,7 @@ const FolderTab: React.FC<{ onOpenFolder: (dir: string) => void }> = ({ onOpenFo
   return (
     <div
       onScroll={(e) => handleListScroll(e.currentTarget)}
-      className="flex-1 overflow-y-auto pb-40"
+      className="flex-1 overflow-y-auto pb-6"
     >
       <input
         ref={folderInputRef}
@@ -530,10 +580,13 @@ const FolderTab: React.FC<{ onOpenFolder: (dir: string) => void }> = ({ onOpenFo
         dirs.map((dir) => {
           const name = dir.split('/').filter(Boolean).pop() || dir;
           const count = groups[dir]?.length ?? 0;
+          const hasCur = Boolean(current?.id && groups[dir]?.some((s) => s.id === current.id));
           return (
             <div
               key={dir}
-              className="flex items-center gap-2 px-4 py-1.5 hover:bg-white/[0.04] rounded-xl transition-colors"
+              className={`flex items-center gap-2 px-4 py-1.5 rounded-xl transition-colors ${
+                hasCur ? 'bg-[#FF7A18]/10' : 'hover:bg-white/[0.04]'
+              }`}
             >
               <button
                 type="button"
@@ -544,11 +597,14 @@ const FolderTab: React.FC<{ onOpenFolder: (dir: string) => void }> = ({ onOpenFo
                   <Folder size={20} />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <p className="text-sm font-semibold text-white truncate">{name}</p>
+                  <p className={`text-sm font-semibold truncate ${hasCur ? 'text-[#FF7A18]' : 'text-white'}`}>
+                    {name}
+                  </p>
                   <p className="text-xs text-[#8B93A1] truncate tabular-nums">
                     {count} bài · {dir}
                   </p>
                 </div>
+                {hasCur && isPlaying && <PlayingBars />}
               </button>
               <button
                 type="button"
@@ -616,80 +672,11 @@ const FolderTab: React.FC<{ onOpenFolder: (dir: string) => void }> = ({ onOpenFo
   );
 };
 
-export const MiniPlayer: React.FC = () => {
-  const {
-    current,
-    isPlaying,
-    positionMs,
-    durationMs,
-    setScreen,
-    getTitle,
-    getArtist,
-    togglePlay,
-    playNextTrack,
-    playPrevTrack,
-  } = useMusic();
-
-  if (!current) return null;
-  const frac = durationMs > 0 ? Math.max(0, Math.min(100, (positionMs / durationMs) * 100)) : 0;
-
-  return (
-    <div className="fixed bottom-[64px] md:bottom-3 left-0 right-0 z-20 px-3 sm:px-4 max-w-5xl mx-auto pointer-events-none">
-      <div className="pointer-events-auto w-full rounded-2xl bg-[#161B27]/95 backdrop-blur-xl border border-white/[0.12] shadow-2xl overflow-hidden">
-        <div className="flex items-center p-2 gap-2.5">
-          <button
-            type="button"
-            onClick={() => setScreen(0)}
-            className="flex items-center gap-2.5 flex-1 min-w-0 text-left cursor-pointer"
-          >
-            <Art song={current} className="w-11 h-11" radius="rounded-xl" />
-            <div className="min-w-0 flex-1">
-              <p className="text-sm font-semibold text-white truncate">{getTitle(current)}</p>
-              <p className="text-xs text-[#8B93A1] truncate">{getArtist(current)}</p>
-            </div>
-          </button>
-          <button
-            type="button"
-            aria-label="Bài trước"
-            onClick={playPrevTrack}
-            className="w-10 h-10 rounded-xl hover:bg-white/[0.08] flex items-center justify-center active:scale-90 transition-all cursor-pointer"
-          >
-            <IconSkip next={false} color="#FFFFFF" size={18} />
-          </button>
-          <button
-            type="button"
-            aria-label={isPlaying ? 'Tạm dừng' : 'Phát'}
-            onClick={togglePlay}
-            className="w-10 h-10 rounded-xl bg-white/[0.1] hover:bg-white/[0.16] flex items-center justify-center active:scale-90 transition-all cursor-pointer"
-          >
-            {isPlaying ? <IconPause color="#FFFFFF" size={18} /> : <IconPlay color="#FFFFFF" size={18} />}
-          </button>
-          <button
-            type="button"
-            aria-label="Bài tiếp"
-            onClick={playNextTrack}
-            className="w-10 h-10 rounded-xl hover:bg-white/[0.08] flex items-center justify-center active:scale-90 transition-all cursor-pointer"
-          >
-            <IconSkip next={true} color="#FFFFFF" size={18} />
-          </button>
-        </div>
-        <div className="w-full h-[2.5px] bg-white/[0.06]">
-          <div
-            className="h-full"
-            style={{
-              width: `${frac}%`,
-              background: 'linear-gradient(90deg, #FF7A18, #FF3D81)',
-            }}
-          />
-        </div>
-      </div>
-    </div>
-  );
-};
-
 export const LibraryScreen: React.FC = () => {
   const {
     songs,
+    current,
+    isPlaying,
     streams,
     lists,
     libraryMsg,
@@ -839,7 +826,12 @@ export const LibraryScreen: React.FC = () => {
                 <span>Xoá playlist</span>
               </SoftBtn>
             </div>
-            <SongList list={songsOfPlaylist(filter.value)} header={true} playlistName={filter.value} />
+            <SongList
+              list={songsOfPlaylist(filter.value)}
+              header={true}
+              playlistName={filter.value}
+              listKey={`pl:${filter.value}`}
+            />
           </>
         ) : filter ? (
           <>
@@ -865,10 +857,17 @@ export const LibraryScreen: React.FC = () => {
               })}
               header={true}
               alpha={true}
+              listKey={`${filter.kind}:${filter.value}`}
             />
           </>
         ) : sub === 0 ? (
-          <SongList list={sorted.filter(match)} header={true} alpha={true} />
+          <SongList
+            list={sorted.filter(match)}
+            header={true}
+            alpha={true}
+            listKey="sub:0"
+            disableAutoScroll={Boolean(q)}
+          />
         ) : sub === 1 ? (
           <OnlineMusicPanel />
         ) : sub === 2 ? (
@@ -882,13 +881,18 @@ export const LibraryScreen: React.FC = () => {
                 text="Chưa có bài yêu thích. Chạm biểu tượng trái tim ở màn hình Đang phát hoặc trong danh sách bài hát."
               />
             ) : (
-              <SongList list={fav} header={true} />
+              <SongList
+                list={fav}
+                header={true}
+                listKey="sub:3"
+                disableAutoScroll={Boolean(q)}
+              />
             );
           })()
         ) : sub === 4 ? (
           <div
             onScroll={(e) => handleListScroll(e.currentTarget)}
-            className="flex-1 overflow-y-auto pb-40"
+            className="flex-1 overflow-y-auto pb-6"
           >
             <div className="p-4">
               <GradBtn onClick={() => setCreatingPlaylist(true)}>
@@ -901,25 +905,33 @@ export const LibraryScreen: React.FC = () => {
                 Chưa có playlist. Thêm bài qua menu ⋮ của từng bài.
               </p>
             ) : (
-              Object.entries(lists.playlists).map(([name, ids]) => (
-                <button
-                  key={name}
-                  type="button"
-                  onClick={() => setFilter({ kind: 'pl', value: name })}
-                  className="w-full flex items-center gap-3.5 px-4 py-2 text-left hover:bg-white/[0.04] rounded-xl cursor-pointer transition-colors"
-                >
-                  <div
-                    className="w-12 h-12 rounded-xl flex items-center justify-center text-white shrink-0"
-                    style={{ background: 'linear-gradient(135deg, #FF7A18, #FF3D81)' }}
+              Object.entries(lists.playlists).map(([name, ids]) => {
+                const hasCur = Boolean(current?.id && ids.includes(current.id));
+                return (
+                  <button
+                    key={name}
+                    type="button"
+                    onClick={() => setFilter({ kind: 'pl', value: name })}
+                    className={`w-full flex items-center gap-3.5 px-4 py-2 text-left rounded-xl cursor-pointer transition-colors ${
+                      hasCur ? 'bg-[#FF7A18]/10' : 'hover:bg-white/[0.04]'
+                    }`}
                   >
-                    <ListMusic size={20} />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm font-semibold text-white truncate">{name}</p>
-                    <p className="text-xs text-[#8B93A1] tabular-nums">{ids.length} bài</p>
-                  </div>
-                </button>
-              ))
+                    <div
+                      className="w-12 h-12 rounded-xl flex items-center justify-center text-white shrink-0"
+                      style={{ background: 'linear-gradient(135deg, #FF7A18, #FF3D81)' }}
+                    >
+                      <ListMusic size={20} />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className={`text-sm font-semibold truncate ${hasCur ? 'text-[#FF7A18]' : 'text-white'}`}>
+                        {name}
+                      </p>
+                      <p className="text-xs text-[#8B93A1] tabular-nums">{ids.length} bài</p>
+                    </div>
+                    {hasCur && isPlaying && <PlayingBars />}
+                  </button>
+                );
+              })
             )}
           </div>
         ) : sub === 5 ? (
@@ -932,11 +944,9 @@ export const LibraryScreen: React.FC = () => {
             text="Chưa có radio. Thêm ở Cài đặt (mỗi dòng: Tên|URL)."
           />
         ) : (
-          <SongList list={streams} header={false} />
+          <SongList list={streams} header={false} listKey="sub:7" />
         )}
       </div>
-
-      <MiniPlayer />
     </div>
   );
 };

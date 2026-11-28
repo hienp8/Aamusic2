@@ -559,7 +559,7 @@ export const OnlineMusicPanel: React.FC = () => {
       {/* Main Content Area: Search Results / Opened Playlist / Suggested Playlists & Charts */}
       <div
         onScroll={(e) => handleListScroll(e.currentTarget)}
-        className="flex-1 min-h-0 overflow-y-auto px-2 pb-40"
+        className="flex-1 min-h-0 overflow-y-auto px-2 pb-6"
       >
         {searching ? (
           <div className="flex flex-col items-center justify-center gap-3 py-16 text-[#8B93A1]">

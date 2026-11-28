@@ -443,14 +443,14 @@ export const AlphabetScrollContainer: React.FC<{
     <div className="relative flex-1 min-h-0 flex flex-col">
       <div
         ref={scrollRef}
-        className={`flex-1 overflow-y-auto pb-40 ${showLetters ? 'pr-7' : 'pr-1'}`}
+        className={`flex-1 overflow-y-auto pb-6 ${showLetters ? 'pr-7' : 'pr-1'}`}
       >
         {children}
       </div>
 
       {itemCount >= 20 && (
         <div
-          className="absolute right-0.5 top-2 bottom-28 w-1.5 pointer-events-none"
+          className="absolute right-0.5 top-2 bottom-4 w-1.5 pointer-events-none"
           aria-hidden="true"
         >
           <div
@@ -497,6 +497,90 @@ export const AlphabetScrollContainer: React.FC<{
           </div>
         </div>
       )}
+    </div>
+  );
+};
+
+// ---------------- Persistent Global Mini Player ----------------
+
+export const MiniPlayer: React.FC = () => {
+  const {
+    current,
+    isPlaying,
+    positionMs,
+    durationMs,
+    setScreen,
+    getTitle,
+    getArtist,
+    togglePlay,
+    playNextTrack,
+    playPrevTrack,
+  } = useMusic();
+
+  if (!current) return null;
+  const frac = durationMs > 0 ? Math.max(0, Math.min(100, (positionMs / durationMs) * 100)) : 0;
+
+  return (
+    <div className="shrink-0 z-20 px-2.5 sm:px-4 pt-1.5 pb-1.5 md:pb-3 w-full max-w-5xl mx-auto">
+      <div className="w-full rounded-2xl bg-[#161B27]/95 backdrop-blur-xl border border-white/[0.12] shadow-[0_10px_30px_rgba(0,0,0,0.5)] overflow-hidden">
+        <div className="flex items-center px-2 py-1.5 gap-2">
+          <button
+            type="button"
+            onClick={() => setScreen(0)}
+            className="flex items-center gap-2.5 flex-1 min-w-0 text-left cursor-pointer"
+          >
+            <div className="relative shrink-0">
+              <Art song={current} className="w-10 h-10" radius="rounded-xl" />
+              {isPlaying && (
+                <div className="absolute inset-0 rounded-xl bg-black/45 flex items-center justify-center">
+                  <PlayingBars />
+                </div>
+              )}
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="text-[13px] sm:text-sm font-semibold text-white truncate">
+                {getTitle(current)}
+              </p>
+              <p className="text-[11px] sm:text-xs text-[#8B93A1] truncate">
+                {getArtist(current)}
+              </p>
+            </div>
+          </button>
+          <button
+            type="button"
+            aria-label="Bài trước"
+            onClick={playPrevTrack}
+            className="w-9 h-9 rounded-xl hover:bg-white/[0.08] flex items-center justify-center active:scale-90 transition-all cursor-pointer shrink-0"
+          >
+            <IconSkip next={false} color="#FFFFFF" size={17} />
+          </button>
+          <button
+            type="button"
+            aria-label={isPlaying ? 'Tạm dừng' : 'Phát'}
+            onClick={togglePlay}
+            className="w-9 h-9 rounded-xl bg-white/[0.1] hover:bg-white/[0.16] flex items-center justify-center active:scale-90 transition-all cursor-pointer shrink-0"
+          >
+            {isPlaying ? <IconPause color="#FFFFFF" size={17} /> : <IconPlay color="#FFFFFF" size={17} />}
+          </button>
+          <button
+            type="button"
+            aria-label="Bài tiếp"
+            onClick={playNextTrack}
+            className="w-9 h-9 rounded-xl hover:bg-white/[0.08] flex items-center justify-center active:scale-90 transition-all cursor-pointer shrink-0"
+          >
+            <IconSkip next={true} color="#FFFFFF" size={17} />
+          </button>
+        </div>
+        <div className="w-full h-[2.5px] bg-white/[0.06]">
+          <div
+            className="h-full transition-[width] duration-200"
+            style={{
+              width: `${frac}%`,
+              background: 'linear-gradient(90deg, #FF7A18, #FF3D81)',
+            }}
+          />
+        </div>
+      </div>
     </div>
   );
 };

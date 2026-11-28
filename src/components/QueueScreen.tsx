@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { ChevronDown, ChevronUp, ListMusic, Trash2, X } from 'lucide-react';
 import { useMusic } from '../context/MusicContext';
 import { Art, EmptyHint, PlayingBars, ScreenHeader, SoftBtn } from './UiPrimitives';
@@ -20,6 +20,22 @@ export const QueueScreen: React.FC = () => {
     topChromeCollapsed,
     handleListScroll,
   } = useMusic();
+
+  const rowRefs = useRef<Record<number, HTMLDivElement | null>>({});
+  const didInitialScrollRef = useRef(false);
+
+  useEffect(() => {
+    if (queue.length === 0 || currentQueueIndex < 0) return;
+    const isInitial = !didInitialScrollRef.current;
+    didInitialScrollRef.current = true;
+    const raf = window.requestAnimationFrame(() => {
+      rowRefs.current[currentQueueIndex]?.scrollIntoView({
+        block: isInitial ? 'center' : 'nearest',
+        behavior: isInitial ? 'auto' : 'smooth',
+      });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [currentQueueIndex, queue.length]);
 
   return (
     <div className="w-full h-full flex flex-col max-w-6xl mx-auto">
@@ -49,7 +65,7 @@ export const QueueScreen: React.FC = () => {
       ) : (
         <div
           onScroll={(e) => handleListScroll(e.currentTarget)}
-          className="flex-1 overflow-y-auto px-2 pb-10"
+          className="flex-1 overflow-y-auto px-2 pb-6"
         >
           {queueOrder.map((i, k) => {
             const s = queue[i];
@@ -58,6 +74,9 @@ export const QueueScreen: React.FC = () => {
             return (
               <div
                 key={`${s.id}_${i}`}
+                ref={(el) => {
+                  rowRefs.current[i] = el;
+                }}
                 className={`flex items-center gap-1.5 px-2 py-1.5 rounded-xl transition-colors ${
                   isCur ? 'bg-[#FF7A18]/15' : 'hover:bg-white/[0.04]'
                 }`}

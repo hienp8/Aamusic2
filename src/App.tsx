@@ -14,7 +14,7 @@ import { QueueScreen } from './components/QueueScreen';
 import { ScanScreen } from './components/ScanScreen';
 import { SettingsScreen } from './components/SettingsScreen';
 import { TagEditorModal } from './components/TagEditorModal';
-import { AppBrandIcon, PlayingBars } from './components/UiPrimitives';
+import { AppBrandIcon, MiniPlayer, PlayingBars } from './components/UiPrimitives';
 import type { ScreenId } from './types';
 
 const NAV_ITEMS: Array<{
@@ -102,6 +102,9 @@ const AppShell: React.FC = () => {
         {screen === 3 && <SettingsScreen />}
         {screen === 4 && <QueueScreen />}
       </main>
+
+      {/* Persistent Mini Player on all non-player screens when a track is loaded */}
+      {screen !== 0 && <MiniPlayer />}
 
       {/* Mobile Bottom Navigation Bar (in-flow so it never overlaps screen controls) */}
       <nav

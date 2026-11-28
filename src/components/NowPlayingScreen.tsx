@@ -1,19 +1,27 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   AlignLeft,
   Clock,
   Disc3,
+  EyeOff,
   Globe,
   Heart,
   Library,
+  ListMusic,
+  ListPlus,
   Maximize2,
+  MoreVertical,
   Pause,
+  Pencil,
   Play,
+  Plus,
   RotateCcw,
   RotateCw,
   Save,
   Timer,
+  Trash2,
   X,
 } from 'lucide-react';
 import { useMusic } from '../context/MusicContext';
@@ -244,6 +252,12 @@ export const NowPlayingScreen: React.FC = () => {
     loadSongLyricsText,
     applyTags,
     getLivePositionMs,
+    playNextInQueue,
+    addToQueue,
+    setPickForPlaylist,
+    setEditingSong,
+    hideSong,
+    setConfirmDeleteSong,
   } = useMusic();
 
   const [showLyrics, setShowLyrics] = useState(false);
@@ -259,6 +273,14 @@ export const NowPlayingScreen: React.FC = () => {
   const [dragDx, setDragDx] = useState(0);
   const dragStartX = useRef<number | null>(null);
   const didSwipe = useRef(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [menuStyle, setMenuStyle] = useState<{ top: number; right: number; maxH: number }>({
+    top: 0,
+    right: 12,
+    maxH: 360,
+  });
+  const menuBtnRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
 
   const hasLyrics = lyricLines.length > 0 || plainLyrics.trim().length > 0;
   const dur = Math.max(durationMs, 1);
@@ -274,7 +296,51 @@ export const NowPlayingScreen: React.FC = () => {
     setSyncDirty(false);
     setSyncSaveMsg('');
     setLastStampedIdx(null);
+    setMenuOpen(false);
   }, [current?.id]);
+
+  const updateMenuPosition = () => {
+    const btn = menuBtnRef.current;
+    if (!btn) return;
+    const rect = btn.getBoundingClientRect();
+    const mh = menuRef.current?.offsetHeight || 310;
+    const bottomReserve = window.innerWidth >= 768 ? 16 : 68;
+    const spaceBelow = window.innerHeight - rect.bottom - bottomReserve;
+    const spaceAbove = rect.top - 12;
+    const openUp = spaceBelow < mh + 8 && spaceAbove > spaceBelow;
+    const right = Math.max(8, window.innerWidth - rect.right);
+
+    if (openUp) {
+      const maxH = Math.max(160, rect.top - 18);
+      const usedH = Math.min(mh, maxH);
+      const top = Math.max(12, rect.top - usedH - 6);
+      setMenuStyle({ top, right, maxH });
+    } else {
+      const maxH = Math.max(160, window.innerHeight - rect.bottom - bottomReserve);
+      const usedH = Math.min(mh, maxH);
+      const top = Math.max(12, Math.min(rect.bottom + 6, window.innerHeight - usedH - bottomReserve));
+      setMenuStyle({ top, right, maxH });
+    }
+  };
+
+  useLayoutEffect(() => {
+    if (!menuOpen) return;
+    updateMenuPosition();
+  }, [menuOpen]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    const onResize = () => updateMenuPosition();
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('resize', onResize);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [menuOpen]);
 
   useEffect(() => {
     if (!syncMode || !showLyrics) return;
@@ -668,8 +734,8 @@ export const NowPlayingScreen: React.FC = () => {
             </button>
           </div>
 
-          {/* Title + Favorite */}
-          <div className="flex items-center gap-3">
+          {/* Title + Favorite + 3-dot menu */}
+          <div className="flex items-center gap-2">
             <div className="flex-1 min-w-0">
               <h2 className="text-xl sm:text-[26px] font-bold text-white tracking-tight truncate">
                 {getTitle(current)}
@@ -694,7 +760,149 @@ export const NowPlayingScreen: React.FC = () => {
                 strokeWidth={2}
               />
             </button>
+            <button
+              ref={menuBtnRef}
+              type="button"
+              aria-label="Tuỳ chọn bài hát"
+              title="Tuỳ chọn bài hát"
+              onClick={() => setMenuOpen((o) => !o)}
+              className={`w-10 h-10 rounded-xl flex items-center justify-center transition-all duration-150 active:scale-90 cursor-pointer shrink-0 border ${
+                menuOpen
+                  ? 'bg-white/[0.12] border-white/20 text-white'
+                  : 'bg-white/[0.04] hover:bg-white/[0.1] border-white/[0.08] text-[#8B93A1] hover:text-white'
+              }`}
+            >
+              <MoreVertical size={18} />
+            </button>
           </div>
+
+          {menuOpen &&
+            typeof document !== 'undefined' &&
+            createPortal(
+              <>
+                <div className="fixed inset-0 z-[70]" onClick={() => setMenuOpen(false)} />
+                <div
+                  ref={menuRef}
+                  style={{ top: menuStyle.top, right: menuStyle.right, maxHeight: menuStyle.maxH }}
+                  className="fixed z-[80] w-60 overflow-y-auto rounded-2xl bg-[#1A202E] border border-white/[0.12] shadow-2xl py-1.5 text-[13px] text-white"
+                >
+                  {!current.streaming && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          setEditingSong(current);
+                        }}
+                        className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left hover:bg-white/[0.08] cursor-pointer"
+                      >
+                        <Pencil size={15} className="text-[#FF7A18]" />
+                        <span>Sửa thông tin / bìa / lời</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          setPickForPlaylist(current);
+                        }}
+                        className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left hover:bg-white/[0.08] cursor-pointer"
+                      >
+                        <Plus size={15} className="text-[#8B93A1]" />
+                        <span>Thêm vào playlist</span>
+                      </button>
+                      <div className="my-1 border-t border-white/[0.08]" />
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      toggleFav(current);
+                    }}
+                    className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left hover:bg-white/[0.08] cursor-pointer"
+                  >
+                    <Heart
+                      size={15}
+                      className="text-[#FF3D81]"
+                      fill={isFav(current) ? '#FF3D81' : 'none'}
+                    />
+                    <span>{isFav(current) ? 'Bỏ yêu thích' : 'Thêm vào yêu thích'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      playNextInQueue(current);
+                    }}
+                    className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left hover:bg-white/[0.08] cursor-pointer"
+                  >
+                    <Play size={15} className="text-[#FF7A18]" />
+                    <span>Phát tiếp theo</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      addToQueue(current);
+                    }}
+                    className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left hover:bg-white/[0.08] cursor-pointer"
+                  >
+                    <ListPlus size={15} className="text-[#8B93A1]" />
+                    <span>Thêm vào hàng đợi</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setScreen(4);
+                    }}
+                    className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left hover:bg-white/[0.08] cursor-pointer"
+                  >
+                    <ListMusic size={15} className="text-[#8B93A1]" />
+                    <span>Mở hàng đợi phát</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setLockLyricsOpen(true);
+                    }}
+                    className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left hover:bg-white/[0.08] cursor-pointer"
+                  >
+                    <Maximize2 size={15} className="text-[#8B93A1]" />
+                    <span>Mở HUD toàn màn hình</span>
+                  </button>
+                  {!current.streaming && (
+                    <>
+                      <div className="my-1 border-t border-white/[0.08]" />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          hideSong(current);
+                        }}
+                        className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left hover:bg-white/[0.08] cursor-pointer"
+                      >
+                        <EyeOff size={15} className="text-[#8B93A1]" />
+                        <span>Xóa khỏi danh sách</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          setConfirmDeleteSong(current);
+                        }}
+                        className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left text-[#FF3D81] hover:bg-white/[0.08] cursor-pointer"
+                      >
+                        <Trash2 size={15} />
+                        <span>Xóa file khỏi máy</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              </>,
+              document.body
+            )}
 
           {/* Playback Error Banner */}
           {playbackError && (
