@@ -10,6 +10,17 @@ export interface AndroidAutoState {
   toggleEpoch?: number;
 }
 
+export interface AndroidAutoOnlineTrackPayload {
+  id: string;
+  source: 'ytmusic' | 'zingmp3' | 'nhaccuatui';
+  externalId: string;
+  title: string;
+  artist: string;
+  album: string;
+  durationMs: number;
+  artworkUrl: string;
+}
+
 export interface AndroidAutoActionEvent {
   action:
     | 'play'
@@ -30,6 +41,8 @@ export interface AndroidAutoActionEvent {
   isFav?: boolean;
   shuffle?: boolean;
   repeatMode?: 'off' | 'all' | 'one' | string;
+  track?: AndroidAutoOnlineTrackPayload;
+  contextTracks?: AndroidAutoOnlineTrackPayload[];
 }
 
 export interface AndroidAutoConnectionEvent {
@@ -91,7 +104,9 @@ export interface AndroidAutoPluginInterface {
     playlists: Record<string, string[]>;
     streams?: AndroidAutoLibraryTrack[];
     queueIds?: string[];
+    onlineHistory?: string[];
   }): Promise<void>;
+  syncOnlineHistory(opts: { history: string[] }): Promise<void>;
   syncQueue(opts: { queueIds: string[] }): Promise<void>;
   updateWynArt(opts: { squareDataUrl?: string; bandDataUrl?: string }): Promise<void>;
   stopService(): Promise<void>;

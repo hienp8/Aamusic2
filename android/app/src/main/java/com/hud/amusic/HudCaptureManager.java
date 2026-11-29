@@ -40,6 +40,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -626,6 +627,9 @@ public final class HudCaptureManager {
     }
 
     private void ensureCaptureForegroundService(boolean projection) {
+        if (!projection && !AutoBridge.get().isAppInForeground()) {
+            return;
+        }
         try {
             Intent svcIntent = new Intent(appContext, ScreenCaptureService.class);
             svcIntent.putExtra("projection", projection);
@@ -1421,20 +1425,30 @@ public final class HudCaptureManager {
 
     private Bitmap grabViaRootScreencap(int displayId) {
         Process proc = null;
+        Future<byte[]> readFuture = null;
         try {
             String cmd = displayId > 0 ? ("screencap -d " + displayId + " -p") : "screencap -p";
             proc = new ProcessBuilder("su", "-c", cmd).start();
-            ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            try (InputStream is = proc.getInputStream()) {
-                byte[] buf = new byte[32768];
-                int r;
-                while ((r = is.read(buf)) != -1) {
-                    bos.write(buf, 0, r);
+            final Process pRef = proc;
+            readFuture = ioPool.submit(() -> {
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                try (InputStream is = pRef.getInputStream()) {
+                    byte[] buf = new byte[32768];
+                    int r;
+                    while ((r = is.read(buf)) != -1) {
+                        bos.write(buf, 0, r);
+                    }
                 }
+                return bos.toByteArray();
+            });
+            boolean finished = proc.waitFor(2500, TimeUnit.MILLISECONDS);
+            if (!finished) {
+                proc.destroyForcibly();
+                readFuture.cancel(true);
+                return null;
             }
-            proc.waitFor();
-            byte[] png = bos.toByteArray();
-            if (png.length < 128) return null;
+            byte[] png = readFuture.get(800, TimeUnit.MILLISECONDS);
+            if (png == null || png.length < 128) return null;
 
             BitmapFactory.Options opts = new BitmapFactory.Options();
             opts.inJustDecodeBounds = true;
@@ -1454,9 +1468,12 @@ public final class HudCaptureManager {
         } catch (Exception ignored) {
             return null;
         } finally {
+            if (readFuture != null && !readFuture.isDone()) {
+                readFuture.cancel(true);
+            }
             if (proc != null) {
                 try {
-                    proc.destroy();
+                    proc.destroyForcibly();
                 } catch (Exception ignored) {
                 }
             }

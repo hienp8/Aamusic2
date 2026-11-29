@@ -61,11 +61,47 @@ public class OnlineMusicPlugin extends Plugin {
     private volatile String cachedZingCookies = "";
     private volatile long cachedZingCookiesAt = 0L;
 
-    private final ExecutorService pool = Executors.newCachedThreadPool();
+    private static final ExecutorService pool = Executors.newCachedThreadPool();
+    private static final long SERVICE_CACHE_TTL_MS = 240_000L;
+
+    public static class OnlinePlaylistEntry {
+        public String id = "";
+        public String source = "";
+        public String externalId = "";
+        public String title = "";
+        public String subtitle = "";
+        public String artworkUrl = "";
+    }
+
+    public static class OnlineExploreBundle {
+        public final List<AutoBridge.TrackEntry> charts = new ArrayList<>();
+        public final List<OnlinePlaylistEntry> playlists = new ArrayList<>();
+    }
+
+    private static class CachedExplore {
+        final long atMs;
+        final OnlineExploreBundle data;
+        CachedExplore(long atMs, OnlineExploreBundle data) {
+            this.atMs = atMs;
+            this.data = data;
+        }
+    }
+
+    private static class CachedTracks {
+        final long atMs;
+        final List<AutoBridge.TrackEntry> list;
+        CachedTracks(long atMs, List<AutoBridge.TrackEntry> list) {
+            this.atMs = atMs;
+            this.list = list;
+        }
+    }
+
+    private static final Map<String, CachedExplore> SERVICE_EXPLORE_CACHE = Collections.synchronizedMap(new HashMap<>());
+    private static final Map<String, CachedTracks> SERVICE_PLAYLIST_CACHE = Collections.synchronizedMap(new HashMap<>());
+    private static final Map<String, CachedTracks> SERVICE_SEARCH_CACHE = Collections.synchronizedMap(new HashMap<>());
 
     @Override
     protected void handleOnDestroy() {
-        pool.shutdownNow();
         super.handleOnDestroy();
     }
 
@@ -1979,15 +2015,188 @@ public class OnlineMusicPlugin extends Plugin {
             if (res != null) {
                 String u = res.getString("streamUrl", "");
                 String ua = res.getString("userAgent", UA_DESKTOP);
-                if (u != null && !u.isEmpty()) return new String[]{u, ua == null ? UA_DESKTOP : ua};
+                String lrc = res.getString("lyricsText", "");
+                if (u != null && !u.isEmpty()) {
+                    return new String[]{
+                            u,
+                            ua == null ? UA_DESKTOP : ua,
+                            lrc == null ? "" : lrc
+                    };
+                }
             }
         } catch (Exception ignored) {
         }
-        return new String[]{"", UA_DESKTOP};
+        return new String[]{"", UA_DESKTOP, ""};
     }
 
     public static String resolveStreamUrlBlocking(String source, String id, String title, String artist) {
         return resolveStreamForService(source, id, title, artist)[0];
+    }
+
+    private static AutoBridge.TrackEntry jsObjToTrackEntry(JSObject o) {
+        if (o == null) return null;
+        AutoBridge.TrackEntry t = new AutoBridge.TrackEntry();
+        t.id = o.optString("id", "");
+        t.source = o.optString("source", "");
+        t.externalId = o.optString("externalId", "");
+        t.title = o.optString("title", "");
+        t.artist = o.optString("artist", "");
+        t.album = o.optString("album", "");
+        t.durationMs = o.optLong("durationMs", 0L);
+        t.artworkUrl = o.optString("artworkUrl", "");
+        t.uri = "";
+        if (t.id.isEmpty() || t.title.isEmpty()) return null;
+        return t;
+    }
+
+    private static OnlinePlaylistEntry jsObjToPlaylistEntry(JSObject o) {
+        if (o == null) return null;
+        OnlinePlaylistEntry p = new OnlinePlaylistEntry();
+        p.id = o.optString("id", "");
+        p.source = o.optString("source", "");
+        p.externalId = o.optString("externalId", "");
+        p.title = o.optString("title", "");
+        p.subtitle = o.optString("subtitle", "");
+        p.artworkUrl = o.optString("artworkUrl", "");
+        if (p.externalId.isEmpty() || p.title.isEmpty()) return null;
+        return p;
+    }
+
+    public static OnlineExploreBundle exploreForService(String source) {
+        String src = (source == null || source.trim().isEmpty()) ? "all" : source.trim().toLowerCase(Locale.ROOT);
+        long now = System.currentTimeMillis();
+        CachedExplore cached = SERVICE_EXPLORE_CACHE.get(src);
+        if (cached != null && now - cached.atMs < SERVICE_CACHE_TTL_MS) {
+            return cached.data;
+        }
+        OnlineExploreBundle bundle = new OnlineExploreBundle();
+        try {
+            OnlineMusicPlugin helper = new OnlineMusicPlugin();
+            List<Callable<ExploreData>> tasks = new ArrayList<>();
+            if ("all".equals(src) || "ytmusic".equals(src)) {
+                tasks.add(helper::exploreYouTubeMusic);
+            }
+            if ("all".equals(src) || "zingmp3".equals(src)) {
+                tasks.add(helper::exploreZingMp3);
+            }
+            if ("all".equals(src) || "nhaccuatui".equals(src)) {
+                tasks.add(helper::exploreNhacCuaTui);
+            }
+            List<Future<ExploreData>> futures = pool.invokeAll(tasks);
+            List<List<JSObject>> chartBuckets = new ArrayList<>();
+            List<List<JSObject>> plBuckets = new ArrayList<>();
+            for (Future<ExploreData> f : futures) {
+                try {
+                    ExploreData ed = f.get();
+                    if (ed != null) {
+                        if (!ed.charts.isEmpty()) chartBuckets.add(ed.charts);
+                        if (!ed.playlists.isEmpty()) plBuckets.add(ed.playlists);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            int maxC = 0;
+            for (List<JSObject> b : chartBuckets) maxC = Math.max(maxC, b.size());
+            for (int i = 0; i < maxC && bundle.charts.size() < 45; i++) {
+                for (List<JSObject> b : chartBuckets) {
+                    if (i < b.size()) {
+                        AutoBridge.TrackEntry te = jsObjToTrackEntry(b.get(i));
+                        if (te != null) bundle.charts.add(te);
+                    }
+                }
+            }
+            int maxP = 0;
+            for (List<JSObject> b : plBuckets) maxP = Math.max(maxP, b.size());
+            for (int i = 0; i < maxP && bundle.playlists.size() < 28; i++) {
+                for (List<JSObject> b : plBuckets) {
+                    if (i < b.size()) {
+                        OnlinePlaylistEntry pe = jsObjToPlaylistEntry(b.get(i));
+                        if (pe != null) bundle.playlists.add(pe);
+                    }
+                }
+            }
+            if (!bundle.charts.isEmpty() || !bundle.playlists.isEmpty()) {
+                SERVICE_EXPLORE_CACHE.put(src, new CachedExplore(now, bundle));
+            }
+        } catch (Exception ignored) {
+        }
+        return bundle;
+    }
+
+    public static List<AutoBridge.TrackEntry> playlistTracksForService(String source, String id) {
+        String src = source == null ? "" : source.trim().toLowerCase(Locale.ROOT);
+        String cleanId = id == null ? "" : id.trim();
+        if (src.isEmpty() || cleanId.isEmpty()) return Collections.emptyList();
+        String key = src + ":" + cleanId;
+        long now = System.currentTimeMillis();
+        CachedTracks cached = SERVICE_PLAYLIST_CACHE.get(key);
+        if (cached != null && now - cached.atMs < SERVICE_CACHE_TTL_MS) {
+            return new ArrayList<>(cached.list);
+        }
+        List<AutoBridge.TrackEntry> out = new ArrayList<>();
+        try {
+            OnlineMusicPlugin helper = new OnlineMusicPlugin();
+            List<JSObject> raw;
+            if ("ytmusic".equals(src)) raw = helper.fetchYouTubeMusicPlaylistTracks(cleanId);
+            else if ("zingmp3".equals(src)) raw = helper.fetchZingPlaylistTracks(cleanId);
+            else if ("nhaccuatui".equals(src)) raw = helper.fetchNctPlaylistTracks(cleanId);
+            else raw = Collections.emptyList();
+            for (JSObject o : raw) {
+                AutoBridge.TrackEntry te = jsObjToTrackEntry(o);
+                if (te != null) out.add(te);
+            }
+            if (!out.isEmpty()) {
+                if (SERVICE_PLAYLIST_CACHE.size() > 24) SERVICE_PLAYLIST_CACHE.clear();
+                SERVICE_PLAYLIST_CACHE.put(key, new CachedTracks(now, new ArrayList<>(out)));
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    public static List<AutoBridge.TrackEntry> searchTracksForService(String source, String query) {
+        String src = (source == null || source.trim().isEmpty()) ? "all" : source.trim().toLowerCase(Locale.ROOT);
+        String q = query == null ? "" : query.trim();
+        if (q.isEmpty()) return Collections.emptyList();
+        String key = src + ":" + q.toLowerCase(Locale.ROOT);
+        long now = System.currentTimeMillis();
+        CachedTracks cached = SERVICE_SEARCH_CACHE.get(key);
+        if (cached != null && now - cached.atMs < SERVICE_CACHE_TTL_MS) {
+            return new ArrayList<>(cached.list);
+        }
+        List<AutoBridge.TrackEntry> out = new ArrayList<>();
+        try {
+            OnlineMusicPlugin helper = new OnlineMusicPlugin();
+            List<Callable<List<JSObject>>> tasks = new ArrayList<>();
+            if ("all".equals(src) || "ytmusic".equals(src)) tasks.add(() -> helper.searchYouTubeMusic(q));
+            if ("all".equals(src) || "zingmp3".equals(src)) tasks.add(() -> helper.searchZingMp3(q));
+            if ("all".equals(src) || "nhaccuatui".equals(src)) tasks.add(() -> helper.searchNhacCuaTui(q));
+            List<Future<List<JSObject>>> futures = pool.invokeAll(tasks);
+            List<List<JSObject>> buckets = new ArrayList<>();
+            for (Future<List<JSObject>> f : futures) {
+                try {
+                    buckets.add(f.get());
+                } catch (Exception e) {
+                    buckets.add(Collections.emptyList());
+                }
+            }
+            int maxLen = 0;
+            for (List<JSObject> b : buckets) maxLen = Math.max(maxLen, b.size());
+            for (int i = 0; i < maxLen && out.size() < 40; i++) {
+                for (List<JSObject> b : buckets) {
+                    if (i < b.size()) {
+                        AutoBridge.TrackEntry te = jsObjToTrackEntry(b.get(i));
+                        if (te != null) out.add(te);
+                    }
+                }
+            }
+            if (!out.isEmpty()) {
+                if (SERVICE_SEARCH_CACHE.size() > 24) SERVICE_SEARCH_CACHE.clear();
+                SERVICE_SEARCH_CACHE.put(key, new CachedTracks(now, new ArrayList<>(out)));
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
     }
 
     private JSObject fallbackAudioSearch(String title, String artist, String quality) {

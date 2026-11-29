@@ -123,7 +123,7 @@ public class AndroidAutoPlugin extends Plugin implements AutoBridge.Listener {
         snap.fromFallback = false;
 
         AutoBridge.get().updatePlayback(snap);
-        if (snap.isPlaying && !MusicService.isForegroundActive()) {
+        if (snap.isPlaying && !MusicService.isForegroundActive() && AutoBridge.get().isAppInForeground()) {
             try {
                 Intent svc = new Intent(getContext(), MusicService.class);
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -146,6 +146,17 @@ public class AndroidAutoPlugin extends Plugin implements AutoBridge.Listener {
         JSONArray streams = call.getArray("streams");
         JSONArray queueIds = call.getArray("queueIds");
         AutoBridge.get().setLibrary(tracks, favorites, pls, streams, queueIds);
+        JSONArray onlineHistory = call.getArray("onlineHistory");
+        if (onlineHistory != null) {
+            AutoBridge.get().setOnlineHistory(onlineHistory);
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void syncOnlineHistory(PluginCall call) {
+        JSONArray history = call.getArray("history");
+        AutoBridge.get().setOnlineHistory(history != null ? history : new JSONArray());
         call.resolve();
     }
 
@@ -219,6 +230,43 @@ public class AndroidAutoPlugin extends Plugin implements AutoBridge.Listener {
         ev.put("isFav", isFav);
         ev.put("shuffle", shuffle);
         ev.put("repeatMode", repeatMode != null ? repeatMode : "off");
+        if ("playMediaId".equals(action) && mediaId != null && !mediaId.isEmpty()) {
+            String cleanId = mediaId.startsWith("song:") ? mediaId.substring(5) : mediaId;
+            AutoBridge.TrackEntry hit = AutoBridge.get().findTrackById(cleanId);
+            if (hit != null && hit.externalId != null && !hit.externalId.isEmpty()) {
+                JSObject tr = new JSObject();
+                tr.put("id", hit.id);
+                tr.put("source", hit.source);
+                tr.put("externalId", hit.externalId);
+                tr.put("title", hit.title);
+                tr.put("artist", hit.artist);
+                tr.put("album", hit.album);
+                tr.put("durationMs", hit.durationMs);
+                tr.put("artworkUrl", hit.artworkUrl);
+                ev.put("track", tr);
+
+                java.util.List<AutoBridge.TrackEntry> ctxList = AutoBridge.get().getOnlineContextTracksCopy(contextId);
+                if (ctxList != null && !ctxList.isEmpty()) {
+                    JSArray arr = new JSArray();
+                    int limit = Math.min(ctxList.size(), 40);
+                    for (int i = 0; i < limit; i++) {
+                        AutoBridge.TrackEntry ct = ctxList.get(i);
+                        if (ct == null) continue;
+                        JSObject o = new JSObject();
+                        o.put("id", ct.id);
+                        o.put("source", ct.source);
+                        o.put("externalId", ct.externalId);
+                        o.put("title", ct.title);
+                        o.put("artist", ct.artist);
+                        o.put("album", ct.album);
+                        o.put("durationMs", ct.durationMs);
+                        o.put("artworkUrl", ct.artworkUrl);
+                        arr.put(o);
+                    }
+                    ev.put("contextTracks", arr);
+                }
+            }
+        }
         notifyListeners("aaAction", ev);
     }
 

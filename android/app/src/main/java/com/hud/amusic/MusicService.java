@@ -28,6 +28,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.ParcelFileDescriptor;
 import android.os.PowerManager;
 import android.provider.MediaStore;
 import android.support.v4.media.MediaBrowserCompat;
@@ -48,6 +49,9 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLDecoder;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -81,6 +85,7 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
     private static final String ROOT_ID = "root";
     private static final String NODE_ALL = "node:all";
     private static final String NODE_FAV = "node:fav";
+    private static final String NODE_ONLINE = "node:online";
     private static final String NODE_PLAYLISTS = "node:playlists";
     private static final String NODE_ALBUMS = "node:albums";
     private static final String NODE_ARTISTS = "node:artists";
@@ -120,6 +125,7 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
 
     private AudioManager audioManager;
     private AudioFocusRequest focusRequest;
+    private volatile boolean holdingAudioFocus = false;
     private final AudioManager.OnAudioFocusChangeListener focusChangeListener = focusChange -> {
         if (focusChange == AudioManager.AUDIOFOCUS_LOSS
                 || focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
@@ -136,6 +142,7 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
     };
 
     private PowerManager.WakeLock wakeLock;
+    private volatile long lastWakeLockAcquireMs = 0L;
     private final Object coverCacheLock = new Object();
     private String cachedCoverKey = "";
     private Bitmap cachedCoverBitmap = null;
@@ -353,7 +360,7 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
                     if (type == CarConnection.CONNECTION_TYPE_NATIVE) label = "car-native";
                     else if (type == CarConnection.CONNECTION_TYPE_PROJECTION) label = "android-auto";
                 }
-                AutoBridge.get().updateConnectionSignals(connected, null, label);
+                AutoBridge.get().updateAllConnectionSignals(connected, null, null, null, label);
             };
             carConnection.getType().observeForever(carConnectionObserver);
         } catch (Exception ignored) {
@@ -362,7 +369,7 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
         try {
             UiModeManager ui = (UiModeManager) getSystemService(Context.UI_MODE_SERVICE);
             if (ui != null && ui.getCurrentModeType() == Configuration.UI_MODE_TYPE_CAR) {
-                AutoBridge.get().updateConnectionSignals(true, null, "ui-mode-car");
+                AutoBridge.get().updateUiModeCar(true, "ui-mode-car");
             }
         } catch (Exception ignored) {
         }
@@ -374,9 +381,9 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
                     if (intent == null) return;
                     String act = intent.getAction();
                     if (UiModeManager.ACTION_ENTER_CAR_MODE.equals(act)) {
-                        AutoBridge.get().updateConnectionSignals(true, null, "ui-mode-enter");
+                        AutoBridge.get().updateUiModeCar(true, "ui-mode-enter");
                     } else if (UiModeManager.ACTION_EXIT_CAR_MODE.equals(act)) {
-                        AutoBridge.get().updateConnectionSignals(false, null, "ui-mode-exit");
+                        AutoBridge.get().updateUiModeCar(false, "ui-mode-exit");
                     }
                 }
             };
@@ -408,9 +415,14 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
         AutoBridge.get().init(getApplicationContext());
         if (isCarPackage(clientPackageName)) {
             boolean wasAlreadyConnected = AutoBridge.get().isAaConnected();
-            AutoBridge.get().updateConnectionSignals(null, true, "browser:" + clientPackageName);
+            if (mainHandler != null && pendingDisconnectTask != null) {
+                mainHandler.removeCallbacks(pendingDisconnectTask);
+                pendingDisconnectTask = null;
+            }
+            AutoBridge.get().setCarBrowserBound(true, "browser:" + clientPackageName);
             if (AutoBridge.get().isAaConnected()) {
                 wasAaConnected = true;
+                acquireWakeLock();
                 if (!wasAlreadyConnected || !HudCaptureManager.get(getApplicationContext()).isCapturing()) {
                     triggerAutoHudOnConnect();
                 }
@@ -425,8 +437,17 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
     }
 
     @Override
+    public boolean onUnbind(Intent intent) {
+        AutoBridge.get().setCarBrowserBound(false, "browser-unbind");
+        return super.onUnbind(intent);
+    }
+
+    @Override
     public void onLoadChildren(@NonNull String parentId, @NonNull Result<List<MediaBrowserCompat.MediaItem>> result) {
         result.detach();
+        if (AutoBridge.get().isAaConnected()) {
+            AutoBridge.get().markCarBrowserHeartbeat("browse:" + parentId);
+        }
         ioPool.execute(() -> {
             try {
                 AutoBridge.get().init(getApplicationContext());
@@ -444,15 +465,31 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
     @Override
     public void onSearch(@NonNull String query, Bundle extras, @NonNull Result<List<MediaBrowserCompat.MediaItem>> result) {
         result.detach();
+        if (AutoBridge.get().isAaConnected()) {
+            AutoBridge.get().markCarBrowserHeartbeat("search");
+        }
         ioPool.execute(() -> {
             try {
-                String q = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
+                String rawQ = query == null ? "" : query.trim();
+                String q = rawQ.toLowerCase(Locale.ROOT);
                 List<MediaBrowserCompat.MediaItem> out = new ArrayList<>();
                 for (AutoBridge.TrackEntry t : getEffectiveTracks()) {
                     String hay = (safe(t.title) + " " + safe(t.artist) + " " + safe(t.album)).toLowerCase(Locale.ROOT);
                     if (q.isEmpty() || hay.contains(q)) {
                         out.add(toPlayableItem(t, NODE_ALL));
-                        if (out.size() >= 40) break;
+                        if (out.size() >= 18) break;
+                    }
+                }
+                if (!rawQ.isEmpty()) {
+                    AutoBridge.get().addOnlineSearchHistory(rawQ);
+                    List<AutoBridge.TrackEntry> onlineHits = OnlineMusicPlugin.searchTracksForService("all", rawQ);
+                    if (!onlineHits.isEmpty()) {
+                        String searchCtx = "online:q:" + urlEncodeUtf8(rawQ);
+                        AutoBridge.get().setOnlineContextTracks(searchCtx, onlineHits);
+                        for (AutoBridge.TrackEntry t : onlineHits) {
+                            out.add(toPlayableOnlineItem(t, searchCtx));
+                            if (out.size() >= 45) break;
+                        }
                     }
                 }
                 result.sendResult(out);
@@ -513,6 +550,39 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
     }
 
     private List<AutoBridge.TrackEntry> getTracksForContext(String contextId) {
+        if (contextId != null && contextId.startsWith("online:")) {
+            List<AutoBridge.TrackEntry> cached = AutoBridge.get().getOnlineContextTracksCopy(contextId);
+            if (!cached.isEmpty()) return cached;
+            if (contextId.startsWith("online:charts:")) {
+                String src = contextId.substring("online:charts:".length());
+                OnlineMusicPlugin.OnlineExploreBundle b = OnlineMusicPlugin.exploreForService(src);
+                if (!b.charts.isEmpty()) {
+                    AutoBridge.get().setOnlineContextTracks(contextId, b.charts);
+                    return b.charts;
+                }
+            } else if (contextId.startsWith("online:pl:")) {
+                String rest = contextId.substring("online:pl:".length());
+                int sep = rest.indexOf(':');
+                if (sep > 0) {
+                    String src = rest.substring(0, sep);
+                    String plId = rest.substring(sep + 1);
+                    List<AutoBridge.TrackEntry> list = OnlineMusicPlugin.playlistTracksForService(src, plId);
+                    if (!list.isEmpty()) {
+                        AutoBridge.get().setOnlineContextTracks(contextId, list);
+                        return list;
+                    }
+                }
+            } else if (contextId.startsWith("online:q:")) {
+                String term = urlDecodeUtf8(contextId.substring("online:q:".length()));
+                if (!term.isEmpty()) {
+                    List<AutoBridge.TrackEntry> list = OnlineMusicPlugin.searchTracksForService("all", term);
+                    if (!list.isEmpty()) {
+                        AutoBridge.get().setOnlineContextTracks(contextId, list);
+                        return list;
+                    }
+                }
+            }
+        }
         List<AutoBridge.TrackEntry> all = getEffectiveTracks();
         List<AutoBridge.TrackEntry> radios = AutoBridge.get().getRadioTracksCopy();
         if (contextId == null || contextId.isEmpty() || NODE_ALL.equals(contextId)) {
@@ -649,6 +719,7 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
 
             out.add(toBrowsableItem(NODE_ALL, "Bài hát", all.size() + " bài hát"));
             out.add(toBrowsableItem(NODE_FAV, "Yêu thích", favCount + " bài hát"));
+            out.add(toBrowsableItem(NODE_ONLINE, "Nhạc Online", "YouTube Music · Zing MP3 · NhacCuaTui"));
             out.add(toBrowsableItem(NODE_PLAYLISTS, "Playlist", pls.size() + " danh sách"));
             out.add(toBrowsableItem(NODE_ALBUMS, "Album", albumSet.size() + " album"));
             out.add(toBrowsableItem(NODE_ARTISTS, "Nghệ sĩ", artistSet.size() + " nghệ sĩ"));
@@ -657,6 +728,110 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
                 out.add(toBrowsableItem(NODE_RADIO, "Radio", radios.size() + " kênh"));
             }
             out.add(toBrowsableItem(NODE_QUEUE, "Hàng đợi", (qIds.isEmpty() ? all.size() : qIds.size()) + " bài hát"));
+            return out;
+        }
+
+        if (NODE_ONLINE.equals(parentId)) {
+            out.add(toBrowsableItem("online:charts:all", "Bảng xếp hạng", "Top bài hát nổi bật hôm nay"));
+            out.add(toBrowsableItem("online:playlists:all", "Danh sách phát gợi ý", "Tuyển tập nghe nhiều trên các nguồn"));
+            out.add(toBrowsableItem("online:history", "Tìm kiếm gần đây & Gợi ý", "Tìm nhanh từ khoá đã nghe"));
+            out.add(toBrowsableItem("online:src:ytmusic", "YouTube Music", "Bảng xếp hạng & Playlist YT Music"));
+            out.add(toBrowsableItem("online:src:zingmp3", "Zing MP3", "Bảng xếp hạng & Playlist Zing MP3"));
+            out.add(toBrowsableItem("online:src:nhaccuatui", "NhacCuaTui", "Bảng xếp hạng & Playlist NhacCuaTui"));
+            return out;
+        }
+
+        if (parentId.startsWith("online:src:")) {
+            String src = parentId.substring("online:src:".length());
+            String label = onlineSourceLabel(src);
+            out.add(toBrowsableItem("online:charts:" + src, "Bảng xếp hạng " + label, "Top bài hát " + label));
+            out.add(toBrowsableItem("online:playlists:" + src, "Danh sách phát " + label, "Playlist gợi ý " + label));
+            return out;
+        }
+
+        if (parentId.startsWith("online:charts:")) {
+            String src = parentId.substring("online:charts:".length());
+            OnlineMusicPlugin.OnlineExploreBundle bundle = OnlineMusicPlugin.exploreForService(src);
+            AutoBridge.get().setOnlineContextTracks(parentId, bundle.charts);
+            for (AutoBridge.TrackEntry t : bundle.charts) {
+                out.add(toPlayableOnlineItem(t, parentId));
+                if (out.size() >= 45) break;
+            }
+            return out;
+        }
+
+        if (parentId.startsWith("online:playlists:")) {
+            String src = parentId.substring("online:playlists:".length());
+            OnlineMusicPlugin.OnlineExploreBundle bundle = OnlineMusicPlugin.exploreForService(src);
+            for (OnlineMusicPlugin.OnlinePlaylistEntry pl : bundle.playlists) {
+                String sub = safeNonEmpty(pl.subtitle, onlineSourceLabel(pl.source));
+                out.add(toBrowsableWithIcon(
+                        "online:pl:" + pl.source + ":" + pl.externalId,
+                        pl.title,
+                        onlineSourceLabel(pl.source) + " · " + sub,
+                        pl.artworkUrl
+                ));
+                if (out.size() >= 28) break;
+            }
+            return out;
+        }
+
+        if (parentId.startsWith("online:pl:")) {
+            String rest = parentId.substring("online:pl:".length());
+            int sep = rest.indexOf(':');
+            if (sep > 0) {
+                String src = rest.substring(0, sep);
+                String plId = rest.substring(sep + 1);
+                List<AutoBridge.TrackEntry> tracks = OnlineMusicPlugin.playlistTracksForService(src, plId);
+                AutoBridge.get().setOnlineContextTracks(parentId, tracks);
+                for (AutoBridge.TrackEntry t : tracks) {
+                    out.add(toPlayableOnlineItem(t, parentId));
+                    if (out.size() >= 60) break;
+                }
+            }
+            return out;
+        }
+
+        if ("online:history".equals(parentId)) {
+            List<String> terms = new ArrayList<>(AutoBridge.get().getOnlineHistoryCopy());
+            String[] defaults = new String[]{
+                    "Nhạc trẻ Việt Nam hay nhất",
+                    "Bolero trữ tình",
+                    "Nhạc Hoa lời Việt",
+                    "Remix sôi động",
+                    "Lofi chill nhẹ nhàng"
+            };
+            for (String d : defaults) {
+                boolean exists = false;
+                for (String t : terms) {
+                    if (t.equalsIgnoreCase(d)) {
+                        exists = true;
+                        break;
+                    }
+                }
+                if (!exists) terms.add(d);
+            }
+            for (String term : terms) {
+                out.add(toBrowsableItem(
+                        "online:q:" + urlEncodeUtf8(term),
+                        term,
+                        "Tìm trên YouTube Music · Zing MP3 · NCT"
+                ));
+                if (out.size() >= 16) break;
+            }
+            return out;
+        }
+
+        if (parentId.startsWith("online:q:")) {
+            String term = urlDecodeUtf8(parentId.substring("online:q:".length()));
+            if (!term.isEmpty()) {
+                List<AutoBridge.TrackEntry> hits = OnlineMusicPlugin.searchTracksForService("all", term);
+                AutoBridge.get().setOnlineContextTracks(parentId, hits);
+                for (AutoBridge.TrackEntry t : hits) {
+                    out.add(toPlayableOnlineItem(t, parentId));
+                    if (out.size() >= 40) break;
+                }
+            }
             return out;
         }
 
@@ -850,12 +1025,68 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
     }
 
     private MediaBrowserCompat.MediaItem toBrowsableItem(String id, String title, String subtitle) {
-        MediaDescriptionCompat desc = new MediaDescriptionCompat.Builder()
+        return toBrowsableWithIcon(id, title, subtitle, null);
+    }
+
+    private MediaBrowserCompat.MediaItem toBrowsableWithIcon(String id, String title, String subtitle, String iconUrl) {
+        MediaDescriptionCompat.Builder b = new MediaDescriptionCompat.Builder()
                 .setMediaId(safeNonEmpty(id, "node:item"))
                 .setTitle(safeNonEmpty(title, "Thư mục"))
-                .setSubtitle(safe(subtitle))
-                .build();
-        return new MediaBrowserCompat.MediaItem(desc, MediaBrowserCompat.MediaItem.FLAG_BROWSABLE);
+                .setSubtitle(safe(subtitle));
+        if (iconUrl != null && (iconUrl.startsWith("https://") || iconUrl.startsWith("http://"))) {
+            try {
+                b.setIconUri(Uri.parse(iconUrl));
+            } catch (Exception ignored) {
+            }
+        }
+        return new MediaBrowserCompat.MediaItem(b.build(), MediaBrowserCompat.MediaItem.FLAG_BROWSABLE);
+    }
+
+    private MediaBrowserCompat.MediaItem toPlayableOnlineItem(AutoBridge.TrackEntry t, String contextId) {
+        if (t != null && t.id != null && !t.id.isEmpty() && contextId != null && !contextId.isEmpty()) {
+            if (browsedContextBySongId.size() > 2500) {
+                browsedContextBySongId.clear();
+            }
+            browsedContextBySongId.put(t.id, contextId);
+        }
+        String title = safe(t.title).trim();
+        String artist = safe(t.artist).trim();
+        String srcLbl = onlineSourceLabel(t.source);
+        String sub = artist.isEmpty() ? srcLbl : (artist + " · " + srcLbl);
+        MediaDescriptionCompat.Builder b = new MediaDescriptionCompat.Builder()
+                .setMediaId("song:" + safe(t.id))
+                .setTitle(title.isEmpty() ? "Không rõ tên" : title)
+                .setSubtitle(sub);
+        if (t.artworkUrl != null && (t.artworkUrl.startsWith("https://") || t.artworkUrl.startsWith("http://"))) {
+            try {
+                b.setIconUri(Uri.parse(t.artworkUrl));
+            } catch (Exception ignored) {
+            }
+        }
+        return new MediaBrowserCompat.MediaItem(b.build(), MediaBrowserCompat.MediaItem.FLAG_PLAYABLE);
+    }
+
+    private static String onlineSourceLabel(String src) {
+        if ("ytmusic".equalsIgnoreCase(src)) return "YT Music";
+        if ("zingmp3".equalsIgnoreCase(src)) return "Zing MP3";
+        if ("nhaccuatui".equalsIgnoreCase(src)) return "NhacCuaTui";
+        return "Online";
+    }
+
+    private static String urlEncodeUtf8(String s) {
+        try {
+            return URLEncoder.encode(s == null ? "" : s, StandardCharsets.UTF_8.name());
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static String urlDecodeUtf8(String s) {
+        try {
+            return URLDecoder.decode(s == null ? "" : s, StandardCharsets.UTF_8.name());
+        } catch (Exception e) {
+            return s == null ? "" : s;
+        }
     }
 
     private MediaBrowserCompat.MediaItem toPlayableItem(AutoBridge.TrackEntry t, String contextId) {
@@ -973,33 +1204,31 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
         boolean needsPlaybackVerify = "playMediaId".equals(action) || "play".equals(action)
                 || "togglePlay".equals(action) || "next".equals(action) || "prev".equals(action);
         if (needsPlaybackVerify && mainHandler != null) {
-            boolean isOnlineCtx = false;
+            boolean isOnlineCtx = contextId != null && contextId.startsWith("online:");
             AutoBridge.StateSnapshot beforeSnap = AutoBridge.get().getPlaybackCopy();
             String checkId = "playMediaId".equals(action)
                     ? (mediaId.startsWith("song:") ? mediaId.substring(5) : mediaId)
                     : safe(beforeSnap.songId);
-            if (!checkId.isEmpty()) {
-                for (AutoBridge.TrackEntry t : getEffectiveTracks()) {
-                    if (checkId.equals(t.id)) {
-                        isOnlineCtx = (t.externalId != null && !t.externalId.isEmpty())
-                                || (t.uri != null && t.uri.startsWith("http"));
-                        break;
-                    }
+            if (!isOnlineCtx && !checkId.isEmpty()) {
+                AutoBridge.TrackEntry found = AutoBridge.get().findTrackById(checkId);
+                if (found != null) {
+                    isOnlineCtx = (found.externalId != null && !found.externalId.isEmpty())
+                            || (found.uri != null && found.uri.startsWith("http"));
                 }
             }
-            final boolean isOnlineCtxFinal = isOnlineCtx;
+            final boolean wasPlayingBefore = beforeSnap.isPlaying;
             final String ctxFinal = contextId;
 
-            long waitMs = jsFg ? (isOnlineCtx ? 3200L : 2000L) : (isOnlineCtx ? 3000L : 2200L);
+            long waitMs = jsFg ? (isOnlineCtx ? 3500L : 2000L) : (isOnlineCtx ? 3600L : 2200L);
             Runnable verify = () -> {
                 pendingVerifyTask = null;
                 AutoBridge.StateSnapshot cur = AutoBridge.get().getPlaybackCopy();
                 boolean jsUpdated = AutoBridge.get().getJsSyncSeq() > seqBefore;
                 if ("togglePlay".equals(action)) {
-                    if (!jsUpdated) {
+                    if (!jsUpdated && cur.isPlaying == wasPlayingBefore) {
                         handleFallbackAction(action, mediaId, seekPosMs, ctxFinal);
                     }
-                } else if (!cur.isPlaying && (!isOnlineCtxFinal || !jsUpdated)) {
+                } else if (!cur.isPlaying && !fallbackActive) {
                     handleFallbackAction(action, mediaId, seekPosMs, ctxFinal);
                 }
             };
@@ -1023,6 +1252,11 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
                         playFallbackTrack(t);
                         return;
                     }
+                }
+                AutoBridge.TrackEntry cachedHit = AutoBridge.get().findTrackById(cleanId);
+                if (cachedHit != null) {
+                    playFallbackTrack(cachedHit);
+                    return;
                 }
                 for (AutoBridge.TrackEntry t : allTracks) {
                     if (cleanId.equals(t.id)) {
@@ -1134,11 +1368,15 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
         if (t == null) return;
         String playUri = safe(t.uri);
         String streamUa = "";
+        String resolvedLyrics = "";
         if ((playUri.isEmpty() || playUri.contains("/online-proxy")) && t.externalId != null && !t.externalId.isEmpty()) {
             String[] resolved = OnlineMusicPlugin.resolveStreamForService(t.source, t.externalId, t.title, t.artist);
             if (!resolved[0].isEmpty()) {
                 playUri = resolved[0];
                 streamUa = resolved[1];
+                if (resolved.length > 2 && resolved[2] != null && !resolved[2].isEmpty()) {
+                    resolvedLyrics = resolved[2];
+                }
             }
         }
         if (playUri.isEmpty()) {
@@ -1170,6 +1408,18 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
                     hdrs.put("Referer", "https://www.nhaccuatui.com/");
                 }
                 mp.setDataSource(getApplicationContext(), Uri.parse(playUri), hdrs);
+            } else if (playUri.startsWith("content://")) {
+                boolean pfdSet = false;
+                try (ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(Uri.parse(playUri), "r")) {
+                    if (pfd != null) {
+                        mp.setDataSource(pfd.getFileDescriptor());
+                        pfdSet = true;
+                    }
+                } catch (Exception ignored) {
+                }
+                if (!pfdSet) {
+                    mp.setDataSource(getApplicationContext(), Uri.parse(playUri));
+                }
             } else {
                 mp.setDataSource(getApplicationContext(), Uri.parse(playUri));
             }
@@ -1180,7 +1430,9 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
             fallbackSongId = t.id;
 
             AutoBridge.StateSnapshot prev = AutoBridge.get().getPlaybackCopy();
-            String lrcForTrack = (t.lrc != null && !t.lrc.isEmpty()) ? t.lrc : AutoBridge.get().getTrackLyrics(t.id);
+            String lrcForTrack = !resolvedLyrics.isEmpty()
+                    ? resolvedLyrics
+                    : ((t.lrc != null && !t.lrc.isEmpty()) ? t.lrc : AutoBridge.get().getTrackLyrics(t.id));
             AutoBridge.StateSnapshot loadingSnap = new AutoBridge.StateSnapshot();
             loadingSnap.songId = t.id;
             loadingSnap.title = safeNonEmpty(t.title, "Amusic");
@@ -1318,12 +1570,14 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
             } else {
                 audioManager.requestAudioFocus(focusChangeListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
             }
+            holdingAudioFocus = true;
         } catch (Exception ignored) {
         }
     }
 
     private void abandonAudioFocus() {
-        if (audioManager == null) return;
+        if (!holdingAudioFocus || audioManager == null) return;
+        holdingAudioFocus = false;
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focusRequest != null) {
                 audioManager.abandonAudioFocusRequest(focusRequest);
@@ -1336,8 +1590,10 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
 
     private void acquireWakeLock() {
         try {
-            if (wakeLock != null && !wakeLock.isHeld()) {
+            long now = System.currentTimeMillis();
+            if (wakeLock != null && (!wakeLock.isHeld() || now - lastWakeLockAcquireMs > 15 * 60 * 1000L)) {
                 wakeLock.acquire(30 * 60 * 1000L);
+                lastWakeLockAcquireMs = now;
             }
         } catch (Exception ignored) {
         }
@@ -1348,33 +1604,49 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
             if (wakeLock != null && wakeLock.isHeld()) {
                 wakeLock.release();
             }
+            lastWakeLockAcquireMs = 0L;
         } catch (Exception ignored) {
+        }
+    }
+
+    private void pulseCarHeartbeat(String tag) {
+        if (AutoBridge.get().isAaConnected()) {
+            AutoBridge.get().markCarBrowserHeartbeat(tag);
+        }
+        if (mainHandler != null && pendingDisconnectTask != null) {
+            mainHandler.removeCallbacks(pendingDisconnectTask);
+            pendingDisconnectTask = null;
         }
     }
 
     private class SessionCallback extends MediaSessionCompat.Callback {
         @Override
         public void onPlay() {
+            pulseCarHeartbeat("session:play");
             dispatchTransport("play", "", -1);
         }
 
         @Override
         public void onPause() {
+            pulseCarHeartbeat("session:pause");
             dispatchTransport("pause", "", -1);
         }
 
         @Override
         public void onSkipToNext() {
+            pulseCarHeartbeat("session:next");
             dispatchTransport("next", "", -1);
         }
 
         @Override
         public void onSkipToPrevious() {
+            pulseCarHeartbeat("session:prev");
             dispatchTransport("prev", "", -1);
         }
 
         @Override
         public void onSeekTo(long pos) {
+            pulseCarHeartbeat("session:seek");
             dispatchTransport("seek", "", pos);
         }
 
@@ -1385,18 +1657,30 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
 
         @Override
         public void onPlayFromMediaId(String mediaId, Bundle extras) {
+            pulseCarHeartbeat("session:mediaId");
             dispatchTransportWithContext("playMediaId", mediaId == null ? "" : mediaId, -1, "");
         }
 
         @Override
         public void onPlayFromSearch(String query, Bundle extras) {
+            pulseCarHeartbeat("session:search");
             ioPool.execute(() -> {
-                String q = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
+                String rawQ = query == null ? "" : query.trim();
+                String q = rawQ.toLowerCase(Locale.ROOT);
                 for (AutoBridge.TrackEntry t : getEffectiveTracks()) {
                     String hay = (safe(t.title) + " " + safe(t.artist)).toLowerCase(Locale.ROOT);
                     if (q.isEmpty() || hay.contains(q)) {
                         dispatchTransportWithContext("playMediaId", "song:" + t.id, -1, NODE_ALL);
                         return;
+                    }
+                }
+                if (!rawQ.isEmpty()) {
+                    AutoBridge.get().addOnlineSearchHistory(rawQ);
+                    List<AutoBridge.TrackEntry> onlineHits = OnlineMusicPlugin.searchTracksForService("all", rawQ);
+                    if (!onlineHits.isEmpty()) {
+                        String searchCtx = "online:q:" + urlEncodeUtf8(rawQ);
+                        AutoBridge.get().setOnlineContextTracks(searchCtx, onlineHits);
+                        dispatchTransportWithContext("playMediaId", "song:" + onlineHits.get(0).id, -1, searchCtx);
                     }
                 }
             });
@@ -1448,6 +1732,7 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
         }
         if (connected) {
             wasAaConnected = true;
+            acquireWakeLock();
             triggerAutoHudOnConnect();
             if (mainHandler != null) {
                 mainHandler.postDelayed(() -> {
@@ -1463,21 +1748,30 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
         refreshSessionAndNotification();
         if (!wasAaConnected) return;
 
-        dispatchTransport("pause", "", -1);
-        if (fallbackActive && fallbackPlayer != null) {
-            try {
-                if (fallbackPlayer.isPlaying()) {
-                    fallbackPlayer.pause();
-                }
-                updateFallbackSnapshot(false);
-            } catch (Exception ignored) {
-            }
-        }
-
+        // Wait 10 seconds before pausing playback or stopping services so transient CarConnection /
+        // wireless adapter / screen-lock blips NEVER interrupt music or freeze Android Auto.
         Runnable task = () -> {
             pendingDisconnectTask = null;
+            try {
+                UiModeManager ui = (UiModeManager) getSystemService(Context.UI_MODE_SERVICE);
+                if (ui != null && ui.getCurrentModeType() == Configuration.UI_MODE_TYPE_CAR) {
+                    AutoBridge.get().updateUiModeCar(true, "ui-mode-car-recheck");
+                    return;
+                }
+            } catch (Exception ignored) {
+            }
             if (AutoBridge.get().isAaConnected()) return;
             wasAaConnected = false;
+            dispatchTransport("pause", "", -1);
+            if (fallbackActive && fallbackPlayer != null) {
+                try {
+                    if (fallbackPlayer.isPlaying()) {
+                        fallbackPlayer.pause();
+                    }
+                    updateFallbackSnapshot(false);
+                } catch (Exception ignored) {
+                }
+            }
             HudCaptureManager.get(getApplicationContext()).stopAndKillTargetApp();
             cancelPendingVerify();
             releaseFallbackPlayer();
@@ -1489,7 +1783,7 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
         };
         pendingDisconnectTask = task;
         if (mainHandler != null) {
-            mainHandler.postDelayed(task, 1200L);
+            mainHandler.postDelayed(task, 10000L);
         } else {
             task.run();
         }
@@ -1523,7 +1817,9 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
             }
             acquireWakeLock();
             lastErrorMessage = "";
-        } else if (!fallbackActive) {
+        } else if (fallbackActive || AutoBridge.get().isAaConnected()) {
+            acquireWakeLock();
+        } else {
             releaseWakeLock();
         }
         refreshSessionAndNotification();
@@ -1542,6 +1838,8 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
                 notifyChildrenChanged(NODE_ARTISTS);
                 notifyChildrenChanged(NODE_FOLDERS);
                 notifyChildrenChanged(NODE_RADIO);
+                notifyChildrenChanged(NODE_ONLINE);
+                notifyChildrenChanged("online:history");
                 notifyChildrenChanged(NODE_QUEUE);
             } catch (Exception ignored) {
             }

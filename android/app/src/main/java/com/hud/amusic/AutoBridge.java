@@ -18,6 +18,7 @@ public final class AutoBridge {
     private static final String PREFS_NAME = "amusic_auto_bridge";
     private static final String KEY_LIB_JSON = "lib_json";
     private static final String KEY_STATE_JSON = "state_json";
+    private static final String KEY_ONLINE_HIST_JSON = "online_hist_json";
 
     public static class TrackEntry {
         public String id = "";
@@ -91,8 +92,12 @@ public final class AutoBridge {
     private volatile long jsSyncSeq = 0L;
     private volatile boolean aaConnected = false;
     private volatile boolean carConnActive = false;
+    private volatile boolean uiModeCarActive = false;
+    private volatile boolean carBrowserBound = false;
     private volatile boolean carBrowserActive = false;
     private volatile long carBrowserAtMs = 0L;
+    private volatile long lastCarConnTrueAtMs = 0L;
+    private volatile boolean everHadCarConn = false;
     private volatile String aaReason = "disconnected";
 
     private final Object stateLock = new Object();
@@ -118,6 +123,9 @@ public final class AutoBridge {
     private List<String> favoriteIds = new ArrayList<>();
     private Map<String, List<String>> playlists = new HashMap<>();
     private Map<String, String> trackLyrics = new HashMap<>();
+    private List<String> onlineHistory = new ArrayList<>();
+    private final Map<String, TrackEntry> onlineTracksCache = new java.util.LinkedHashMap<>(128, 0.75f, true);
+    private final Map<String, List<TrackEntry>> onlineContextTracks = new java.util.LinkedHashMap<>(32, 0.75f, true);
 
     private final Object artLock = new Object();
     private byte[] wynSquareJpeg = null;
@@ -186,22 +194,80 @@ public final class AutoBridge {
     }
 
     public synchronized void updateConnectionSignals(Boolean carConn, Boolean browserActive, String reason) {
+        updateAllConnectionSignals(carConn, null, browserActive, null, reason);
+    }
+
+    public synchronized void updateUiModeCar(boolean isCarMode, String reason) {
+        updateAllConnectionSignals(null, isCarMode, null, null, reason);
+    }
+
+    public synchronized void setCarBrowserBound(boolean bound, String reason) {
+        updateAllConnectionSignals(null, null, bound ? Boolean.TRUE : Boolean.FALSE, bound ? Boolean.TRUE : Boolean.FALSE, reason);
+    }
+
+    public synchronized void markCarBrowserHeartbeat(String reason) {
+        this.carBrowserAtMs = System.currentTimeMillis();
+        if (!this.carBrowserActive) {
+            this.carBrowserActive = true;
+            recomputeConnectionLocked(reason);
+        }
+    }
+
+    public synchronized boolean isCarConnOrUiModeActive() {
+        return this.carConnActive || this.uiModeCarActive;
+    }
+
+    public synchronized boolean isCarBrowserBound() {
+        return this.carBrowserBound;
+    }
+
+    public synchronized long getLastCarActivityMs() {
+        return Math.max(this.carBrowserAtMs, this.lastCarConnTrueAtMs);
+    }
+
+    public synchronized void updateAllConnectionSignals(
+            Boolean carConn,
+            Boolean uiModeCar,
+            Boolean browserActive,
+            Boolean browserBound,
+            String reason
+    ) {
+        long now = System.currentTimeMillis();
         boolean wasCarConn = this.carConnActive;
         if (carConn != null) {
             this.carConnActive = carConn;
-            if (!carConn) {
-                if (wasCarConn || System.currentTimeMillis() - this.carBrowserAtMs > 2500L) {
-                    this.carBrowserActive = false;
-                }
+            if (carConn) {
+                this.everHadCarConn = true;
+                this.lastCarConnTrueAtMs = now;
             }
+        }
+        if (uiModeCar != null) {
+            this.uiModeCarActive = uiModeCar;
+            if (uiModeCar) {
+                this.lastCarConnTrueAtMs = now;
+            }
+        }
+        if (browserBound != null) {
+            this.carBrowserBound = browserBound;
         }
         if (browserActive != null) {
             this.carBrowserActive = browserActive;
             if (browserActive) {
-                this.carBrowserAtMs = System.currentTimeMillis();
+                this.carBrowserAtMs = now;
+            }
+        } else if (carConn != null && !carConn) {
+            // Only drop browser connection signals if CarConnection was previously active and is now off (with UiMode off too).
+            // MusicService waits 10s without pausing before acting, so transient blips never interrupt playback.
+            if (wasCarConn && this.everHadCarConn && !this.uiModeCarActive) {
+                this.carBrowserActive = false;
+                this.carBrowserBound = false;
             }
         }
-        boolean next = this.carConnActive || this.carBrowserActive;
+        recomputeConnectionLocked(reason);
+    }
+
+    private void recomputeConnectionLocked(String reason) {
+        boolean next = this.carConnActive || this.uiModeCarActive || this.carBrowserActive || this.carBrowserBound;
         if (reason != null && !reason.isEmpty()) {
             this.aaReason = next ? reason : "disconnected";
         } else if (!next) {
@@ -745,7 +811,111 @@ public final class AutoBridge {
                     }
                 }
             }
+            String histStr = sp.getString(KEY_ONLINE_HIST_JSON, "");
+            if (histStr != null && !histStr.isEmpty()) {
+                List<String> parsedHist = parseStringList(new JSONArray(histStr));
+                synchronized (libraryLock) {
+                    if (this.onlineHistory.isEmpty() && !parsedHist.isEmpty()) {
+                        this.onlineHistory = parsedHist;
+                    }
+                }
+            }
         } catch (Exception ignored) {
+        }
+    }
+
+    public void setOnlineHistory(JSONArray histArr) {
+        if (histArr == null) return;
+        List<String> list = parseStringList(histArr);
+        if (list.size() > 15) {
+            list = new ArrayList<>(list.subList(0, 15));
+        }
+        synchronized (libraryLock) {
+            this.onlineHistory = list;
+        }
+        if (appContext != null) {
+            try {
+                SharedPreferences sp = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                sp.edit().putString(KEY_ONLINE_HIST_JSON, histArr.toString()).apply();
+            } catch (Exception ignored) {
+            }
+        }
+        for (Listener l : listeners) {
+            try {
+                l.onLibraryUpdated();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    public void addOnlineSearchHistory(String term) {
+        String clean = term == null ? "" : term.trim();
+        if (clean.isEmpty()) return;
+        JSONArray arr = new JSONArray();
+        synchronized (libraryLock) {
+            List<String> next = new ArrayList<>();
+            next.add(clean);
+            for (String s : this.onlineHistory) {
+                if (!s.equalsIgnoreCase(clean)) {
+                    next.add(s);
+                }
+                if (next.size() >= 12) break;
+            }
+            this.onlineHistory = next;
+            for (String s : next) arr.put(s);
+        }
+        if (appContext != null) {
+            try {
+                SharedPreferences sp = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                sp.edit().putString(KEY_ONLINE_HIST_JSON, arr.toString()).apply();
+            } catch (Exception ignored) {
+            }
+        }
+        for (Listener l : listeners) {
+            try {
+                l.onLibraryUpdated();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    public List<String> getOnlineHistoryCopy() {
+        synchronized (libraryLock) {
+            return new ArrayList<>(onlineHistory);
+        }
+    }
+
+    public void upsertOnlineTracks(List<TrackEntry> list) {
+        if (list == null || list.isEmpty()) return;
+        synchronized (libraryLock) {
+            for (TrackEntry t : list) {
+                if (t == null || t.id == null || t.id.isEmpty()) continue;
+                onlineTracksCache.put(t.id, t);
+            }
+            while (onlineTracksCache.size() > 600) {
+                String oldestKey = onlineTracksCache.keySet().iterator().next();
+                onlineTracksCache.remove(oldestKey);
+            }
+        }
+    }
+
+    public void setOnlineContextTracks(String ctxId, List<TrackEntry> list) {
+        if (ctxId == null || ctxId.isEmpty() || list == null) return;
+        upsertOnlineTracks(list);
+        synchronized (libraryLock) {
+            onlineContextTracks.put(ctxId, new ArrayList<>(list));
+            while (onlineContextTracks.size() > 30) {
+                String oldestKey = onlineContextTracks.keySet().iterator().next();
+                onlineContextTracks.remove(oldestKey);
+            }
+        }
+    }
+
+    public List<TrackEntry> getOnlineContextTracksCopy(String ctxId) {
+        if (ctxId == null || ctxId.isEmpty()) return new ArrayList<>();
+        synchronized (libraryLock) {
+            List<TrackEntry> hit = onlineContextTracks.get(ctxId);
+            return hit != null ? new ArrayList<>(hit) : new ArrayList<>();
         }
     }
 
@@ -776,6 +946,8 @@ public final class AutoBridge {
             for (TrackEntry t : radioTracks) {
                 if (id.equals(t.id)) return t;
             }
+            TrackEntry online = onlineTracksCache.get(id);
+            if (online != null) return online;
         }
         return null;
     }

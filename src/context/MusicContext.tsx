@@ -397,6 +397,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const usingNativeFallbackRef = useRef(false);
   const nativeFallbackUriRef = useRef('');
   const playNextTrackRef = useRef<() => void>(() => {});
+  const playOnlineTrackRef = useRef<(track: OnlineTrack, suggestions?: OnlineTrack[]) => Promise<void>>(async () => {});
   const playSeqRef = useRef(0);
   const currentRef = useRef<Song | null>(null);
   const positionMsRef = useRef(0);
@@ -3105,6 +3106,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         playlists: playlistsIds,
         streams: streamsPayload,
         queueIds: queue.map((s) => s.id),
+        onlineHistory: prefsStore.getOnlineHistory(),
       }).catch(() => {});
     })();
     return () => {
@@ -3170,6 +3172,16 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       autoCapKeyRef.current = '';
       setCapDiag('Đã ngắt kết nối Android Auto — đã dừng nhạc và tắt app tốc độ');
     } else if (ev.action === 'playMediaId' && ev.mediaId) {
+      if (
+        ev.track &&
+        ev.track.externalId &&
+        (ev.track.source === 'ytmusic' || ev.track.source === 'zingmp3' || ev.track.source === 'nhaccuatui')
+      ) {
+        const ctxList =
+          ev.contextTracks && ev.contextTracks.length > 0 ? ev.contextTracks : [ev.track];
+        void playOnlineTrackRef.current(ev.track, ctxList);
+        return;
+      }
       const cleanId = ev.mediaId.startsWith('song:') ? ev.mediaId.slice(5) : ev.mediaId;
       const ctx = ev.contextId || '';
       const matchSong = (s: Song) => s.id === cleanId || s.nativeUri === cleanId || s.path === cleanId;
@@ -3517,6 +3529,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     },
     [onlineTrackToSong, onlineDtoToLazySong, refreshLyricsForCurrent, setScreen]
   );
+  playOnlineTrackRef.current = playOnlineTrack;
 
   const enqueueOnlineTrack = useCallback(
     async (track: OnlineTrack) => {

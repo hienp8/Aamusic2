@@ -18,6 +18,8 @@ import {
 } from 'lucide-react';
 import { useMusic } from '../context/MusicContext';
 import { prefsStore } from '../lib/db';
+import { AndroidAuto } from '../lib/nativeAuto';
+import { isNativeAndroid } from '../lib/nativeMusic';
 import { fmtTime } from '../lib/lrc';
 import {
   fetchOnlineExplore,
@@ -170,6 +172,9 @@ export const OnlineMusicPanel: React.FC = () => {
         ...prev.filter((item) => item.toLowerCase() !== clean.toLowerCase()),
       ].slice(0, 12);
       prefsStore.saveOnlineHistory(next);
+      if (isNativeAndroid()) {
+        void AndroidAuto.syncOnlineHistory({ history: next }).catch(() => {});
+      }
       return next;
     });
   }, []);
@@ -177,6 +182,9 @@ export const OnlineMusicPanel: React.FC = () => {
   const clearHistory = () => {
     setSearchHistory([]);
     prefsStore.saveOnlineHistory([]);
+    if (isNativeAndroid()) {
+      void AndroidAuto.syncOnlineHistory({ history: [] }).catch(() => {});
+    }
   };
 
   const exitToExplore = useCallback(() => {
