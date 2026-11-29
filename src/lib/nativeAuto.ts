@@ -3,6 +3,11 @@ import { registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 export interface AndroidAutoState {
   aaConnected: boolean;
   reason?: string;
+  songId?: string;
+  isFav?: boolean;
+  shuffle?: boolean;
+  repeatMode?: 'off' | 'all' | 'one' | string;
+  toggleEpoch?: number;
 }
 
 export interface AndroidAutoActionEvent {
@@ -20,11 +25,30 @@ export interface AndroidAutoActionEvent {
     | 'disconnectExit';
   mediaId?: string;
   seekPosMs?: number;
+  contextId?: string;
+  songId?: string;
+  isFav?: boolean;
+  shuffle?: boolean;
+  repeatMode?: 'off' | 'all' | 'one' | string;
 }
 
 export interface AndroidAutoConnectionEvent {
   connected: boolean;
   reason?: string;
+}
+
+export interface AndroidAutoLibraryTrack {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  folder?: string;
+  durationMs: number;
+  uri: string;
+  artworkUrl?: string;
+  source?: string;
+  externalId?: string;
+  lrc?: string;
 }
 
 export interface AndroidAutoPluginInterface {
@@ -62,21 +86,13 @@ export interface AndroidAutoPluginInterface {
     capBandPos?: number;
   }): Promise<void>;
   syncLibrary(opts: {
-    tracks: Array<{
-      id: string;
-      title: string;
-      artist: string;
-      album: string;
-      durationMs: number;
-      uri: string;
-      artworkUrl?: string;
-      source?: string;
-      externalId?: string;
-      lrc?: string;
-    }>;
+    tracks: AndroidAutoLibraryTrack[];
     favorites: string[];
     playlists: Record<string, string[]>;
+    streams?: AndroidAutoLibraryTrack[];
+    queueIds?: string[];
   }): Promise<void>;
+  syncQueue(opts: { queueIds: string[] }): Promise<void>;
   updateWynArt(opts: { squareDataUrl?: string; bandDataUrl?: string }): Promise<void>;
   stopService(): Promise<void>;
   addListener(

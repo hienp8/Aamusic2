@@ -27,13 +27,29 @@ public class ScreenCaptureService extends Service {
                 .setSilent(true)
                 .build();
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            int fgsType = isProjection
-                    ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-                    : ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC;
-            startForeground(NOTIF_ID, notification, fgsType);
-        } else {
-            startForeground(NOTIF_ID, notification);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                int fgsType = isProjection
+                        ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                        : ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC;
+                try {
+                    startForeground(NOTIF_ID, notification, fgsType);
+                } catch (Throwable t) {
+                    if (isProjection) {
+                        startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+                    } else {
+                        throw t;
+                    }
+                }
+            } else {
+                startForeground(NOTIF_ID, notification);
+            }
+        } catch (Throwable ignored) {
+            try {
+                startForeground(NOTIF_ID, notification);
+            } catch (Throwable ignored2) {
+                stopSelf();
+            }
         }
         return START_NOT_STICKY;
     }

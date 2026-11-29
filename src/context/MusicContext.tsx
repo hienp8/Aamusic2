@@ -16,7 +16,7 @@ import { EQ_FREQS, EQ_PRESETS, WebAudioEngine } from '../lib/audioEngine';
 import { dbStore, prefsStore, type EqSettingsData, type ListsData } from '../lib/db';
 import { extractDominantTint, probeAudioDuration, readAudioTags, writeId3ToMp3Blob } from '../lib/id3';
 import { Lrc, guessFromPath, hasHan, missingTagsOf, sanitizeAudioFileBase, splitViCnTag, toTitleCaseWords } from '../lib/lrc';
-import { AndroidAuto } from '../lib/nativeAuto';
+import { AndroidAuto, type AndroidAutoActionEvent } from '../lib/nativeAuto';
 import { LocalMusic, base64ToBytes, bytesToBase64, isNativeAndroid, type NativeScannedSong } from '../lib/nativeMusic';
 import { ScreenCapture, type CaptureConfigInput, type InstalledAppInfo } from '../lib/nativeCapture';
 import { Net } from '../lib/net';
@@ -367,7 +367,9 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [libraryMsg, setLibraryMsg] = useState('');
   const nativeServerUrlRef = useRef('');
   const pickingFolderRef = useRef(false);
-  const aaActionHandlerRef = useRef<((ev: { action: string; mediaId?: string; seekPosMs?: number }) => void) | null>(null);
+  const aaActionHandlerRef = useRef<((ev: AndroidAutoActionEvent) => void) | null>(null);
+  const lastKnownAutoEpochRef = useRef<number>(-1);
+  const lastSentLrcSigRef = useRef<string>('');
   const autoCapKeyRef = useRef('');
   const startingCaptureRef = useRef(false);
   const updateConfigTimerRef = useRef<number | null>(null);
@@ -625,16 +627,6 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       } catch {
         // ignore fast header inspect failure
-      }
-      try {
-        const { base64 } = await LocalMusic.readTrackBase64({ uri: s.nativeUri });
-        const bytes = base64ToBytes(base64);
-        const parsed = await readAudioTags(new Blob([bytes as BlobPart]), s.path || 'track.mp3');
-        if (parsed.lyrics.trim()) {
-          return enrichAndReturn(parsed.lyrics, false);
-        }
-      } catch {
-        // ignore read fallback error
       }
     }
     return '';
@@ -1261,7 +1253,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [settings.lockLyrics, settings.notifPinyin, lyricLines, positionMs, lyricOffsetMs]);
 
   useEffect(() => {
-    if (!('mediaSession' in navigator) || !current) return;
+    if (isNativeAndroid() || !('mediaSession' in navigator) || !current) return;
     const title = getTitle(current);
     const baseArtist = getArtist(current);
     const artist = activeLyricLine || baseArtist;
@@ -2931,25 +2923,73 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, [settings, buildCaptureConfig]);
 
-  // Track Android Auto connection state natively & handle media commands from Car / Notification
+  // Track Android Auto connection state natively & reconcile any background toggles on resume
   useEffect(() => {
     if (!isNativeAndroid()) return;
-    void AndroidAuto.getState()
-      .then((st) => setAaConnected(Boolean(st.aaConnected)))
-      .catch(() => {});
+    const reconcileAutoState = () => {
+      void AndroidAuto.getState()
+        .then((st) => {
+          setAaConnected(Boolean(st.aaConnected));
+          const epoch = typeof st.toggleEpoch === 'number' ? st.toggleEpoch : -1;
+          if (lastKnownAutoEpochRef.current < 0) {
+            lastKnownAutoEpochRef.current = Math.max(0, epoch);
+            return;
+          }
+          if (epoch > lastKnownAutoEpochRef.current) {
+            lastKnownAutoEpochRef.current = epoch;
+            if (typeof st.shuffle === 'boolean') {
+              const nextShuf = st.shuffle;
+              setShuffle(nextShuf);
+              if (nextShuf) {
+                setShuffleOrder(buildShuffleOrder(queue.length, currentQueueIndex));
+              }
+            }
+            if (st.repeatMode === 'off' || st.repeatMode === 'all' || st.repeatMode === 'one') {
+              setRepeatMode(st.repeatMode);
+            }
+            if (st.songId && typeof st.isFav === 'boolean') {
+              const target = songById(st.songId) ?? currentRef.current;
+              if (target && target.id === st.songId) {
+                const k = songKey(target);
+                const nextFav = st.isFav;
+                setLists((prev) => {
+                  const has = prev.favorites.includes(k);
+                  if (has === nextFav) return prev;
+                  return {
+                    ...prev,
+                    favorites: nextFav ? [...prev.favorites, k] : prev.favorites.filter((x) => x !== k),
+                  };
+                });
+              }
+            }
+          }
+        })
+        .catch(() => {});
+    };
+    reconcileAutoState();
+    const onVis = () => {
+      if (document.visibilityState === 'visible') reconcileAutoState();
+    };
+    document.addEventListener('visibilitychange', onVis);
     const subPromise = AndroidAuto.addListener('aaConnectionChanged', (ev) => {
       setAaConnected(Boolean(ev.connected));
     });
     return () => {
+      document.removeEventListener('visibilitychange', onVis);
       void subPromise.then((h) => h.remove());
     };
-  }, []);
+  }, [queue.length, currentQueueIndex, songById]);
 
   // Sync current playback metadata, synced lyric line, and state to native MusicService / Android Auto
   useEffect(() => {
     if (!isNativeAndroid()) return;
     const cur = current;
     const fav = cur ? lists.favorites.includes(songKey(cur)) : false;
+    const lrcSig = `${cur?.id ?? ''}|${rawLyricsText.length}|${rawLyricsText.slice(0, 32)}`;
+    const includeLrc = lrcSig !== lastSentLrcSigRef.current;
+    if (includeLrc) {
+      lastSentLrcSigRef.current = lrcSig;
+    }
     void AndroidAuto.syncPlayback({
       songId: cur?.id ?? '',
       title: cur ? getTitle(cur) : 'Amusic',
@@ -2965,7 +3005,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       repeatMode,
       lockLyrics: settings.lockLyrics,
       lyricLine: activeLyricLine,
-      lrcText: rawLyricsText,
+      lrcText: includeLrc ? rawLyricsText : '',
       lyricOffsetMs,
       notifPinyin: settings.notifPinyin,
       notifExtra: settings.notifExtra,
@@ -3014,7 +3054,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     getAlbum,
   ]);
 
-  // Sync browseable song library / favorites / playlists to MusicService for Android Auto browse tree
+  // Sync browseable song library / favorites / playlists / folders / streams to MusicService for Android Auto browse tree
   useEffect(() => {
     if (!isNativeAndroid()) return;
     let cancelled = false;
@@ -3024,11 +3064,14 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const tracksPayload = songs.slice(0, 1500).map((s) => {
         const rawLrc = lyricsMap[s.id];
         const timedLrc = rawLrc && rawLrc.includes('[') ? rawLrc.slice(0, 16384) : '';
+        const slashIdx = s.path ? s.path.lastIndexOf('/') : -1;
+        const folder = slashIdx > 0 ? s.path.slice(0, slashIdx) : s.path ? '/' : '';
         return {
           id: s.id,
           title: getTitle(s),
           artist: getArtist(s),
           album: getAlbum(s),
+          folder,
           durationMs: s.durationMs || 0,
           uri: s.nativeUri || s.streamUrl || '',
           artworkUrl: s.artworkUrl || '',
@@ -3037,6 +3080,19 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           lrc: timedLrc,
         };
       });
+      const streamsPayload = streams.map((s) => ({
+        id: s.id,
+        title: getTitle(s),
+        artist: 'Radio',
+        album: 'Radio',
+        folder: '',
+        durationMs: 0,
+        uri: s.streamUrl || '',
+        artworkUrl: s.artworkUrl || '',
+        source: 'radio',
+        externalId: '',
+        lrc: '',
+      }));
       const keyToId = new Map([...allSongs, ...streams].map((s) => [songKey(s), s.id]));
       const favIds = lists.favorites.map((k) => keyToId.get(k) || k);
       const playlistsIds: Record<string, string[]> = {};
@@ -3047,12 +3103,20 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         tracks: tracksPayload,
         favorites: favIds,
         playlists: playlistsIds,
+        streams: streamsPayload,
+        queueIds: queue.map((s) => s.id),
       }).catch(() => {});
     })();
     return () => {
       cancelled = true;
     };
   }, [songs, allSongs, streams, lists.favorites, lists.playlists, editsVersion, lyricsVersion, getTitle, getArtist, getAlbum]);
+
+  // Keep Android Auto queue node synced cleanly without re-sending library metadata
+  useEffect(() => {
+    if (!isNativeAndroid()) return;
+    void AndroidAuto.syncQueue({ queueIds: queue.map((s) => s.id) }).catch(() => {});
+  }, [queue]);
 
   // Keep latest handler ref so Android Auto commands are never missed during listener re-subscription
   aaActionHandlerRef.current = (ev) => {
@@ -3070,16 +3134,32 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       playPrevTrack();
     } else if (ev.action === 'seek' && typeof ev.seekPosMs === 'number' && ev.seekPosMs >= 0) {
       seekTo(ev.seekPosMs);
-    } else if (ev.action === 'fav' && current) {
+    } else if (ev.action === 'fav') {
+      const target = (ev.songId ? songById(ev.songId) : undefined) ?? currentRef.current;
+      if (!target) return;
+      const k = songKey(target);
       setLists((prev) => {
-        const k = songKey(current);
         const has = prev.favorites.includes(k);
-        return { ...prev, favorites: has ? prev.favorites.filter((x) => x !== k) : [...prev.favorites, k] };
+        const nextOn = typeof ev.isFav === 'boolean' ? ev.isFav : !has;
+        if (nextOn === has) return prev;
+        return { ...prev, favorites: nextOn ? [...prev.favorites, k] : prev.favorites.filter((x) => x !== k) };
       });
     } else if (ev.action === 'shuffle') {
-      toggleShuffle();
+      if (typeof ev.shuffle === 'boolean') {
+        const nextShuf = ev.shuffle;
+        setShuffle(nextShuf);
+        if (nextShuf) {
+          setShuffleOrder(buildShuffleOrder(queue.length, currentQueueIndex));
+        }
+      } else {
+        toggleShuffle();
+      }
     } else if (ev.action === 'repeat') {
-      cycleRepeat();
+      if (ev.repeatMode === 'off' || ev.repeatMode === 'all' || ev.repeatMode === 'one') {
+        setRepeatMode(ev.repeatMode);
+      } else {
+        cycleRepeat();
+      }
     } else if (ev.action === 'disconnectExit') {
       usingNativeFallbackRef.current = false;
       nativeFallbackUriRef.current = '';
@@ -3091,17 +3171,59 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setCapDiag('Đã ngắt kết nối Android Auto — đã dừng nhạc và tắt app tốc độ');
     } else if (ev.action === 'playMediaId' && ev.mediaId) {
       const cleanId = ev.mediaId.startsWith('song:') ? ev.mediaId.slice(5) : ev.mediaId;
-      const idxInQueue = queue.findIndex((s) => s.id === cleanId || s.nativeUri === cleanId || s.path === cleanId);
+      const ctx = ev.contextId || '';
+      const matchSong = (s: Song) => s.id === cleanId || s.nativeUri === cleanId || s.path === cleanId;
+
+      if (ctx) {
+        let ctxList: Song[] | null = null;
+        if (ctx === 'node:fav') {
+          const favSet = new Set(lists.favorites);
+          ctxList = [...songs, ...streams].filter((s) => favSet.has(songKey(s)) || favSet.has(s.id));
+        } else if (ctx.startsWith('pl:')) {
+          const plKeys = new Set(lists.playlists[ctx.slice(3)] || []);
+          ctxList = [...songs, ...streams].filter((s) => plKeys.has(songKey(s)) || plKeys.has(s.id));
+        } else if (ctx.startsWith('alb:')) {
+          const albName = ctx.slice(4);
+          ctxList = songs.filter((s) => getAlbum(s) === albName);
+        } else if (ctx.startsWith('art:')) {
+          const artName = ctx.slice(4);
+          ctxList = songs.filter((s) => getArtist(s) === artName);
+        } else if (ctx.startsWith('dir:')) {
+          const dirPath = ctx.slice(4);
+          ctxList = songs.filter((s) => {
+            const slashIdx = s.path ? s.path.lastIndexOf('/') : -1;
+            const folder = slashIdx > 0 ? s.path.slice(0, slashIdx) : s.path ? '/' : '';
+            return folder === dirPath;
+          });
+        } else if (ctx === 'node:radio') {
+          ctxList = streams;
+        } else if (ctx === 'node:all') {
+          ctxList = songs;
+        } else if (ctx === 'node:queue') {
+          const idxQ = queue.findIndex(matchSong);
+          if (idxQ >= 0) {
+            void startTrackAt(queue, idxQ, 0, true);
+            return;
+          }
+        }
+        if (ctxList && ctxList.length > 0) {
+          const idxInCtx = ctxList.findIndex(matchSong);
+          if (idxInCtx >= 0) {
+            playList(ctxList, idxInCtx);
+            return;
+          }
+        }
+      }
+
+      const idxInQueue = queue.findIndex(matchSong);
       if (idxInQueue >= 0) {
         void startTrackAt(queue, idxInQueue, 0, true);
       } else {
-        const idxInLib = songs.findIndex((s) => s.id === cleanId || s.nativeUri === cleanId || s.path === cleanId);
+        const idxInLib = songs.findIndex(matchSong);
         if (idxInLib >= 0) {
           playList(songs, idxInLib);
         } else {
-          const hit =
-            allSongs.find((s) => s.id === cleanId || s.nativeUri === cleanId || s.path === cleanId) ||
-            streams.find((s) => s.id === cleanId);
+          const hit = allSongs.find(matchSong) || streams.find(matchSong);
           if (hit) {
             playList([hit, ...songs.filter((x) => x.id !== hit.id)], 0);
           }
@@ -3114,6 +3236,11 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   useEffect(() => {
     if (!isNativeAndroid()) return;
     const subPromise = AndroidAuto.addListener('aaAction', (ev) => {
+      if (ev.action === 'fav' || ev.action === 'shuffle' || ev.action === 'repeat') {
+        if (lastKnownAutoEpochRef.current >= 0) {
+          lastKnownAutoEpochRef.current += 1;
+        }
+      }
       aaActionHandlerRef.current?.(ev);
     });
     return () => {

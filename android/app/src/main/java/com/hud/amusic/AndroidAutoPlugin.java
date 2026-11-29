@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.os.Build;
 import android.util.Base64;
 
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -54,9 +55,15 @@ public class AndroidAutoPlugin extends Plugin implements AutoBridge.Listener {
 
     @PluginMethod
     public void getState(PluginCall call) {
+        AutoBridge.StateSnapshot cur = AutoBridge.get().getPlaybackCopy();
         JSObject ret = new JSObject();
         ret.put("aaConnected", AutoBridge.get().isAaConnected());
         ret.put("reason", AutoBridge.get().getAaReason());
+        ret.put("songId", cur.songId);
+        ret.put("isFav", cur.isFav);
+        ret.put("shuffle", cur.shuffle);
+        ret.put("repeatMode", cur.repeatMode);
+        ret.put("toggleEpoch", AutoBridge.get().getAutoToggleEpoch());
         call.resolve(ret);
     }
 
@@ -116,7 +123,7 @@ public class AndroidAutoPlugin extends Plugin implements AutoBridge.Listener {
         snap.fromFallback = false;
 
         AutoBridge.get().updatePlayback(snap);
-        if (snap.isPlaying) {
+        if (snap.isPlaying && !MusicService.isForegroundActive()) {
             try {
                 Intent svc = new Intent(getContext(), MusicService.class);
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -136,7 +143,16 @@ public class AndroidAutoPlugin extends Plugin implements AutoBridge.Listener {
         JSONArray favorites = call.getArray("favorites");
         JSObject playlistsObj = call.getObject("playlists");
         JSONObject pls = playlistsObj != null ? playlistsObj : new JSONObject();
-        AutoBridge.get().setLibrary(tracks, favorites, pls);
+        JSONArray streams = call.getArray("streams");
+        JSONArray queueIds = call.getArray("queueIds");
+        AutoBridge.get().setLibrary(tracks, favorites, pls, streams, queueIds);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void syncQueue(PluginCall call) {
+        JSONArray queueIds = call.getArray("queueIds");
+        AutoBridge.get().setQueueIds(queueIds != null ? queueIds : new JSArray());
         call.resolve();
     }
 
@@ -159,11 +175,7 @@ public class AndroidAutoPlugin extends Plugin implements AutoBridge.Listener {
         try {
             Intent svc = new Intent(getContext(), MusicService.class);
             svc.setAction(MusicService.ACTION_STOP_SERVICE);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                getContext().startService(svc);
-            } else {
-                getContext().startService(svc);
-            }
+            getContext().startService(svc);
         } catch (Exception ignored) {
         }
         call.resolve();
@@ -189,11 +201,24 @@ public class AndroidAutoPlugin extends Plugin implements AutoBridge.Listener {
     }
 
     @Override
-    public void onActionFromAuto(String action, String mediaId, long seekPosMs) {
+    public void onActionFromAuto(
+            String action,
+            String mediaId,
+            long seekPosMs,
+            String contextId,
+            boolean isFav,
+            boolean shuffle,
+            String repeatMode
+    ) {
         JSObject ev = new JSObject();
         ev.put("action", action);
         ev.put("mediaId", mediaId);
         ev.put("seekPosMs", seekPosMs);
+        ev.put("contextId", contextId != null ? contextId : "");
+        ev.put("songId", AutoBridge.get().getPlaybackCopy().songId);
+        ev.put("isFav", isFav);
+        ev.put("shuffle", shuffle);
+        ev.put("repeatMode", repeatMode != null ? repeatMode : "off");
         notifyListeners("aaAction", ev);
     }
 
@@ -215,6 +240,7 @@ public class AndroidAutoPlugin extends Plugin implements AutoBridge.Listener {
         ev.put("action", "disconnectExit");
         ev.put("mediaId", "");
         ev.put("seekPosMs", -1);
+        ev.put("contextId", "");
         notifyListeners("aaAction", ev);
         Activity act = getActivity();
         if (act != null) {
