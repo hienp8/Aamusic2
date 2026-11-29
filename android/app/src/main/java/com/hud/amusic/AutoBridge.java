@@ -1045,7 +1045,7 @@ public final class AutoBridge {
         synchronized (artLock) {
             b = wynSquareJpeg;
         }
-        return decodeSampledBitmap(b, 640);
+        return decodeSampledBitmap(b, 384);
     }
 
     public Bitmap decodeWynBand() {
@@ -1053,6 +1053,6 @@ public final class AutoBridge {
         synchronized (artLock) {
             b = wynBandJpeg;
         }
-        return decodeSampledBitmap(b, 640);
+        return decodeSampledBitmap(b, 384);
     }
 }

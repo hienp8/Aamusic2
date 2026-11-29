@@ -3270,14 +3270,24 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         autoCapKeyRef.current = key;
         void startNativeCapture(aaConnected, false);
       }
-    } else {
-      autoCapKeyRef.current = '';
-      if (capRunning) {
-        void ScreenCapture.stopCapture();
-        setCapRunning(false);
-        setCapDiag(settings.capEnabled ? 'Chụp hình HUD: chờ kết nối Android Auto' : 'Chụp hình HUD: đã tắt');
-      }
+      return;
     }
+    autoCapKeyRef.current = '';
+    if (!capRunning) return;
+    if (!settings.capEnabled && !settings.capAlways) {
+      void ScreenCapture.stopCapture();
+      setCapRunning(false);
+      setCapDiag('Chụp hình HUD: đã tắt');
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void ScreenCapture.stopCapture();
+      setCapRunning(false);
+      setCapDiag('Chụp hình HUD: chờ kết nối Android Auto');
+    }, 11000);
+    return () => {
+      window.clearTimeout(timer);
+    };
   }, [settings.capEnabled, settings.capAlways, settings.capPkg, aaConnected, capRunning, startNativeCapture]);
 
   const triggerMockCapture = useCallback(

@@ -14,6 +14,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.Process;
 import android.system.Os;
 import android.view.Display;
@@ -57,7 +58,9 @@ public final class RootVdHelper {
     private static final Object frameLock = new Object();
     private static volatile byte[] latestJpeg = null;
     private static volatile long lastEncodeMs = 0L;
+    private static volatile int frameSeq = 0;
     private static volatile String lastCreateErr = "";
+    private static volatile PowerManager.WakeLock vdWakeLock = null;
 
     private static final class FakeContext extends ContextWrapper {
         private final String pkg;
@@ -154,7 +157,7 @@ public final class RootVdHelper {
                     img = reader.acquireLatestImage();
                     if (img == null) return;
                     long now = System.currentTimeMillis();
-                    if (latestJpeg != null && now - lastEncodeMs < 240L) {
+                    if (latestJpeg != null && now - lastEncodeMs < 260L) {
                         return;
                     }
                     bmp = extractBitmap(img);
@@ -162,12 +165,13 @@ public final class RootVdHelper {
                     img = null;
                     if (bmp != null && !isMostlyBlack(bmp)) {
                         ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                        bmp.compress(Bitmap.CompressFormat.JPEG, 90, bos);
+                        bmp.compress(Bitmap.CompressFormat.JPEG, 85, bos);
                         byte[] bytes = bos.toByteArray();
                         if (bytes.length > 64) {
                             synchronized (frameLock) {
                                 latestJpeg = bytes;
                                 lastEncodeMs = now;
+                                frameSeq++;
                             }
                         }
                     }
@@ -280,7 +284,26 @@ public final class RootVdHelper {
                     System.exit(0);
                     return;
                 }
-                if ("CAP".equalsIgnoreCase(cmd)) {
+                if ("CAP2".equalsIgnoreCase(cmd)) {
+                    byte[] data;
+                    int seq;
+                    long encMs;
+                    synchronized (frameLock) {
+                        data = latestJpeg;
+                        seq = frameSeq;
+                        encMs = lastEncodeMs;
+                    }
+                    long ageMs = encMs > 0L ? Math.max(0L, System.currentTimeMillis() - encMs) : Long.MAX_VALUE;
+                    out.writeInt(seq);
+                    out.writeLong(ageMs);
+                    if (data == null || data.length == 0) {
+                        out.writeInt(0);
+                    } else {
+                        out.writeInt(data.length);
+                        out.write(data);
+                    }
+                    out.flush();
+                } else if ("CAP".equalsIgnoreCase(cmd)) {
                     byte[] data;
                     synchronized (frameLock) {
                         data = latestJpeg;
@@ -354,6 +377,7 @@ public final class RootVdHelper {
             Handler handler
     ) {
         Context baseCtx = resolveSystemContext();
+        acquireVdWakeLock(baseCtx);
         int uid = Process.myUid();
         String[] pkgCandidates;
         if (uid == 1000) {
@@ -367,10 +391,13 @@ public final class RootVdHelper {
         int[] flagCandidates = new int[]{
                 FLAG_PUBLIC | FLAG_OWN_CONTENT_ONLY | FLAG_SUPPORTS_TOUCH | FLAG_ROTATES_WITH_CONTENT
                         | FLAG_DESTROY_CONTENT_ON_REMOVAL | FLAG_TRUSTED | FLAG_OWN_DISPLAY_GROUP | FLAG_ALWAYS_UNLOCKED,
-                FLAG_PUBLIC | FLAG_OWN_CONTENT_ONLY | FLAG_SUPPORTS_TOUCH | FLAG_DESTROY_CONTENT_ON_REMOVAL
-                        | FLAG_TRUSTED | FLAG_OWN_DISPLAY_GROUP,
+                FLAG_PUBLIC | FLAG_OWN_CONTENT_ONLY | FLAG_SUPPORTS_TOUCH | FLAG_TRUSTED
+                        | FLAG_OWN_DISPLAY_GROUP | FLAG_ALWAYS_UNLOCKED,
+                FLAG_PUBLIC | FLAG_TRUSTED | FLAG_OWN_DISPLAY_GROUP | FLAG_ALWAYS_UNLOCKED,
                 FLAG_PUBLIC | FLAG_PRESENTATION | FLAG_OWN_CONTENT_ONLY | FLAG_SUPPORTS_TOUCH
                         | FLAG_TRUSTED | FLAG_OWN_DISPLAY_GROUP | FLAG_ALWAYS_UNLOCKED,
+                FLAG_PUBLIC | FLAG_OWN_CONTENT_ONLY | FLAG_SUPPORTS_TOUCH | FLAG_DESTROY_CONTENT_ON_REMOVAL
+                        | FLAG_TRUSTED | FLAG_OWN_DISPLAY_GROUP,
                 FLAG_PUBLIC | FLAG_OWN_CONTENT_ONLY | FLAG_SUPPORTS_TOUCH | FLAG_TRUSTED
                         | FLAG_CAN_SHOW_WITH_INSECURE_KEYGUARD,
                 FLAG_PUBLIC | FLAG_OWN_CONTENT_ONLY | FLAG_SUPPORTS_TOUCH,
@@ -549,7 +576,28 @@ public final class RootVdHelper {
         return true;
     }
 
+    private static void acquireVdWakeLock(Context ctx) {
+        if (ctx == null) return;
+        try {
+            if (vdWakeLock != null && vdWakeLock.isHeld()) return;
+            PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                vdWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Amusic::RootVdLock");
+                vdWakeLock.setReferenceCounted(false);
+                vdWakeLock.acquire(12 * 60 * 60 * 1000L);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     private static void cleanup() {
+        if (vdWakeLock != null) {
+            try {
+                if (vdWakeLock.isHeld()) vdWakeLock.release();
+            } catch (Throwable ignored) {
+            }
+            vdWakeLock = null;
+        }
         if (serverSocket != null) {
             try {
                 serverSocket.close();
