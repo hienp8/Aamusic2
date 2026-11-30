@@ -202,7 +202,10 @@ public final class AutoBridge {
     }
 
     public synchronized void setCarBrowserBound(boolean bound, String reason) {
-        updateAllConnectionSignals(null, null, bound ? Boolean.TRUE : Boolean.FALSE, bound ? Boolean.TRUE : Boolean.FALSE, reason);
+        Boolean nextActive = bound
+                ? Boolean.TRUE
+                : ((this.carConnActive || this.uiModeCarActive) ? null : Boolean.FALSE);
+        updateAllConnectionSignals(null, null, nextActive, bound ? Boolean.TRUE : Boolean.FALSE, reason);
     }
 
     public synchronized void markCarBrowserHeartbeat(String reason) {
@@ -1003,6 +1006,18 @@ public final class AutoBridge {
         }
     }
 
+    public byte[] getWynSquareJpegCopy() {
+        synchronized (artLock) {
+            return wynSquareJpeg;
+        }
+    }
+
+    public byte[] getWynBandJpegCopy() {
+        synchronized (artLock) {
+            return wynBandJpeg;
+        }
+    }
+
     public static Bitmap decodeSampledBitmap(byte[] b, int maxSidePx) {
         if (b == null || b.length == 0) return null;
         try {
@@ -1019,7 +1034,7 @@ public final class AutoBridge {
             }
             BitmapFactory.Options opts = new BitmapFactory.Options();
             opts.inSampleSize = sample;
-            opts.inPreferredConfig = Bitmap.Config.RGB_565;
+            opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
             Bitmap raw = BitmapFactory.decodeByteArray(b, 0, b.length, opts);
             if (raw == null) return null;
             int rw = raw.getWidth();
@@ -1045,7 +1060,7 @@ public final class AutoBridge {
         synchronized (artLock) {
             b = wynSquareJpeg;
         }
-        return decodeSampledBitmap(b, 384);
+        return decodeSampledBitmap(b, 512);
     }
 
     public Bitmap decodeWynBand() {
@@ -1053,6 +1068,6 @@ public final class AutoBridge {
         synchronized (artLock) {
             b = wynBandJpeg;
         }
-        return decodeSampledBitmap(b, 384);
+        return decodeSampledBitmap(b, 512);
     }
 }

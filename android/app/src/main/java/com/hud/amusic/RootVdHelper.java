@@ -149,7 +149,7 @@ public final class RootVdHelper {
             imgThread.start();
             Handler imgHandler = new Handler(imgThread.getLooper());
 
-            imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2);
+            imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3);
             imageReader.setOnImageAvailableListener(reader -> {
                 Image img = null;
                 Bitmap bmp = null;
@@ -157,7 +157,7 @@ public final class RootVdHelper {
                     img = reader.acquireLatestImage();
                     if (img == null) return;
                     long now = System.currentTimeMillis();
-                    if (latestJpeg != null && now - lastEncodeMs < 260L) {
+                    if (latestJpeg != null && now - lastEncodeMs < 240L) {
                         return;
                     }
                     bmp = extractBitmap(img);
@@ -165,7 +165,7 @@ public final class RootVdHelper {
                     img = null;
                     if (bmp != null && !isMostlyBlack(bmp)) {
                         ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                        bmp.compress(Bitmap.CompressFormat.JPEG, 85, bos);
+                        bmp.compress(Bitmap.CompressFormat.JPEG, 90, bos);
                         byte[] bytes = bos.toByteArray();
                         if (bytes.length > 64) {
                             synchronized (frameLock) {

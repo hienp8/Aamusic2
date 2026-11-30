@@ -1610,7 +1610,7 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
     }
 
     private void pulseCarHeartbeat(String tag) {
-        if (AutoBridge.get().isAaConnected()) {
+        if (AutoBridge.get().isAaConnected() || wasAaConnected) {
             AutoBridge.get().markCarBrowserHeartbeat(tag);
         }
         if (mainHandler != null && pendingDisconnectTask != null) {
@@ -1909,27 +1909,45 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
 
             Bitmap sqArt = null;
             Bitmap bandArt = null;
-            if (metaChanged || notifChanged) {
-                Bitmap wynSq = useWyn ? AutoBridge.get().decodeWynSquare() : null;
-                Bitmap wynBand = useWyn ? AutoBridge.get().decodeWynBand() : null;
-                sqArt = wynSq != null ? wynSq : resolveTrackCoverBitmap(st);
-                bandArt = wynBand != null ? wynBand : sqArt;
+            boolean needNotifNow = notifChanged || (st.isPlaying && !foregroundActive);
+            if (useWyn && wynSeq > 0L) {
+                if (needNotifNow) {
+                    bandArt = AutoBridge.get().decodeWynBand();
+                    if (bandArt == null) {
+                        bandArt = AutoBridge.get().decodeWynSquare();
+                    }
+                    if (bandArt == null) {
+                        bandArt = resolveTrackCoverBitmap(st);
+                    }
+                }
+            } else if (metaChanged || needNotifNow) {
+                sqArt = resolveTrackCoverBitmap(st);
+                bandArt = sqArt;
             }
 
             final MediaMetadataCompat nextMeta;
             if (metaChanged) {
-                nextMeta = new MediaMetadataCompat.Builder()
+                MediaMetadataCompat.Builder mb = new MediaMetadataCompat.Builder()
                         .putString(MediaMetadataCompat.METADATA_KEY_MEDIA_ID, st.songId == null ? "" : st.songId)
                         .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
                         .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, artistText)
                         .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_TITLE, title)
                         .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_SUBTITLE, artistText)
                         .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, st.album == null ? "" : st.album)
-                        .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, Math.max(0L, st.durationMs))
-                        .putBitmap(MediaMetadataCompat.METADATA_KEY_ART, sqArt)
-                        .putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, sqArt)
-                        .putBitmap(MediaMetadataCompat.METADATA_KEY_DISPLAY_ICON, bandArt)
-                        .build();
+                        .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, Math.max(0L, st.durationMs));
+                if (useWyn && wynSeq > 0L) {
+                    String auth = getPackageName() + ".wynart";
+                    String sqUri = "content://" + auth + "/sq/" + wynSeq + ".jpg";
+                    String bandUri = "content://" + auth + "/band/" + (st.capBand ? "b" : "s") + wynSeq + ".jpg";
+                    mb.putString(MediaMetadataCompat.METADATA_KEY_ALBUM_ART_URI, sqUri);
+                    mb.putString(MediaMetadataCompat.METADATA_KEY_ART_URI, sqUri);
+                    mb.putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_ICON_URI, bandUri);
+                } else {
+                    mb.putBitmap(MediaMetadataCompat.METADATA_KEY_ART, sqArt);
+                    mb.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, sqArt);
+                    mb.putBitmap(MediaMetadataCompat.METADATA_KEY_DISPLAY_ICON, bandArt);
+                }
+                nextMeta = mb.build();
                 cachedSessionMeta = nextMeta;
                 lastMetaSig = metaSig;
             } else {
@@ -1937,7 +1955,7 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
             }
 
             final Notification nextNotification;
-            if (notifChanged || (st.isPlaying && !foregroundActive)) {
+            if (needNotifNow) {
                 if (bandArt == null && cachedSessionMeta != null) {
                     bandArt = cachedSessionMeta.getBitmap(MediaMetadataCompat.METADATA_KEY_DISPLAY_ICON);
                 }

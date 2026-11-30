@@ -107,8 +107,8 @@ public final class HudCaptureManager {
     private volatile String activePkg = "";
     private volatile String launchedPkg = "";
     private volatile int vdDisplayId = -1;
-    private volatile int vdWidth = 540;
-    private volatile int vdHeight = 960;
+    private volatile int vdWidth = 720;
+    private volatile int vdHeight = 1280;
     private volatile long vdStartMs = 0L;
     private volatile long lastVdFrameMs = 0L;
     private volatile boolean vdGotValidFrame = false;
@@ -657,7 +657,10 @@ public final class HudCaptureManager {
     }
 
     private void ensureCaptureForegroundService(boolean projection) {
-        if (!projection && !AutoBridge.get().isAppInForeground()) {
+        if (!projection
+                && !AutoBridge.get().isAppInForeground()
+                && !MusicService.isForegroundActive()
+                && !AutoBridge.get().isAaConnected()) {
             return;
         }
         try {
@@ -704,8 +707,8 @@ public final class HudCaptureManager {
     }
 
     private void resolveDesiredVdDimensions() {
-        vdWidth = 540;
-        vdHeight = 960;
+        vdWidth = 720;
+        vdHeight = 1280;
         try {
             WindowManager wm = (WindowManager) appContext.getSystemService(Context.WINDOW_SERVICE);
             if (wm != null) {
@@ -716,9 +719,9 @@ public final class HudCaptureManager {
                     int shortSide = Math.min(dm.widthPixels, dm.heightPixels);
                     int longSide = Math.max(dm.widthPixels, dm.heightPixels);
                     if (shortSide > 100 && longSide > 100) {
-                        int h = Math.round((540f * longSide) / shortSide);
+                        int h = Math.round((720f * longSide) / shortSide);
                         h = (h / 2) * 2;
-                        vdHeight = Math.max(800, Math.min(1350, h));
+                        vdHeight = Math.max(1080, Math.min(1720, h));
                     }
                 }
             }
@@ -732,7 +735,7 @@ public final class HudCaptureManager {
         String safeApk = apkPath.replace("'", "");
         String uidArg = targetUid >= 0 ? (" --uid=" + targetUid) : "";
         String cmd = "CLASSPATH='" + safeApk + "' app_process /system/bin com.hud.amusic.RootVdHelper "
-                + vdWidth + " " + vdHeight + " 240" + uidArg;
+                + vdWidth + " " + vdHeight + " 320" + uidArg;
         Process proc = null;
         try {
             ProcessBuilder pb = new ProcessBuilder("su", "-c", cmd);
@@ -837,13 +840,15 @@ public final class HudCaptureManager {
             }
 
             if (isValidPkgName(pkg)) {
-                runRootCmd("am force-stop " + pkg, 2500);
-                try {
-                    Thread.sleep(180);
-                } catch (InterruptedException ignored) {
-                }
-
                 boolean ok = launchAppOnDisplay(pkg, vdDisplayId, true);
+                if (!ok) {
+                    runRootCmd("am force-stop " + pkg, 2500);
+                    try {
+                        Thread.sleep(180);
+                    } catch (InterruptedException ignored) {
+                    }
+                    ok = launchAppOnDisplay(pkg, vdDisplayId, true);
+                }
                 if (!ok) {
                     releaseVirtualDisplayOnly();
                     return false;
@@ -897,6 +902,10 @@ public final class HudCaptureManager {
                     sb.append("cmd deviceidle whitelist +").append(pkg).append("; ");
                     sb.append("cmd appops set ").append(pkg).append(" RUN_IN_BACKGROUND allow 2>/dev/null; ");
                     sb.append("cmd appops set ").append(pkg).append(" RUN_ANY_IN_BACKGROUND allow 2>/dev/null; ");
+                    sb.append("cmd appops set ").append(pkg).append(" WAKE_LOCK allow 2>/dev/null; ");
+                    sb.append("cmd appops set ").append(pkg).append(" ACCESS_BACKGROUND_LOCATION allow 2>/dev/null; ");
+                    sb.append("cmd appops set ").append(pkg).append(" FINE_LOCATION allow 2>/dev/null; ");
+                    sb.append("cmd appops set ").append(pkg).append(" COARSE_LOCATION allow 2>/dev/null; ");
                     sb.append("am set-inactive ").append(pkg).append(" false 2>/dev/null");
                 }
                 runRootCmd(sb.toString(), 4000);
@@ -914,7 +923,7 @@ public final class HudCaptureManager {
             return true;
         }
         long now = System.currentTimeMillis();
-        if (pkg.equals(cachedFgPkg) && now - cachedFgAtMs < 2400L) {
+        if (pkg.equals(cachedFgPkg) && now - cachedFgAtMs < 750L) {
             return cachedFgVal;
         }
         if (rootAvailable || "root-screencap".equals(activeMode)) {
@@ -924,6 +933,16 @@ public final class HudCaptureManager {
             );
             if (rAct.ok && rAct.out != null) {
                 String out = rAct.out;
+                boolean hasShadeOrKeyguard = out.contains("NotificationShade")
+                        || out.contains("Keyguard")
+                        || out.contains("Bouncer")
+                        || out.contains("StatusBar");
+                if (hasShadeOrKeyguard) {
+                    cachedFgPkg = pkg;
+                    cachedFgVal = false;
+                    cachedFgAtMs = System.currentTimeMillis();
+                    return false;
+                }
                 if (out.contains(pkg + "/") || out.contains(" " + pkg + "}") || out.contains(" " + pkg + "\n")) {
                     cachedFgPkg = pkg;
                     cachedFgVal = true;
@@ -1245,6 +1264,13 @@ public final class HudCaptureManager {
             if (pm != null && !pm.isInteractive()) return true;
             KeyguardManager km = (KeyguardManager) appContext.getSystemService(Context.KEYGUARD_SERVICE);
             if (km != null && km.isKeyguardLocked()) return true;
+            WindowManager wm = (WindowManager) appContext.getSystemService(Context.WINDOW_SERVICE);
+            if (wm != null) {
+                Display d = wm.getDefaultDisplay();
+                if (d != null && d.getState() != Display.STATE_ON) {
+                    return true;
+                }
+            }
         } catch (Exception ignored) {
         }
         return false;
@@ -1285,6 +1311,11 @@ public final class HudCaptureManager {
                         if (!vdGotValidFrame) {
                             if (!vdRetriedLaunch && now - vdStartMs > 4000L && isValidPkgName(activePkg)) {
                                 vdRetriedLaunch = true;
+                                runRootCmd("am force-stop " + activePkg, 2500);
+                                try {
+                                    Thread.sleep(160);
+                                } catch (InterruptedException ignored) {
+                                }
                                 launchAppOnDisplay(activePkg, vdDisplayId, true);
                             }
                             if (now - vdStartMs > 1200L) {
@@ -1341,14 +1372,29 @@ public final class HudCaptureManager {
                                 boolean isFreshSeq = vdRes == null || vdRes.seq < 0 || vdRes.seq != lastVdSeq;
                                 if (!isFreshSeq) {
                                     if (bmp != null) bmp.recycle();
-                                    boolean staleTooLong = (vdRes.ageMs > 8500L)
-                                            || (lastVdNewFrameMs > 0L && now - lastVdNewFrameMs > 9000L);
-                                    if (staleTooLong && isValidPkgName(activePkg) && now - lastVdWakeMs > 12000L) {
-                                        lastVdWakeMs = now;
-                                        whitelistAppBackgroundAsync(activePkg);
-                                        launchAppOnDisplay(activePkg, vdDisplayId, true);
+                                    bmp = null;
+                                    if (vdRes.ageMs > 2500L) {
+                                        Bitmap scBmp = grabViaRootScreencap(vdDisplayId);
+                                        if (scBmp != null && !isMostlyBlack(scBmp)) {
+                                            bmp = scBmp;
+                                            lastVdFrameMs = now;
+                                            statusMsg = isScreenLockedOrOff()
+                                                    ? "Đang chụp " + activePkg + " (Chạy ẩn khi khóa máy)"
+                                                    : "Đang chụp " + activePkg + " (Chạy ẩn HUD)";
+                                        } else if (scBmp != null) {
+                                            scBmp.recycle();
+                                        }
                                     }
-                                    return;
+                                    if (bmp == null) {
+                                        boolean staleTooLong = (vdRes.ageMs > 14000L)
+                                                || (lastVdNewFrameMs > 0L && now - lastVdNewFrameMs > 15000L);
+                                        if (staleTooLong && isValidPkgName(activePkg) && now - lastVdWakeMs > 15000L) {
+                                            lastVdWakeMs = now;
+                                            whitelistAppBackgroundAsync(activePkg);
+                                            launchAppOnDisplay(activePkg, vdDisplayId, true);
+                                        }
+                                        return;
+                                    }
                                 }
                                 lastVdFrameMs = now;
                                 lastVdNewFrameMs = now;
@@ -1401,6 +1447,7 @@ public final class HudCaptureManager {
                             lockedSinceMs = now;
                         }
                         if ("root-screencap".equals(activeMode)
+                                && capPrivate
                                 && !lockVdAttempted
                                 && rootAvailable
                                 && isValidPkgName(activePkg)
@@ -1460,15 +1507,25 @@ public final class HudCaptureManager {
                             }
                         }
                     }
-                    if (!pendingAutoLaunch
-                            && isValidPkgName(activePkg)
-                            && AutoBridge.get().isAppInForeground()
-                            && !isPackageInForegroundAny(activePkg)) {
-                        return;
+                    boolean canInspectFg = rootAvailable
+                            || "root-screencap".equals(activeMode)
+                            || AmusicCaptureAccessibilityService.isReady();
+                    if (isValidPkgName(activePkg)) {
+                        if (canInspectFg) {
+                            if (!isPackageInForegroundAny(activePkg)) {
+                                return;
+                            }
+                        } else if (AutoBridge.get().isAppInForeground()) {
+                            return;
+                        }
                     }
                     String diagSuffix = (lastLaunchDiag != null && lastLaunchDiag.startsWith("ERR:")) ? (" · " + lastLaunchDiag) : "";
                     if ("root-screencap".equals(activeMode)) {
                         bmp = grabViaRootScreencap(-1);
+                        if (isScreenLockedOrOff()) {
+                            if (bmp != null) bmp.recycle();
+                            return;
+                        }
                         if (bmp != null && !isMostlyBlack(bmp)) {
                             statusMsg = "Đang chụp " + (activePkg.isEmpty() ? "ứng dụng" : activePkg) + " (Root Display 0" + diagSuffix + ")";
                         } else {
@@ -1593,7 +1650,7 @@ public final class HudCaptureManager {
             byte[] jpeg = new byte[len];
             dis.readFully(jpeg);
             BitmapFactory.Options opts = new BitmapFactory.Options();
-            opts.inPreferredConfig = Bitmap.Config.RGB_565;
+            opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
             Bitmap bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length, opts);
             if (bmp == null) return null;
             return new VdFrameResult(seq, ageMs, bmp);
@@ -1607,7 +1664,7 @@ public final class HudCaptureManager {
         Future<byte[]> readFuture = null;
         try {
             String scCmd = displayId > 0 ? ("screencap -d " + displayId + " -p") : "screencap -p";
-            String cmd = "timeout 5 " + scCmd + " 2>/dev/null || " + scCmd;
+            String cmd = "if command -v timeout >/dev/null 2>&1; then timeout 4 " + scCmd + "; else " + scCmd + "; fi";
             proc = new ProcessBuilder("su", "-c", cmd).start();
             final Process pRef = proc;
             readFuture = ioPool.submit(() -> {
@@ -1621,7 +1678,7 @@ public final class HudCaptureManager {
                 }
                 return bos.toByteArray();
             });
-            boolean finished = proc.waitFor(5500, TimeUnit.MILLISECONDS);
+            boolean finished = proc.waitFor(4800, TimeUnit.MILLISECONDS);
             if (!finished) {
                 proc.destroyForcibly();
                 readFuture.cancel(true);
@@ -1636,14 +1693,14 @@ public final class HudCaptureManager {
 
             int sample = 1;
             int maxDim = Math.max(opts.outWidth, opts.outHeight);
-            if (maxDim > 1600) {
+            if (maxDim > 4200) {
                 sample = 4;
-            } else if (maxDim > 800) {
+            } else if (maxDim > 2600) {
                 sample = 2;
             }
             opts.inJustDecodeBounds = false;
             opts.inSampleSize = sample;
-            opts.inPreferredConfig = Bitmap.Config.RGB_565;
+            opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
             return BitmapFactory.decodeByteArray(png, 0, png.length, opts);
         } catch (Exception ignored) {
             return null;
@@ -1736,7 +1793,7 @@ public final class HudCaptureManager {
         int squareSide = Math.min(desiredSq, maxSq);
 
         Bitmap squareCrop = Bitmap.createBitmap(fullBmp, sx, sy, squareSide, squareSide);
-        Bitmap squareScaled = Bitmap.createScaledBitmap(squareCrop, 480, 480, true);
+        Bitmap squareScaled = Bitmap.createScaledBitmap(squareCrop, 640, 640, true);
         if (squareCrop != fullBmp && squareCrop != squareScaled && !squareCrop.isRecycled()) {
             squareCrop.recycle();
         }
@@ -1747,13 +1804,13 @@ public final class HudCaptureManager {
         int bh = Math.max(1, Math.min(H - by, (int) Math.round(bhFrac * H)));
 
         Bitmap bandCrop = Bitmap.createBitmap(fullBmp, bx, by, bw, bh);
-        Bitmap bandScaled = Bitmap.createScaledBitmap(bandCrop, 480, 240, true);
+        Bitmap bandScaled = Bitmap.createScaledBitmap(bandCrop, 640, 320, true);
         if (bandCrop != fullBmp && bandCrop != bandScaled && !bandCrop.isRecycled()) {
             bandCrop.recycle();
         }
 
-        byte[] sqBytes = bitmapToJpegBytes(squareScaled, 84);
-        byte[] bandBytes = bitmapToJpegBytes(bandScaled, 84);
+        byte[] sqBytes = bitmapToJpegBytes(squareScaled, 90);
+        byte[] bandBytes = bitmapToJpegBytes(bandScaled, 88);
         AutoBridge.get().setWynArtJpeg(sqBytes, bandBytes);
 
         if (squareScaled != fullBmp && !squareScaled.isRecycled()) squareScaled.recycle();

@@ -51,7 +51,7 @@ public class ScreenCaptureService extends Service {
                 stopSelf();
             }
         }
-        return START_NOT_STICKY;
+        return isProjection ? START_NOT_STICKY : START_STICKY;
     }
 
     private void createChannel() {
