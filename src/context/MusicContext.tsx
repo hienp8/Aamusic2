@@ -372,13 +372,8 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const lastSentLrcSigRef = useRef<string>('');
   const autoCapKeyRef = useRef('');
   const startingCaptureRef = useRef(false);
-  const aaDisconnectingRef = useRef(false);
-  const wasAaConnectedJsRef = useRef(false);
-  const prevCapAlwaysRef = useRef(false);
+  const disconnectStoppedRef = useRef(false);
   const updateConfigTimerRef = useRef<number | null>(null);
-  const [appVisible, setAppVisible] = useState<boolean>(
-    () => typeof document === 'undefined' || document.visibilityState === 'visible'
-  );
 
   const [settings, setSettings] = useState<AppSettings>(() => prefsStore.getSettings());
   const settingsRef = useRef(settings);
@@ -2727,6 +2722,9 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   // Settings & Wyn HUD preview generator
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
+    if (patch.capAlways === true || patch.capEnabled === true || patch.capPkg !== undefined) {
+      disconnectStoppedRef.current = false;
+    }
     setSettings((prev) => {
       const next = { ...prev, ...patch };
       prefsStore.saveSettings(next);
@@ -2864,6 +2862,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const startNativeCapture = useCallback(
     async (autoLaunch = false, allowPrompt = false) => {
       if (!isNativeAndroid()) return;
+      disconnectStoppedRef.current = false;
       if (startingCaptureRef.current) {
         const prev = pendingStartArgsRef.current;
         pendingStartArgsRef.current = {
@@ -2936,14 +2935,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const reconcileAutoState = () => {
       void AndroidAuto.getState()
         .then((st) => {
-          const nextAa = Boolean(st.aaConnected);
-          if (nextAa) {
-            aaDisconnectingRef.current = false;
-            wasAaConnectedJsRef.current = true;
-          } else if (wasAaConnectedJsRef.current) {
-            aaDisconnectingRef.current = true;
-          }
-          setAaConnected(nextAa);
+          setAaConnected(Boolean(st.aaConnected));
           const epoch = typeof st.toggleEpoch === 'number' ? st.toggleEpoch : -1;
           if (lastKnownAutoEpochRef.current < 0) {
             lastKnownAutoEpochRef.current = Math.max(0, epoch);
@@ -2982,20 +2974,15 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
     reconcileAutoState();
     const onVis = () => {
-      const vis = document.visibilityState === 'visible';
-      setAppVisible(vis);
-      if (vis) reconcileAutoState();
+      if (document.visibilityState === 'visible') reconcileAutoState();
     };
     document.addEventListener('visibilitychange', onVis);
     const subPromise = AndroidAuto.addListener('aaConnectionChanged', (ev) => {
-      const nextAa = Boolean(ev.connected);
-      if (nextAa) {
-        aaDisconnectingRef.current = false;
-        wasAaConnectedJsRef.current = true;
-      } else if (wasAaConnectedJsRef.current) {
-        aaDisconnectingRef.current = true;
+      const conn = Boolean(ev.connected);
+      if (conn) {
+        disconnectStoppedRef.current = false;
       }
-      setAaConnected(nextAa);
+      setAaConnected(conn);
     });
     return () => {
       document.removeEventListener('visibilitychange', onVis);
@@ -3185,14 +3172,16 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         cycleRepeat();
       }
     } else if (ev.action === 'disconnectExit') {
-      aaDisconnectingRef.current = true;
-      wasAaConnectedJsRef.current = false;
-      pendingStartArgsRef.current = null;
+      disconnectStoppedRef.current = true;
       usingNativeFallbackRef.current = false;
       nativeFallbackUriRef.current = '';
-      if (isNativeAndroid()) void LocalMusic.nativeStop().catch(() => {});
+      if (isNativeAndroid()) {
+        void LocalMusic.nativeStop().catch(() => {});
+        void ScreenCapture.stopCapture().catch(() => {});
+      }
       engineRef.current?.pause();
       setIsPlaying(false);
+      setAaConnected(false);
       setCapRunning(false);
       autoCapKeyRef.current = '';
       setCapDiag('Đã ngắt kết nối Android Auto — đã dừng nhạc và tắt app tốc độ');
@@ -3288,15 +3277,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // ONLY auto-launch speed app & capture silently when connected to Android Auto (no confirmation prompt)
   useEffect(() => {
     if (!isNativeAndroid()) return;
-    if (settings.capAlways && !prevCapAlwaysRef.current) {
-      aaDisconnectingRef.current = false;
-    }
-    prevCapAlwaysRef.current = Boolean(settings.capAlways);
-
-    const allowPhoneTest = Boolean(
-      settings.capAlways && !aaDisconnectingRef.current && (appVisible || !settings.capPrivate)
-    );
-    const shouldRun = Boolean((settings.capEnabled && aaConnected) || allowPhoneTest);
+    const shouldRun = !disconnectStoppedRef.current && Boolean(settings.capAlways || (settings.capEnabled && aaConnected));
     if (shouldRun) {
       const key = `${settings.capPkg || 'screen'}|${settings.capAlways ? 1 : 0}|${settings.capPrivate ? 1 : 0}|${aaConnected ? 1 : 0}`;
       if (autoCapKeyRef.current !== key) {
@@ -3313,16 +3294,15 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setCapDiag('Chụp hình HUD: đã tắt');
       return;
     }
-    const stopDelayMs = aaDisconnectingRef.current || (!aaConnected && !appVisible) ? 800 : 11000;
     const timer = window.setTimeout(() => {
       void ScreenCapture.stopCapture();
       setCapRunning(false);
       setCapDiag('Chụp hình HUD: chờ kết nối Android Auto');
-    }, stopDelayMs);
+    }, 3000);
     return () => {
       window.clearTimeout(timer);
     };
-  }, [settings.capEnabled, settings.capAlways, settings.capPrivate, settings.capPkg, aaConnected, appVisible, capRunning, startNativeCapture]);
+  }, [settings.capEnabled, settings.capAlways, settings.capPrivate, settings.capPkg, aaConnected, capRunning, startNativeCapture]);
 
   const triggerMockCapture = useCallback(
     (customImageUrl?: string) => {

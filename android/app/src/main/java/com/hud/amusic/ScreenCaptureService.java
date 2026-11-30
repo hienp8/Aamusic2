@@ -17,10 +17,6 @@ public class ScreenCaptureService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent == null && !HudCaptureManager.get(getApplicationContext()).isCapturing()) {
-            stopSelf();
-            return START_NOT_STICKY;
-        }
         createChannel();
         boolean isProjection = intent != null && intent.getBooleanExtra("projection", false);
         Notification notification = new NotificationCompat.Builder(this, CHANNEL_ID)
@@ -81,7 +77,8 @@ public class ScreenCaptureService extends Service {
     @Override
     public void onTaskRemoved(Intent rootIntent) {
         if (!AutoBridge.get().isAaConnected()) {
-            HudCaptureManager.get(getApplicationContext()).stopAndKillTargetApp(null);
+            DimActivity.finishIfRunning();
+            HudCaptureManager.get(getApplicationContext()).stopAndKillTargetApp();
             stopSelf();
         }
         super.onTaskRemoved(rootIntent);
@@ -93,11 +90,6 @@ public class ScreenCaptureService extends Service {
             stopForeground(STOP_FOREGROUND_REMOVE);
         } else {
             stopForeground(true);
-        }
-        try {
-            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-            if (nm != null) nm.cancel(NOTIF_ID);
-        } catch (Throwable ignored) {
         }
         super.onDestroy();
     }

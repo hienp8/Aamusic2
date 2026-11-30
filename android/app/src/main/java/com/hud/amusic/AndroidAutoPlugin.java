@@ -284,7 +284,8 @@ public class AndroidAutoPlugin extends Plugin implements AutoBridge.Listener {
 
     @Override
     public void onExitRequested() {
-        DimActivity.requestCloseAndFinish(getContext());
+        DimActivity.finishIfRunning();
+        HudCaptureManager.get(getContext()).stopAndKillTargetApp();
         JSObject ev = new JSObject();
         ev.put("action", "disconnectExit");
         ev.put("mediaId", "");
@@ -295,6 +296,7 @@ public class AndroidAutoPlugin extends Plugin implements AutoBridge.Listener {
         if (act != null) {
             act.runOnUiThread(() -> {
                 try {
+                    DimActivity.finishIfRunning();
                     act.finishAndRemoveTask();
                 } catch (Exception ignored) {
                 }

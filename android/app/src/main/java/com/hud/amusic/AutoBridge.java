@@ -202,16 +202,16 @@ public final class AutoBridge {
     }
 
     public synchronized void setCarBrowserBound(boolean bound, String reason) {
-        updateAllConnectionSignals(
-                null,
-                null,
-                bound ? Boolean.TRUE : Boolean.FALSE,
-                bound ? Boolean.TRUE : Boolean.FALSE,
-                reason
-        );
+        Boolean nextActive = bound
+                ? Boolean.TRUE
+                : ((this.carConnActive || this.uiModeCarActive) ? null : Boolean.FALSE);
+        updateAllConnectionSignals(null, null, nextActive, bound ? Boolean.TRUE : Boolean.FALSE, reason);
     }
 
     public synchronized void markCarBrowserHeartbeat(String reason) {
+        if (!this.carConnActive && !this.uiModeCarActive && !this.carBrowserBound) {
+            return;
+        }
         this.carBrowserAtMs = System.currentTimeMillis();
         if (!this.carBrowserActive) {
             this.carBrowserActive = true;
@@ -239,6 +239,7 @@ public final class AutoBridge {
             String reason
     ) {
         long now = System.currentTimeMillis();
+        boolean prevCarOrUi = this.carConnActive || this.uiModeCarActive;
         if (carConn != null) {
             this.carConnActive = carConn;
             if (carConn) {
@@ -260,8 +261,14 @@ public final class AutoBridge {
             if (browserActive) {
                 this.carBrowserAtMs = now;
             }
-        } else if (!this.carConnActive && !this.uiModeCarActive && !this.carBrowserBound) {
+        }
+
+        // Once both CarConnection and UiModeCar have turned off (or browser unbound with neither active),
+        // do not allow a stale carBrowserActive flag to hold aaConnected=true forever.
+        boolean nowCarOrUi = this.carConnActive || this.uiModeCarActive;
+        if (!nowCarOrUi && ((prevCarOrUi && !nowCarOrUi) || !this.carBrowserBound)) {
             this.carBrowserActive = false;
+            this.carBrowserBound = false;
         }
         recomputeConnectionLocked(reason);
     }
