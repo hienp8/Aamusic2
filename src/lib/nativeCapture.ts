@@ -45,6 +45,10 @@ export interface ScreenCapturePluginInterface {
     accessibilitySupported?: boolean;
     capturing: boolean;
     mode: string;
+    vdDisplayId?: number;
+    vdFlags?: number;
+    vdState?: number;
+    diag?: string;
   }>;
   openAccessibilitySettings(): Promise<{ opened: boolean }>;
   openAppInfoSettings(): Promise<{ opened: boolean }>;

@@ -102,6 +102,7 @@ export const SettingsScreen: React.FC = () => {
   const [a11ySupported, setA11ySupported] = useState(true);
   const [rootGranted, setRootGranted] = useState<boolean | null>(null);
   const [captureMode, setCaptureMode] = useState<string>('stopped');
+  const [nativeDiag, setNativeDiag] = useState<string>('');
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
@@ -128,13 +129,14 @@ export const SettingsScreen: React.FC = () => {
           setA11ySupported(st.accessibilitySupported !== false);
           setRootGranted(Boolean(st.rootGranted));
           setCaptureMode(st.mode || 'stopped');
+          setNativeDiag(st.diag || '');
         })
         .catch(() => {});
     };
     refreshStatus();
     window.addEventListener('focus', refreshStatus);
     return () => window.removeEventListener('focus', refreshStatus);
-  }, [capRunning]);
+  }, [capRunning, settings.capPrivate]);
 
   const openAppPicker = async () => {
     setPickingApp(true);
@@ -466,6 +468,9 @@ export const SettingsScreen: React.FC = () => {
             </SoftBtn>
           </div>
           {capDiag && <p className="text-xs text-[#FF7A18]">{capDiag}</p>}
+          {nativeDiag && !capDiag.includes(nativeDiag) && (
+            <p className="text-[11px] text-[#8B93A1] font-mono-num">Chi tiết HUD: {nativeDiag}</p>
+          )}
           {capPixelInfo && <p className="text-[11px] text-[#4CD964] font-mono-num">{capPixelInfo}</p>}
 
           {/* Always-visible visual crop preview box so user can see and tune sizes immediately */}

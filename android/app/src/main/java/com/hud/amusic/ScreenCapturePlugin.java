@@ -157,6 +157,10 @@ public class ScreenCapturePlugin extends Plugin {
             ret.put("accessibilitySupported", Build.VERSION.SDK_INT >= Build.VERSION_CODES.R);
             ret.put("capturing", mgr.isCapturing());
             ret.put("mode", mgr.getActiveMode());
+            ret.put("vdDisplayId", mgr.getVdDisplayId());
+            ret.put("vdFlags", mgr.getVdDisplayFlags());
+            ret.put("vdState", mgr.getVdDisplayState());
+            ret.put("diag", mgr.getLastDiag());
             call.resolve(ret);
         });
     }
@@ -197,10 +201,12 @@ public class ScreenCapturePlugin extends Plugin {
     @PluginMethod
     public void startCapture(PluginCall call) {
         HudCaptureManager mgr = HudCaptureManager.get(getContext());
-        String prevPkg = AutoBridge.get().getPlaybackCopy().capPkg;
+        AutoBridge.StateSnapshot snap = AutoBridge.get().getPlaybackCopy();
+        String prevPkg = snap.capPkg;
+        boolean prevPriv = snap.capPrivate;
         applyConfigFromCall(call);
         boolean autoLaunch = Boolean.TRUE.equals(call.getBoolean("autoLaunch"));
-        mgr.startCaptureWithExplicitPkgAsync(prevPkg, autoLaunch, res -> {
+        mgr.startCaptureWithExplicitPkgAsync(prevPkg, prevPriv, autoLaunch, res -> {
             JSObject ret = new JSObject();
             ret.put("started", res.started);
             ret.put("mode", res.mode);

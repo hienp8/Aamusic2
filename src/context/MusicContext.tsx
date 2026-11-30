@@ -3265,7 +3265,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (!isNativeAndroid()) return;
     const shouldRun = Boolean(settings.capAlways || (settings.capEnabled && aaConnected));
     if (shouldRun) {
-      const key = `${settings.capPkg || 'screen'}|${settings.capAlways ? 1 : 0}|${aaConnected ? 1 : 0}`;
+      const key = `${settings.capPkg || 'screen'}|${settings.capAlways ? 1 : 0}|${settings.capPrivate ? 1 : 0}|${aaConnected ? 1 : 0}`;
       if (autoCapKeyRef.current !== key) {
         autoCapKeyRef.current = key;
         void startNativeCapture(aaConnected, false);
@@ -3288,7 +3288,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return () => {
       window.clearTimeout(timer);
     };
-  }, [settings.capEnabled, settings.capAlways, settings.capPkg, aaConnected, capRunning, startNativeCapture]);
+  }, [settings.capEnabled, settings.capAlways, settings.capPrivate, settings.capPkg, aaConnected, capRunning, startNativeCapture]);
 
   const triggerMockCapture = useCallback(
     (customImageUrl?: string) => {
