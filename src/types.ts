@@ -1,7 +1,7 @@
 export type RepeatMode = 'off' | 'all' | 'one';
 
-export type ScreenId = 0 | 1 | 2 | 3 | 4;
-// 0 = Đang phát, 1 = Thư viện, 2 = Âm thanh, 3 = Cài đặt, 4 = Hàng đợi
+export type ScreenId = 0 | 1 | 2 | 3 | 4 | 5;
+// 0 = Đang phát, 1 = Thư viện, 2 = Âm thanh, 3 = Cài đặt, 4 = Hàng đợi, 5 = Online
 
 export type OnlineSource = 'ytmusic' | 'zingmp3' | 'nhaccuatui';
 

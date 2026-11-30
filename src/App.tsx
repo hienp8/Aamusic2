@@ -1,5 +1,5 @@
 import React from 'react';
-import { Disc3, Library, ListMusic, Settings, Sliders } from 'lucide-react';
+import { Disc3, Globe, Library, Settings, Sliders } from 'lucide-react';
 import { MusicProvider, useMusic } from './context/MusicContext';
 import {
   DeleteConfirmDialog,
@@ -10,11 +10,12 @@ import {
 import { EqScreen } from './components/EqScreen';
 import { LibraryScreen } from './components/LibraryScreen';
 import { NowPlayingScreen } from './components/NowPlayingScreen';
+import { OnlineMusicPanel } from './components/OnlineMusicPanel';
 import { QueueScreen } from './components/QueueScreen';
 import { ScanScreen } from './components/ScanScreen';
 import { SettingsScreen } from './components/SettingsScreen';
 import { TagEditorModal } from './components/TagEditorModal';
-import { AppBrandIcon, MiniPlayer, PlayingBars } from './components/UiPrimitives';
+import { AppBrandIcon, MiniPlayer, PlayingBars, ScreenHeader } from './components/UiPrimitives';
 import type { ScreenId } from './types';
 
 const NAV_ITEMS: Array<{
@@ -26,7 +27,7 @@ const NAV_ITEMS: Array<{
   { index: 0, label: 'Đang phát', mobileLabel: 'Phát', icon: Disc3 },
   { index: 1, label: 'Thư viện', mobileLabel: 'Thư viện', icon: Library },
   { index: 2, label: 'Âm thanh', mobileLabel: 'EQ', icon: Sliders },
-  { index: 4, label: 'Hàng đợi', mobileLabel: 'Hàng đợi', icon: ListMusic },
+  { index: 5, label: 'Online', mobileLabel: 'Online', icon: Globe },
   { index: 3, label: 'Cài đặt', mobileLabel: 'Cài đặt', icon: Settings },
 ];
 
@@ -64,7 +65,7 @@ const AppShell: React.FC = () => {
           {/* Center: Desktop Primary Navigation */}
           <nav className="hidden md:flex items-center gap-1" aria-label="Điều hướng chính">
             {NAV_ITEMS.map(({ index, label, icon: Icon }) => {
-              const active = screen === index;
+              const active = screen === index || (index === 0 && screen === 4);
               return (
                 <button
                   key={index}
@@ -101,6 +102,16 @@ const AppShell: React.FC = () => {
         {screen === 2 && <EqScreen />}
         {screen === 3 && <SettingsScreen />}
         {screen === 4 && <QueueScreen />}
+        {screen === 5 && (
+          <div className="w-full h-full flex flex-col max-w-6xl mx-auto">
+            <ScreenHeader
+              title="Nhạc Online"
+              onBack={() => setScreen(0)}
+              collapsed={topChromeCollapsed}
+            />
+            <OnlineMusicPanel />
+          </div>
+        )}
       </main>
 
       {/* Persistent Mini Player on all non-player screens when a track is loaded */}
@@ -112,7 +123,7 @@ const AppShell: React.FC = () => {
         aria-label="Điều hướng di động"
       >
         {NAV_ITEMS.map(({ index, mobileLabel, icon: Icon }) => {
-          const active = screen === index;
+          const active = screen === index || (index === 0 && screen === 4);
           return (
             <button
               key={index}

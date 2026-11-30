@@ -223,6 +223,7 @@ export const LyricsView: React.FC<{ showOffsetBar?: boolean }> = ({ showOffsetBa
 export const NowPlayingScreen: React.FC = () => {
   const {
     current,
+    queue,
     isPlaying,
     positionMs,
     durationMs,
@@ -369,15 +370,16 @@ export const NowPlayingScreen: React.FC = () => {
             <Library size={16} />
             <span>Mở thư viện</span>
           </GradBtn>
-          <SoftBtn
-            onClick={() => {
-              setLibrarySub(1);
-              setScreen(1);
-            }}
-          >
+          <SoftBtn onClick={() => setScreen(5)}>
             <Globe size={16} className="text-[#FF7A18]" />
             <span>Nhạc Online</span>
           </SoftBtn>
+          {queue.length > 0 && (
+            <SoftBtn onClick={() => setScreen(4)}>
+              <ListMusic size={16} className="text-[#FF7A18]" />
+              <span>{`Hàng đợi (${queue.length})`}</span>
+            </SoftBtn>
+          )}
         </div>
       </div>
     );
@@ -700,12 +702,12 @@ export const NowPlayingScreen: React.FC = () => {
         {/* Bottom/Right Stage: Track Details, Scrub Bar & Transport (always visible, never clipped) */}
         <div className="shrink-0 lg:col-span-6 w-full max-w-[460px] mx-auto lg:mx-0 flex flex-col">
           {/* Quick Mode Switcher */}
-          <div className="flex items-center justify-between mb-2">
-            <div className="inline-flex items-center p-0.5 rounded-xl bg-white/[0.05] border border-white/[0.08]">
+          <div className="flex items-center justify-between gap-1.5 mb-2">
+            <div className="inline-flex items-center p-0.5 rounded-xl bg-white/[0.05] border border-white/[0.08] shrink-0">
               <button
                 type="button"
                 onClick={() => setShowLyrics(false)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                className={`inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
                   !showLyrics ? 'bg-white/15 text-white' : 'text-[#8B93A1] hover:text-white'
                 }`}
               >
@@ -715,7 +717,7 @@ export const NowPlayingScreen: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setShowLyrics(true)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                className={`inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
                   showLyrics ? 'bg-white/15 text-white' : 'text-[#8B93A1] hover:text-white'
                 }`}
               >
@@ -724,14 +726,30 @@ export const NowPlayingScreen: React.FC = () => {
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setLockLyricsOpen(true)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-xs font-medium text-[#8B93A1] hover:text-white transition-colors cursor-pointer"
-            >
-              <Maximize2 size={13} />
-              <span>HUD</span>
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setScreen(4)}
+                className="inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-xs font-medium text-[#8B93A1] hover:text-white whitespace-nowrap transition-colors cursor-pointer"
+                title="Mở hàng đợi phát"
+              >
+                <ListMusic size={13} className="text-[#FF7A18]" />
+                <span>Hàng đợi</span>
+                {queue.length > 0 && (
+                  <span className="text-[10px] font-mono-num text-[#FF7A18]">
+                    {queue.length}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setLockLyricsOpen(true)}
+                className="inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-xs font-medium text-[#8B93A1] hover:text-white whitespace-nowrap transition-colors cursor-pointer"
+              >
+                <Maximize2 size={13} />
+                <span>HUD</span>
+              </button>
+            </div>
           </div>
 
           {/* Title + Favorite + 3-dot menu */}
