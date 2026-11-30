@@ -202,10 +202,13 @@ public final class AutoBridge {
     }
 
     public synchronized void setCarBrowserBound(boolean bound, String reason) {
-        Boolean nextActive = bound
-                ? Boolean.TRUE
-                : ((this.carConnActive || this.uiModeCarActive) ? null : Boolean.FALSE);
-        updateAllConnectionSignals(null, null, nextActive, bound ? Boolean.TRUE : Boolean.FALSE, reason);
+        updateAllConnectionSignals(
+                null,
+                null,
+                bound ? Boolean.TRUE : Boolean.FALSE,
+                bound ? Boolean.TRUE : Boolean.FALSE,
+                reason
+        );
     }
 
     public synchronized void markCarBrowserHeartbeat(String reason) {
@@ -236,7 +239,6 @@ public final class AutoBridge {
             String reason
     ) {
         long now = System.currentTimeMillis();
-        boolean wasCarConn = this.carConnActive;
         if (carConn != null) {
             this.carConnActive = carConn;
             if (carConn) {
@@ -258,13 +260,8 @@ public final class AutoBridge {
             if (browserActive) {
                 this.carBrowserAtMs = now;
             }
-        } else if (carConn != null && !carConn) {
-            // Only drop browser connection signals if CarConnection was previously active and is now off (with UiMode off too).
-            // MusicService waits 10s without pausing before acting, so transient blips never interrupt playback.
-            if (wasCarConn && this.everHadCarConn && !this.uiModeCarActive) {
-                this.carBrowserActive = false;
-                this.carBrowserBound = false;
-            }
+        } else if (!this.carConnActive && !this.uiModeCarActive && !this.carBrowserBound) {
+            this.carBrowserActive = false;
         }
         recomputeConnectionLocked(reason);
     }

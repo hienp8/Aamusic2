@@ -284,6 +284,7 @@ public class AndroidAutoPlugin extends Plugin implements AutoBridge.Listener {
 
     @Override
     public void onExitRequested() {
+        DimActivity.requestCloseAndFinish(getContext());
         JSObject ev = new JSObject();
         ev.put("action", "disconnectExit");
         ev.put("mediaId", "");

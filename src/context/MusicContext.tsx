@@ -372,7 +372,13 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const lastSentLrcSigRef = useRef<string>('');
   const autoCapKeyRef = useRef('');
   const startingCaptureRef = useRef(false);
+  const aaDisconnectingRef = useRef(false);
+  const wasAaConnectedJsRef = useRef(false);
+  const prevCapAlwaysRef = useRef(false);
   const updateConfigTimerRef = useRef<number | null>(null);
+  const [appVisible, setAppVisible] = useState<boolean>(
+    () => typeof document === 'undefined' || document.visibilityState === 'visible'
+  );
 
   const [settings, setSettings] = useState<AppSettings>(() => prefsStore.getSettings());
   const settingsRef = useRef(settings);
@@ -2930,7 +2936,14 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const reconcileAutoState = () => {
       void AndroidAuto.getState()
         .then((st) => {
-          setAaConnected(Boolean(st.aaConnected));
+          const nextAa = Boolean(st.aaConnected);
+          if (nextAa) {
+            aaDisconnectingRef.current = false;
+            wasAaConnectedJsRef.current = true;
+          } else if (wasAaConnectedJsRef.current) {
+            aaDisconnectingRef.current = true;
+          }
+          setAaConnected(nextAa);
           const epoch = typeof st.toggleEpoch === 'number' ? st.toggleEpoch : -1;
           if (lastKnownAutoEpochRef.current < 0) {
             lastKnownAutoEpochRef.current = Math.max(0, epoch);
@@ -2969,11 +2982,20 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
     reconcileAutoState();
     const onVis = () => {
-      if (document.visibilityState === 'visible') reconcileAutoState();
+      const vis = document.visibilityState === 'visible';
+      setAppVisible(vis);
+      if (vis) reconcileAutoState();
     };
     document.addEventListener('visibilitychange', onVis);
     const subPromise = AndroidAuto.addListener('aaConnectionChanged', (ev) => {
-      setAaConnected(Boolean(ev.connected));
+      const nextAa = Boolean(ev.connected);
+      if (nextAa) {
+        aaDisconnectingRef.current = false;
+        wasAaConnectedJsRef.current = true;
+      } else if (wasAaConnectedJsRef.current) {
+        aaDisconnectingRef.current = true;
+      }
+      setAaConnected(nextAa);
     });
     return () => {
       document.removeEventListener('visibilitychange', onVis);
@@ -3163,6 +3185,9 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         cycleRepeat();
       }
     } else if (ev.action === 'disconnectExit') {
+      aaDisconnectingRef.current = true;
+      wasAaConnectedJsRef.current = false;
+      pendingStartArgsRef.current = null;
       usingNativeFallbackRef.current = false;
       nativeFallbackUriRef.current = '';
       if (isNativeAndroid()) void LocalMusic.nativeStop().catch(() => {});
@@ -3263,7 +3288,15 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // ONLY auto-launch speed app & capture silently when connected to Android Auto (no confirmation prompt)
   useEffect(() => {
     if (!isNativeAndroid()) return;
-    const shouldRun = Boolean(settings.capAlways || (settings.capEnabled && aaConnected));
+    if (settings.capAlways && !prevCapAlwaysRef.current) {
+      aaDisconnectingRef.current = false;
+    }
+    prevCapAlwaysRef.current = Boolean(settings.capAlways);
+
+    const allowPhoneTest = Boolean(
+      settings.capAlways && !aaDisconnectingRef.current && (appVisible || !settings.capPrivate)
+    );
+    const shouldRun = Boolean((settings.capEnabled && aaConnected) || allowPhoneTest);
     if (shouldRun) {
       const key = `${settings.capPkg || 'screen'}|${settings.capAlways ? 1 : 0}|${settings.capPrivate ? 1 : 0}|${aaConnected ? 1 : 0}`;
       if (autoCapKeyRef.current !== key) {
@@ -3280,15 +3313,16 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setCapDiag('Chụp hình HUD: đã tắt');
       return;
     }
+    const stopDelayMs = aaDisconnectingRef.current || (!aaConnected && !appVisible) ? 800 : 11000;
     const timer = window.setTimeout(() => {
       void ScreenCapture.stopCapture();
       setCapRunning(false);
       setCapDiag('Chụp hình HUD: chờ kết nối Android Auto');
-    }, 11000);
+    }, stopDelayMs);
     return () => {
       window.clearTimeout(timer);
     };
-  }, [settings.capEnabled, settings.capAlways, settings.capPrivate, settings.capPkg, aaConnected, capRunning, startNativeCapture]);
+  }, [settings.capEnabled, settings.capAlways, settings.capPrivate, settings.capPkg, aaConnected, appVisible, capRunning, startNativeCapture]);
 
   const triggerMockCapture = useCallback(
     (customImageUrl?: string) => {

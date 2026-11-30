@@ -94,6 +94,7 @@ public final class HudCaptureManager {
     private final ExecutorService ioPool = Executors.newCachedThreadPool();
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
     private final AtomicInteger configSeq = new AtomicInteger(0);
+    private final AtomicInteger captureSessionSeq = new AtomicInteger(0);
     private ScheduledFuture<?> loopTask;
 
     private HandlerThread readerThread;
@@ -161,6 +162,8 @@ public final class HudCaptureManager {
     private volatile String lastVdDiag = "";
     private volatile long lastDimWakeMs = 0L;
     private volatile long lastVdScreencapFallbackMs = 0L;
+    private volatile boolean exiting = false;
+    private volatile long bgIdleSinceMs = 0L;
 
     private static class VdFrameResult {
         final int seq;
@@ -184,7 +187,7 @@ public final class HudCaptureManager {
             long now = System.currentTimeMillis();
             if (Intent.ACTION_SCREEN_OFF.equals(act)) {
                 screenOffAtMs = now;
-                if (capturing && rootAvailable && capPrivate
+                if (!exiting && capturing && rootAvailable && (capPrivate || autoVdFromLock || "root-vd".equals(activeMode))
                         && ("root-vd".equals(activeMode) || "root-screencap".equals(activeMode))) {
                     wakeAndShowDimActivityAsync("screen_off");
                 }
@@ -199,7 +202,7 @@ public final class HudCaptureManager {
                 screenOnAtMs = now;
                 lastBrightLuma = -1;
                 DimActivity.clearManualDismiss();
-                DimActivity.finishIfAuto();
+                DimActivity.requestCloseAndFinish(appContext);
                 if (capturing && rootAvailable && "root-vd".equals(activeMode)
                         && vdDisplayId > 0 && isValidPkgName(activePkg)) {
                     nudgeTargetOnVdAsync();
@@ -328,6 +331,7 @@ public final class HudCaptureManager {
     }
 
     public void startFromServiceAuto() {
+        if (!AutoBridge.get().isAaConnected()) return;
         syncFromAutoBridge();
         if (activePkg == null || activePkg.isEmpty()) return;
         startCaptureAsync(true, null);
@@ -367,6 +371,9 @@ public final class HudCaptureManager {
     }
 
     private StartResult startCaptureInternal(String prevPkg, boolean prevPriv, boolean autoLaunch) {
+        exiting = false;
+        bgIdleSinceMs = 0L;
+        final int sessionSeq = captureSessionSeq.incrementAndGet();
         StartResult ret = new StartResult();
         boolean pkgChanged = prevPkg != null && !activePkg.equals(prevPkg);
         boolean privChanged = prevPriv != capPrivate;
@@ -451,7 +458,14 @@ public final class HudCaptureManager {
             AutoBridge.get().setCaptureActive(true);
             whitelistAppBackgroundAsync(activePkg);
 
-            boolean vdCreated = capPrivate && setupVirtualDisplayForRoot(activePkg);
+            boolean vdCreated = capPrivate && setupVirtualDisplayForRoot(activePkg, sessionSeq);
+            if (exiting || sessionSeq != captureSessionSeq.get()) {
+                stopInternal(true);
+                ret.started = false;
+                ret.mode = "stopped";
+                ret.message = "Đã dừng chụp HUD";
+                return ret;
+            }
             String vdErr = !vdCreated && capPrivate ? getLastDiag() : "";
             if (vdCreated) {
                 activeMode = "root-vd";
@@ -568,6 +582,9 @@ public final class HudCaptureManager {
     }
 
     private void attachMediaProjectionInternal(MediaProjection projection, boolean autoLaunch, StartCallback callback) {
+        exiting = false;
+        bgIdleSinceMs = 0L;
+        captureSessionSeq.incrementAndGet();
         StartResult ret = new StartResult();
         try {
             ensureCaptureForegroundService(true);
@@ -725,6 +742,11 @@ public final class HudCaptureManager {
     }
 
     public void stopCaptureAsync(Runnable onDone) {
+        exiting = true;
+        capturing = false;
+        captureSessionSeq.incrementAndGet();
+        AutoBridge.get().setCaptureActive(false);
+        DimActivity.requestCloseAndFinish(appContext);
         captureExecutor.execute(() -> {
             stopInternal(true);
             if (onDone != null) onDone.run();
@@ -732,15 +754,49 @@ public final class HudCaptureManager {
     }
 
     public void stopAndKillTargetApp() {
+        stopAndKillTargetApp(null);
+    }
+
+    public void stopAndKillTargetApp(Runnable onDone) {
+        exiting = true;
+        capturing = false;
+        captureSessionSeq.incrementAndGet();
+        AutoBridge.get().setCaptureActive(false);
+        DimActivity.requestCloseAndFinish(appContext);
         final String pkgFromBridge = AutoBridge.get().getPlaybackCopy().capPkg;
         captureExecutor.execute(() -> {
             String targetPkg = !launchedPkg.isEmpty()
                     ? launchedPkg
                     : (!activePkg.isEmpty() ? activePkg : (pkgFromBridge != null ? pkgFromBridge.trim() : ""));
             stopInternal(true);
-            if (!targetPkg.isEmpty()) {
-                runRootCmd("am force-stop " + targetPkg + "; cmd deviceidle whitelist -" + targetPkg + " 2>/dev/null", 2500);
-                lastWhitelistPkg = "";
+            StringBuilder killCmd = new StringBuilder();
+            killCmd.append("pkill -f 'com\\.hud\\.amusic\\.RootVdHelper' 2>/dev/null; ");
+            if (isValidPkgName(targetPkg)) {
+                killCmd.append("am force-stop ").append(targetPkg)
+                        .append("; cmd deviceidle whitelist -").append(targetPkg).append(" 2>/dev/null; ");
+            }
+            if (isValidPkgName(activePkg) && !activePkg.equals(targetPkg)) {
+                killCmd.append("am force-stop ").append(activePkg)
+                        .append("; cmd deviceidle whitelist -").append(activePkg).append(" 2>/dev/null; ");
+            }
+            lastWhitelistPkg = "";
+            if (killCmd.length() > 0) {
+                runRootCmd(killCmd.toString(), 2500);
+            }
+            if (isValidPkgName(targetPkg)) {
+                try {
+                    Thread.sleep(220);
+                } catch (InterruptedException ignored) {
+                }
+                if (isPackageProcessRunning(targetPkg)) {
+                    runRootCmd("am force-stop " + targetPkg, 2000);
+                }
+            }
+            if (onDone != null) {
+                try {
+                    onDone.run();
+                } catch (Throwable ignored) {
+                }
             }
         });
     }
@@ -934,22 +990,29 @@ public final class HudCaptureManager {
         return r.ok && r.out != null && !r.out.trim().isEmpty();
     }
 
-    private boolean setupVirtualDisplayForRoot(String pkg) {
+    private boolean setupVirtualDisplayForRoot(String pkg, int expectedSeq) {
         try {
+            if (exiting || !capturing || expectedSeq != captureSessionSeq.get()) {
+                return false;
+            }
             resolveDesiredVdDimensions();
             lastVdDiag = "";
             boolean spawned = spawnRootVdHelper(1000, true);
-            if (!spawned) {
+            if (!spawned && !exiting && capturing && expectedSeq == captureSessionSeq.get()) {
                 spawned = spawnRootVdHelper(0, true);
             }
-            if (!spawned) {
+            if (!spawned && !exiting && capturing && expectedSeq == captureSessionSeq.get()) {
                 spawned = spawnRootVdHelper(1000, false);
             }
-            if (!spawned) {
+            if (!spawned && !exiting && capturing && expectedSeq == captureSessionSeq.get()) {
                 spawned = spawnRootVdHelper(0, false);
             }
-            if (!spawned) {
+            if (!spawned && !exiting && capturing && expectedSeq == captureSessionSeq.get()) {
                 spawned = spawnRootVdHelper(2000, false);
+            }
+            if (exiting || !capturing || expectedSeq != captureSessionSeq.get()) {
+                releaseVirtualDisplayOnly();
+                return false;
             }
             if (!spawned || vdDisplayId <= 0) {
                 releaseVirtualDisplayOnly();
@@ -966,14 +1029,25 @@ public final class HudCaptureManager {
                     } catch (InterruptedException ignored) {
                     }
                 }
+                if (exiting || !capturing || expectedSeq != captureSessionSeq.get()) {
+                    releaseVirtualDisplayOnly();
+                    return false;
+                }
                 boolean ok = launchAppOnDisplay(pkg, vdDisplayId, true);
-                if (!ok) {
+                if (!ok && !exiting && capturing && expectedSeq == captureSessionSeq.get()) {
                     runRootCmd("am force-stop " + pkg, 2500);
                     try {
                         Thread.sleep(200);
                     } catch (InterruptedException ignored) {
                     }
-                    ok = launchAppOnDisplay(pkg, vdDisplayId, true);
+                    if (!exiting && capturing && expectedSeq == captureSessionSeq.get()) {
+                        ok = launchAppOnDisplay(pkg, vdDisplayId, true);
+                    }
+                }
+                if (exiting || !capturing || expectedSeq != captureSessionSeq.get()) {
+                    releaseVirtualDisplayOnly();
+                    runRootCmd("am force-stop " + pkg, 2000);
+                    return false;
                 }
                 if (!ok) {
                     releaseVirtualDisplayOnly();
@@ -1154,6 +1228,7 @@ public final class HudCaptureManager {
     }
 
     private boolean launchAppOnDisplay(String pkg, int displayId, boolean hasRoot) {
+        if (exiting || !capturing) return false;
         if (!isValidPkgName(pkg)) return false;
         if (!hasRoot) return false;
         String launchComp = resolveMainComponentRoot(pkg);
@@ -1174,6 +1249,7 @@ public final class HudCaptureManager {
             };
             String lastErr = "";
             for (String cmd : cmds) {
+                if (exiting || !capturing) return false;
                 RootRes r = runRootCmd(cmd, 4500);
                 boolean moved = displayId == 0 || !hasAmNotMovedWarning(r);
                 if (r.ok && !hasAmError(r) && moved) {
@@ -1182,6 +1258,7 @@ public final class HudCaptureManager {
                 }
                 lastErr = !r.err.isEmpty() ? r.err : r.out;
             }
+            if (exiting || !capturing) return false;
             if (displayId == 0) {
                 RootRes mk = runRootCmd("monkey -p " + pkg + " -c android.intent.category.LAUNCHER 1", 4000);
                 if (mk.ok) {
@@ -1195,12 +1272,14 @@ public final class HudCaptureManager {
             return false;
         }
 
+        if (exiting || !capturing) return false;
         if (displayId == 0) {
             RootRes mk1 = runRootCmd("monkey -p " + pkg + " -c android.intent.category.LAUNCHER 1", 4000);
             if (mk1.ok) {
                 lastLaunchDiag = "OK:monkey";
                 return true;
             }
+            if (exiting || !capturing) return false;
             RootRes mk2 = runRootCmd("monkey -p " + pkg + " 1", 4000);
             if (mk2.ok) {
                 lastLaunchDiag = "OK:monkey2";
@@ -1212,6 +1291,7 @@ public final class HudCaptureManager {
     }
 
     private boolean launchAppOnMainDisplay(String pkg, boolean hasRoot) {
+        if (exiting || !capturing) return false;
         if (!isValidPkgName(pkg)) return false;
         if (isPackageInForegroundAny(pkg)) {
             launchedPkg = pkg;
@@ -1277,15 +1357,14 @@ public final class HudCaptureManager {
         vdDisplayState = 0;
         vdUid = -1;
         if (port > 0) {
-            ioPool.execute(() -> {
-                try (Socket s = new Socket()) {
-                    s.connect(new InetSocketAddress("127.0.0.1", port), 400);
-                    OutputStream os = s.getOutputStream();
-                    os.write("QUIT\n".getBytes(StandardCharsets.UTF_8));
-                    os.flush();
-                } catch (Exception ignored) {
-                }
-            });
+            try (Socket s = new Socket()) {
+                s.connect(new InetSocketAddress("127.0.0.1", port), 250);
+                s.setSoTimeout(250);
+                OutputStream os = s.getOutputStream();
+                os.write("QUIT\n".getBytes(StandardCharsets.UTF_8));
+                os.flush();
+            } catch (Exception ignored) {
+            }
         }
         Process hp = vdHelperProc;
         vdHelperProc = null;
@@ -1295,7 +1374,7 @@ public final class HudCaptureManager {
             } catch (Exception ignored) {
             }
             try {
-                hp.destroy();
+                hp.destroyForcibly();
             } catch (Exception ignored) {
             }
         }
@@ -1417,14 +1496,17 @@ public final class HudCaptureManager {
     }
 
     private void wakeAndShowDimActivityAsync(String reason) {
-        if (!capturing || !rootAvailable || (!capPrivate && !autoVdFromLock)) return;
+        if (exiting || !capturing || !rootAvailable || (!capPrivate && !autoVdFromLock)) return;
+        if (!AutoBridge.get().isAaConnected() && !AutoBridge.get().isAppInForeground()) return;
         if (DimActivity.isRecentlyDismissed(10000L)) return;
         long now = System.currentTimeMillis();
         if (now - lastDimWakeMs < 1800L) return;
         lastDimWakeMs = now;
+        final int mySeq = captureSessionSeq.get();
+        DimActivity.prepareShow();
         ioPool.execute(() -> {
             try {
-                if (!capturing || (!capPrivate && !autoVdFromLock)) return;
+                if (exiting || !capturing || mySeq != captureSessionSeq.get() || (!capPrivate && !autoVdFromLock)) return;
                 String selfPkg = appContext.getPackageName();
                 runRootCmd(
                         "input keyevent 224; sleep 0.35; am start --user 0 --display 0 -f 0x10000000 -n "
@@ -1432,7 +1514,8 @@ public final class HudCaptureManager {
                         4500
                 );
                 Thread.sleep(350);
-                if (capturing && "root-vd".equals(activeMode) && vdDisplayId > 0 && isValidPkgName(activePkg)) {
+                if (!exiting && capturing && mySeq == captureSessionSeq.get()
+                        && "root-vd".equals(activeMode) && vdDisplayId > 0 && isValidPkgName(activePkg)) {
                     nudgeTargetOnVdBlocking(activePkg, vdDisplayId);
                 }
             } catch (Throwable ignored) {
@@ -1443,11 +1526,13 @@ public final class HudCaptureManager {
     private void nudgeTargetOnVdAsync() {
         final String pkg = activePkg;
         final int dispId = vdDisplayId;
-        if (!isValidPkgName(pkg) || dispId <= 0) return;
+        final int mySeq = captureSessionSeq.get();
+        if (exiting || !capturing || !isValidPkgName(pkg) || dispId <= 0) return;
         ioPool.execute(() -> {
             try {
                 Thread.sleep(450);
-                if (capturing && "root-vd".equals(activeMode) && vdDisplayId == dispId && pkg.equals(activePkg)) {
+                if (!exiting && capturing && mySeq == captureSessionSeq.get()
+                        && "root-vd".equals(activeMode) && vdDisplayId == dispId && pkg.equals(activePkg)) {
                     nudgeTargetOnVdBlocking(pkg, dispId);
                 }
             } catch (Throwable ignored) {
@@ -1456,8 +1541,10 @@ public final class HudCaptureManager {
     }
 
     private void nudgeTargetOnVdBlocking(String pkg, int displayId) {
+        if (exiting || !capturing) return;
         if (!isValidPkgName(pkg) || displayId <= 0) return;
         String comp = resolveMainComponentRoot(pkg);
+        if (exiting || !capturing) return;
         if (isValidCompName(comp)) {
             runRootCmd("am start --user 0 --display " + displayId + " -f 0x10000000 -n " + comp, 3500);
         }
@@ -1484,21 +1571,43 @@ public final class HudCaptureManager {
     private void startLoop() {
         acquireWakeLock();
         if (loopTask != null) {
-            loopTask.cancel(false);
+            loopTask.cancel(true);
         }
+        final int mySeq = captureSessionSeq.get();
         loopTask = scheduler.scheduleWithFixedDelay(() -> {
-            if (!capturing) return;
+            if (exiting || !capturing || mySeq != captureSessionSeq.get()) return;
             try {
                 Bitmap bmp = null;
                 String statusMsg = "";
                 long now = System.currentTimeMillis();
+                boolean aaNow = AutoBridge.get().isAaConnected();
+                boolean fgNow = AutoBridge.get().isAppInForeground();
+
+                if (!aaNow && !fgNow) {
+                    boolean isHiddenVd = "root-vd".equals(activeMode);
+                    boolean idleNoMusic = !MusicService.isForegroundActive() && !isPackageInForegroundAny(activePkg);
+                    if (isHiddenVd || idleNoMusic) {
+                        if (bgIdleSinceMs == 0L) {
+                            bgIdleSinceMs = now;
+                        } else if (now - bgIdleSinceMs >= 4000L) {
+                            bgIdleSinceMs = 0L;
+                            stopAndKillTargetApp(null);
+                            return;
+                        }
+                    } else {
+                        bgIdleSinceMs = 0L;
+                    }
+                } else {
+                    bgIdleSinceMs = 0L;
+                }
 
                 if ("root-vd".equals(activeMode)) {
-                    if ((capPrivate || autoVdFromLock) && rootAvailable && isDisplayPhysicallyOff()) {
+                    if ((capPrivate || autoVdFromLock) && rootAvailable && isDisplayPhysicallyOff() && (aaNow || fgNow)) {
                         wakeAndShowDimActivityAsync("vd_loop_off");
                     }
                     if (autoVdFromLock && !capPrivate && !isScreenLockedOrOff()) {
                         autoVdFromLock = false;
+                        DimActivity.requestCloseAndFinish(appContext);
                         releaseVirtualDisplayOnly();
                         activeMode = "root-screencap";
                         lastVdSeq = -1;
@@ -1508,13 +1617,13 @@ public final class HudCaptureManager {
                         launchedPkg = "";
                         autoLaunchAttempts = 0;
                         lastBrightLuma = -1;
-                        pendingAutoLaunch = activePkg != null && !activePkg.isEmpty() && !AutoBridge.get().isAppInForeground();
+                        pendingAutoLaunch = aaNow && activePkg != null && !activePkg.isEmpty() && !fgNow;
                         if (pendingAutoLaunch) {
                             try {
                                 Thread.sleep(160);
                             } catch (InterruptedException ignored) {
                             }
-                            if (launchAppOnMainDisplay(activePkg, true)) {
+                            if (!exiting && capturing && mySeq == captureSessionSeq.get() && launchAppOnMainDisplay(activePkg, true)) {
                                 pendingAutoLaunch = false;
                             }
                         }
@@ -1522,7 +1631,7 @@ public final class HudCaptureManager {
                     }
                     if (vdDisplayId > 0) {
                         if (!vdGotValidFrame) {
-                            if (!vdRetriedLaunch && now - vdStartMs > 3200L && isValidPkgName(activePkg)) {
+                            if (!vdRetriedLaunch && now - vdStartMs > 3200L && isValidPkgName(activePkg) && (aaNow || fgNow)) {
                                 vdRetriedLaunch = true;
                                 pollVdInfoQuiet();
                                 runRootCmd("am force-stop " + activePkg, 2500);
@@ -1530,7 +1639,9 @@ public final class HudCaptureManager {
                                     Thread.sleep(180);
                                 } catch (InterruptedException ignored) {
                                 }
-                                launchAppOnDisplay(activePkg, vdDisplayId, true);
+                                if (!exiting && capturing && mySeq == captureSessionSeq.get()) {
+                                    launchAppOnDisplay(activePkg, vdDisplayId, true);
+                                }
                             }
                             if (now - vdStartMs > 1000L) {
                                 VdFrameResult vdRes = grabFromVdHelperSocketWithMeta();
@@ -1573,7 +1684,7 @@ public final class HudCaptureManager {
                                             clearedStaleOnLock = true;
                                             AutoBridge.get().clearWynArt();
                                         }
-                                        pendingAutoLaunch = activePkg != null && !activePkg.isEmpty();
+                                        pendingAutoLaunch = aaNow && activePkg != null && !activePkg.isEmpty();
                                         if (pendingAutoLaunch && !lockedNow) {
                                             if (launchAppOnMainDisplay(activePkg, true)) {
                                                 pendingAutoLaunch = false;
@@ -1614,16 +1725,22 @@ public final class HudCaptureManager {
                                     if (bmp == null) {
                                         boolean staleTooLong = (vdRes.ageMs > 14000L)
                                                 || (lastVdNewFrameMs > 0L && now - lastVdNewFrameMs > 15000L);
-                                        if (staleTooLong && isValidPkgName(activePkg) && now - lastVdWakeMs > 15000L) {
-                                            lastVdWakeMs = now;
-                                            if ((capPrivate || autoVdFromLock) && rootAvailable && isDisplayPhysicallyOff()) {
-                                                wakeAndShowDimActivityAsync("vd_stale_off");
+                                        if (staleTooLong && isValidPkgName(activePkg) && !exiting && capturing && mySeq == captureSessionSeq.get()) {
+                                            if (!aaNow && !isPackageProcessRunning(activePkg)) {
+                                                stopAndKillTargetApp(null);
+                                                return;
                                             }
-                                            whitelistAppBackgroundAsync(activePkg);
-                                            if (isPackageProcessRunning(activePkg)) {
-                                                nudgeTargetOnVdBlocking(activePkg, vdDisplayId);
-                                            } else {
-                                                launchAppOnDisplay(activePkg, vdDisplayId, true);
+                                            if (aaNow && now - lastVdWakeMs > 15000L) {
+                                                lastVdWakeMs = now;
+                                                if ((capPrivate || autoVdFromLock) && rootAvailable && isDisplayPhysicallyOff()) {
+                                                    wakeAndShowDimActivityAsync("vd_stale_off");
+                                                }
+                                                whitelistAppBackgroundAsync(activePkg);
+                                                if (isPackageProcessRunning(activePkg)) {
+                                                    nudgeTargetOnVdBlocking(activePkg, vdDisplayId);
+                                                } else {
+                                                    launchAppOnDisplay(activePkg, vdDisplayId, true);
+                                                }
                                             }
                                         }
                                         return;
@@ -1643,7 +1760,12 @@ public final class HudCaptureManager {
                                 if (vdConsecutiveMisses >= 3) {
                                     vdConsecutiveMisses = 0;
                                     releaseVirtualDisplayOnly();
-                                    if (vdRespawnAttempts < 3 && setupVirtualDisplayForRoot(activePkg)) {
+                                    if (!aaNow) {
+                                        stopAndKillTargetApp(null);
+                                        return;
+                                    }
+                                    if (vdRespawnAttempts < 3 && !exiting && capturing && mySeq == captureSessionSeq.get()
+                                            && setupVirtualDisplayForRoot(activePkg, mySeq)) {
                                         vdRespawnAttempts++;
                                         vdStartMs = System.currentTimeMillis();
                                         vdGotValidFrame = false;
@@ -1661,7 +1783,7 @@ public final class HudCaptureManager {
                                             clearedStaleOnLock = true;
                                             AutoBridge.get().clearWynArt();
                                         }
-                                        pendingAutoLaunch = isValidPkgName(activePkg) && !lockedNow;
+                                        pendingAutoLaunch = aaNow && isValidPkgName(activePkg) && !lockedNow;
                                         if (pendingAutoLaunch) {
                                             if (launchAppOnMainDisplay(activePkg, true)) {
                                                 pendingAutoLaunch = false;
@@ -1689,10 +1811,13 @@ public final class HudCaptureManager {
                                 && !lockVdAttempted
                                 && rootAvailable
                                 && isValidPkgName(activePkg)
-                                && (AutoBridge.get().isAaConnected() || AutoBridge.get().isCaptureActive())
+                                && aaNow
+                                && !exiting
+                                && capturing
+                                && mySeq == captureSessionSeq.get()
                                 && now - lockedSinceMs >= 450L) {
                             lockVdAttempted = true;
-                            if (setupVirtualDisplayForRoot(activePkg)) {
+                            if (setupVirtualDisplayForRoot(activePkg, mySeq)) {
                                 autoVdFromLock = true;
                                 activeMode = "root-vd";
                                 vdStartMs = System.currentTimeMillis();
@@ -1730,7 +1855,7 @@ public final class HudCaptureManager {
                     if (lastLoopScreenLocked) {
                         lastLoopScreenLocked = false;
                         lastBrightLuma = -1;
-                        if (activePkg != null && !activePkg.isEmpty() && !isPackageInForegroundAny(activePkg)) {
+                        if (aaNow && activePkg != null && !activePkg.isEmpty() && !isPackageInForegroundAny(activePkg)) {
                             launchedTargetThisSession = false;
                             autoLaunchAttempts = 0;
                             pendingAutoLaunch = true;
@@ -2179,14 +2304,17 @@ public final class HudCaptureManager {
         vdRetriedLaunch = false;
         lastDimWakeMs = 0L;
         lastVdScreencapFallbackMs = 0L;
+        bgIdleSinceMs = 0L;
+        lastVdSeq = -1;
         releaseWakeLock();
         if (stopService) {
-            DimActivity.finishIfRunning();
+            captureSessionSeq.incrementAndGet();
+            DimActivity.requestCloseAndFinish(appContext);
             AutoBridge.get().setCaptureActive(false);
             AutoBridge.get().clearWynArt();
         }
         if (loopTask != null) {
-            loopTask.cancel(false);
+            loopTask.cancel(true);
             loopTask = null;
         }
         releaseVirtualDisplayOnly();

@@ -1,12 +1,18 @@
 package com.hud.amusic;
 
+import android.app.KeyguardManager;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.GestureDetector;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
@@ -21,30 +27,56 @@ import java.lang.ref.WeakReference;
 
 /**
  * Pure-black AMOLED keep-awake overlay shown over the lockscreen while HUD virtual-display
- * capture is running. On Samsung One UI / Android 14-16, virtual displays created without a
- * dedicated VirtualDevice power group share Display Group 0 with the built-in screen and enter
- * DOZE/OFF whenever Display 0 turns off. Keeping Display 0 ON with a pure-black lowest-brightness
- * overlay preserves virtual display rendering while keeping the device locked and saving AMOLED power.
+ * capture is running. Closes automatically when the device is unlocked, when leaving the screen,
+ * or when Android Auto disconnects.
  */
 public class DimActivity extends AppCompatActivity {
 
+    public static final String ACTION_FINISH_DIM = "com.hud.amusic.ACTION_FINISH_DIM";
+
     private static volatile boolean sVisible = false;
     private static volatile boolean sAutoMode = false;
+    private static volatile boolean sCloseRequested = false;
     private static volatile long sManualDismissAtMs = 0L;
     private static volatile WeakReference<DimActivity> sInstanceRef = null;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private boolean autoMode = false;
+    private boolean sawKeyguardLocked = false;
+    private boolean receiverRegistered = false;
+
+    private final BroadcastReceiver dimReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent == null) return;
+            String act = intent.getAction();
+            if (Intent.ACTION_USER_PRESENT.equals(act) || ACTION_FINISH_DIM.equals(act)) {
+                if (Intent.ACTION_USER_PRESENT.equals(act)) {
+                    sManualDismissAtMs = 0L;
+                }
+                finishAndRemoveTaskSafely();
+            }
+        }
+    };
 
     private final Runnable autoWatchdog = new Runnable() {
         @Override
         public void run() {
             if (isFinishing() || isDestroyed()) return;
-            if (autoMode && !HudCaptureManager.get(getApplicationContext()).isCapturing()) {
-                finish();
+            if (sCloseRequested) {
+                finishAndRemoveTaskSafely();
                 return;
             }
-            handler.postDelayed(this, 1500L);
+            if (autoMode && !HudCaptureManager.get(getApplicationContext()).isCapturing()) {
+                finishAndRemoveTaskSafely();
+                return;
+            }
+            if (checkUnlockedTransition()) {
+                sManualDismissAtMs = 0L;
+                finishAndRemoveTaskSafely();
+                return;
+            }
+            handler.postDelayed(this, 300L);
         }
     };
 
@@ -61,13 +93,31 @@ public class DimActivity extends AppCompatActivity {
         sManualDismissAtMs = 0L;
     }
 
+    public static void prepareShow() {
+        sCloseRequested = false;
+    }
+
+    public static void requestCloseAndFinish(Context ctx) {
+        sCloseRequested = true;
+        finishIfRunning();
+        if (ctx != null) {
+            try {
+                Intent i = new Intent(ACTION_FINISH_DIM);
+                i.setPackage(ctx.getPackageName());
+                ctx.sendBroadcast(i);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
     public static void finishIfRunning() {
+        sCloseRequested = true;
         WeakReference<DimActivity> ref = sInstanceRef;
         DimActivity act = ref != null ? ref.get() : null;
         if (act != null && !act.isFinishing() && !act.isDestroyed()) {
             act.runOnUiThread(() -> {
                 if (!act.isFinishing() && !act.isDestroyed()) {
-                    act.finish();
+                    act.finishAndRemoveTaskSafely();
                 }
             });
         }
@@ -78,10 +128,75 @@ public class DimActivity extends AppCompatActivity {
         finishIfRunning();
     }
 
+    private boolean isKeyguardCurrentlyLocked() {
+        try {
+            KeyguardManager km = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
+            return km != null && km.isKeyguardLocked();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private boolean checkUnlockedTransition() {
+        boolean lockedNow = isKeyguardCurrentlyLocked();
+        if (lockedNow) {
+            sawKeyguardLocked = true;
+            return false;
+        }
+        return sawKeyguardLocked;
+    }
+
+    private void finishAndRemoveTaskSafely() {
+        sVisible = false;
+        handler.removeCallbacks(autoWatchdog);
+        try {
+            Window w = getWindow();
+            if (w != null) {
+                w.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                WindowManager.LayoutParams attrs = w.getAttributes();
+                attrs.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+                w.setAttributes(attrs);
+            }
+        } catch (Throwable ignored) {
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            try {
+                finishAndRemoveTask();
+                return;
+            } catch (Throwable ignored) {
+            }
+        }
+        finish();
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        sInstanceRef = new WeakReference<>(this);
         autoMode = getIntent() != null && getIntent().getBooleanExtra("auto", false);
+        sAutoMode = autoMode;
+
+        if (sCloseRequested) {
+            finishAndRemoveTaskSafely();
+            return;
+        }
+        if (isKeyguardCurrentlyLocked()) {
+            sawKeyguardLocked = true;
+        }
+
+        try {
+            IntentFilter filter = new IntentFilter();
+            filter.addAction(Intent.ACTION_USER_PRESENT);
+            filter.addAction(ACTION_FINISH_DIM);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(dimReceiver, filter, Context.RECEIVER_EXPORTED);
+            } else {
+                registerReceiver(dimReceiver, filter);
+            }
+            receiverRegistered = true;
+        } catch (Throwable ignored) {
+        }
+
         applyKeepAwakeWindowFlags();
 
         FrameLayout root = new FrameLayout(this);
@@ -90,7 +205,7 @@ public class DimActivity extends AppCompatActivity {
         root.setLongClickable(true);
 
         TextView hint = new TextView(this);
-        hint.setText("Amusic HUD\nGiữ lâu để thoát");
+        hint.setText("Amusic HUD\nChạm 2 lần hoặc giữ để thoát");
         hint.setTextColor(0xFF262626);
         hint.setTextSize(13f);
         hint.setGravity(Gravity.CENTER);
@@ -101,9 +216,22 @@ public class DimActivity extends AppCompatActivity {
         );
         root.addView(hint, lp);
 
-        root.setOnLongClickListener(v -> {
-            sManualDismissAtMs = System.currentTimeMillis();
-            finish();
+        GestureDetector gd = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
+            @Override
+            public boolean onDoubleTap(MotionEvent e) {
+                sManualDismissAtMs = System.currentTimeMillis();
+                finishAndRemoveTaskSafely();
+                return true;
+            }
+
+            @Override
+            public void onLongPress(MotionEvent e) {
+                sManualDismissAtMs = System.currentTimeMillis();
+                finishAndRemoveTaskSafely();
+            }
+        });
+        root.setOnTouchListener((v, event) -> {
+            gd.onTouchEvent(event);
             return true;
         });
 
@@ -119,6 +247,13 @@ public class DimActivity extends AppCompatActivity {
             autoMode = intent.getBooleanExtra("auto", autoMode);
             sAutoMode = autoMode;
         }
+        if (sCloseRequested) {
+            finishAndRemoveTaskSafely();
+            return;
+        }
+        if (isKeyguardCurrentlyLocked()) {
+            sawKeyguardLocked = true;
+        }
         applyKeepAwakeWindowFlags();
         hideSystemBars();
     }
@@ -126,13 +261,42 @@ public class DimActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (sCloseRequested || checkUnlockedTransition()) {
+            if (checkUnlockedTransition()) {
+                sManualDismissAtMs = 0L;
+            }
+            finishAndRemoveTaskSafely();
+            return;
+        }
         sVisible = true;
         sAutoMode = autoMode;
         sInstanceRef = new WeakReference<>(this);
         applyKeepAwakeWindowFlags();
         hideSystemBars();
         handler.removeCallbacks(autoWatchdog);
-        handler.postDelayed(autoWatchdog, 1500L);
+        handler.postDelayed(autoWatchdog, 300L);
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            if (sCloseRequested || checkUnlockedTransition()) {
+                if (checkUnlockedTransition()) {
+                    sManualDismissAtMs = 0L;
+                }
+                finishAndRemoveTaskSafely();
+            }
+        }
+    }
+
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        if (!isFinishing() && !isDestroyed()) {
+            sManualDismissAtMs = System.currentTimeMillis();
+            finishAndRemoveTaskSafely();
+        }
     }
 
     @Override
@@ -146,6 +310,13 @@ public class DimActivity extends AppCompatActivity {
     protected void onDestroy() {
         handler.removeCallbacks(autoWatchdog);
         sVisible = false;
+        if (receiverRegistered) {
+            try {
+                unregisterReceiver(dimReceiver);
+            } catch (Throwable ignored) {
+            }
+            receiverRegistered = false;
+        }
         WeakReference<DimActivity> ref = sInstanceRef;
         if (ref != null && ref.get() == this) {
             sInstanceRef = null;
