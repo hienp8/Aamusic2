@@ -2745,7 +2745,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       capRw: s.capRw,
       capBandPos: s.capBandPos ?? 50,
       includeRaw: true,
-      intervalMs: 900,
+      intervalMs: 550,
       autoLaunch,
     }),
     []
@@ -3426,6 +3426,9 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [settings.capBand, settings.capRx, settings.capRy, settings.capRw, settings.capBandPos, settings.capX, settings.capY, settings.capS, renderPreviewCrop]);
 
   const stopCapture = useCallback(() => {
+    disconnectStoppedRef.current = true;
+    autoCapKeyRef.current = '';
+    pendingStartArgsRef.current = null;
     if (isNativeAndroid()) {
       void ScreenCapture.stopCapture();
       void AndroidAuto.updateWynArt({ squareDataUrl: '', bandDataUrl: '' });
