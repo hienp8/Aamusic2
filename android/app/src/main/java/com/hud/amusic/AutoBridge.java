@@ -203,13 +203,13 @@ public final class AutoBridge {
 
     public synchronized void setCarBrowserBound(boolean bound, String reason) {
         Boolean nextActive = bound
-                ? Boolean.TRUE
-                : ((this.carConnActive || this.uiModeCarActive) ? null : Boolean.FALSE);
+                ? (this.carConnActive || this.uiModeCarActive ? Boolean.TRUE : Boolean.FALSE)
+                : Boolean.FALSE;
         updateAllConnectionSignals(null, null, nextActive, bound ? Boolean.TRUE : Boolean.FALSE, reason);
     }
 
     public synchronized void markCarBrowserHeartbeat(String reason) {
-        if (!this.carConnActive && !this.uiModeCarActive && !this.carBrowserBound) {
+        if (!this.carConnActive && !this.uiModeCarActive) {
             return;
         }
         this.carBrowserAtMs = System.currentTimeMillis();
@@ -263,18 +263,20 @@ public final class AutoBridge {
             }
         }
 
-        // Once both CarConnection and UiModeCar have turned off (or browser unbound with neither active),
-        // do not allow a stale carBrowserActive flag to hold aaConnected=true forever.
+        // Only CarConnection (projection/native) or UiModeManager (UI_MODE_TYPE_CAR) indicates a real car session.
+        // MediaBrowser bindings from Android Auto (gearhead) often persist or re-bind in the background after disconnect.
         boolean nowCarOrUi = this.carConnActive || this.uiModeCarActive;
-        if (!nowCarOrUi && ((prevCarOrUi && !nowCarOrUi) || !this.carBrowserBound)) {
+        if (!nowCarOrUi) {
             this.carBrowserActive = false;
-            this.carBrowserBound = false;
+            if (prevCarOrUi) {
+                this.carBrowserBound = false;
+            }
         }
         recomputeConnectionLocked(reason);
     }
 
     private void recomputeConnectionLocked(String reason) {
-        boolean next = this.carConnActive || this.uiModeCarActive || this.carBrowserActive || this.carBrowserBound;
+        boolean next = this.carConnActive || this.uiModeCarActive;
         if (reason != null && !reason.isEmpty()) {
             this.aaReason = next ? reason : "disconnected";
         } else if (!next) {

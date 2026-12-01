@@ -155,6 +155,51 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
     private Runnable pendingDisconnectTask = null;
     private final List<AutoBridge.TrackEntry> fallbackStoreTracks = new ArrayList<>();
 
+    private boolean isSystemCarModeActive() {
+        try {
+            UiModeManager ui = (UiModeManager) getSystemService(Context.UI_MODE_SERVICE);
+            return ui != null && ui.getCurrentModeType() == Configuration.UI_MODE_TYPE_CAR;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private boolean isCarConnectionLive() {
+        try {
+            if (carConnection != null) {
+                Integer type = carConnection.getType().getValue();
+                if (type != null) {
+                    return type != CarConnection.CONNECTION_TYPE_NOT_CONNECTED;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private boolean isLiveCarConnected() {
+        return isCarConnectionLive() || isSystemCarModeActive();
+    }
+
+    private final Runnable carWatchdogRunnable = new Runnable() {
+        @Override
+        public void run() {
+            boolean uiCar = isSystemCarModeActive();
+            boolean carConn = isCarConnectionLive();
+            if (!uiCar && !carConn) {
+                if (AutoBridge.get().isAaConnected()) {
+                    AutoBridge.get().updateAllConnectionSignals(false, false, false, false, "watchdog-disconnected");
+                } else if (wasAaConnected || DimActivity.isVisible()) {
+                    onConnectionChanged(false, "watchdog-disconnected");
+                }
+                return;
+            }
+            if (mainHandler != null && (wasAaConnected || AutoBridge.get().isAaConnected() || DimActivity.isVisible())) {
+                mainHandler.postDelayed(this, 2000L);
+            }
+        }
+    };
+
     private static class LrcItem {
         final long timeMs;
         final String text;
@@ -253,6 +298,10 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
         if (AutoBridge.get().isAaConnected()) {
             wasAaConnected = true;
             triggerAutoHudOnConnect();
+            if (mainHandler != null) {
+                mainHandler.removeCallbacks(carWatchdogRunnable);
+                mainHandler.postDelayed(carWatchdogRunnable, 2000L);
+            }
         }
         refreshSessionAndNotification();
     }
@@ -267,6 +316,9 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
         }
         String act = intent != null ? intent.getAction() : null;
         if (ACTION_STOP_SERVICE.equals(act)) {
+            DimActivity.finishIfRunning();
+            LocalMusicPlugin.stopAllNativePlayback();
+            HudCaptureManager.get(getApplicationContext()).stopAndKillTargetApp();
             cancelPendingVerify();
             releaseFallbackPlayer();
             abandonAudioFocus();
@@ -306,7 +358,7 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
                 dispatchTransport("repeat".equals(st.notifExtra) ? "repeat" : "shuffle", "", -1);
             }
         }
-        return START_STICKY;
+        return START_NOT_STICKY;
     }
 
     @Override
@@ -334,6 +386,7 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
         if (mainHandler != null) {
             mainHandler.removeCallbacks(fallbackTicker);
             mainHandler.removeCallbacks(lyricTicker);
+            mainHandler.removeCallbacks(carWatchdogRunnable);
             if (pendingDisconnectTask != null) {
                 mainHandler.removeCallbacks(pendingDisconnectTask);
                 pendingDisconnectTask = null;
@@ -432,18 +485,33 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
     public BrowserRoot onGetRoot(@NonNull String clientPackageName, int clientUid, @Nullable Bundle rootHints) {
         AutoBridge.get().init(getApplicationContext());
         if (isCarPackage(clientPackageName)) {
-            boolean wasAlreadyConnected = AutoBridge.get().isAaConnected();
-            if (mainHandler != null && pendingDisconnectTask != null) {
-                mainHandler.removeCallbacks(pendingDisconnectTask);
-                pendingDisconnectTask = null;
-            }
-            AutoBridge.get().setCarBrowserBound(true, "browser:" + clientPackageName);
-            if (AutoBridge.get().isAaConnected()) {
-                wasAaConnected = true;
-                acquireWakeLock();
-                if (!wasAlreadyConnected || !HudCaptureManager.get(getApplicationContext()).isCapturing()) {
-                    triggerAutoHudOnConnect();
+            boolean uiCar = isSystemCarModeActive();
+            boolean carConn = isCarConnectionLive();
+            boolean liveCar = uiCar || carConn;
+            if (liveCar) {
+                boolean wasAlreadyConnected = AutoBridge.get().isAaConnected();
+                if (mainHandler != null && pendingDisconnectTask != null) {
+                    mainHandler.removeCallbacks(pendingDisconnectTask);
+                    pendingDisconnectTask = null;
                 }
+                AutoBridge.get().updateAllConnectionSignals(
+                        carConn ? Boolean.TRUE : null,
+                        uiCar ? Boolean.TRUE : null,
+                        Boolean.TRUE,
+                        Boolean.TRUE,
+                        "browser:" + clientPackageName
+                );
+                if (AutoBridge.get().isAaConnected()) {
+                    wasAaConnected = true;
+                    acquireWakeLock();
+                    if (!wasAlreadyConnected || !HudCaptureManager.get(getApplicationContext()).isCapturing()) {
+                        triggerAutoHudOnConnect();
+                    }
+                }
+            } else {
+                // Background probe by Android Auto (gearhead) while NOT connected to any car:
+                // return BrowserRoot normally, but do NOT mark connected or auto-launch speed app.
+                AutoBridge.get().setCarBrowserBound(false, "browser-bg-probe");
             }
         }
         Bundle extras = new Bundle();
@@ -1628,7 +1696,7 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
     }
 
     private void pulseCarHeartbeat(String tag) {
-        if (AutoBridge.get().isCarConnOrUiModeActive() || AutoBridge.get().isCarBrowserBound()) {
+        if (AutoBridge.get().isCarConnOrUiModeActive() && isLiveCarConnected()) {
             AutoBridge.get().markCarBrowserHeartbeat(tag);
             if (mainHandler != null && pendingDisconnectTask != null) {
                 mainHandler.removeCallbacks(pendingDisconnectTask);
@@ -1736,6 +1804,9 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
 
     private void triggerAutoHudOnConnect() {
         AutoBridge.StateSnapshot st = AutoBridge.get().getPlaybackCopy();
+        if (!AutoBridge.get().isAaConnected() && !st.capAlways) {
+            return;
+        }
         if ((st.capEnabled || st.capAlways) && st.capPkg != null && !st.capPkg.trim().isEmpty()) {
             HudCaptureManager.get(getApplicationContext()).startFromServiceAuto();
         }
@@ -1749,9 +1820,12 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
         }
         if (connected) {
             wasAaConnected = true;
+            DimActivity.clearManualDismiss();
             acquireWakeLock();
             triggerAutoHudOnConnect();
             if (mainHandler != null) {
+                mainHandler.removeCallbacks(carWatchdogRunnable);
+                mainHandler.postDelayed(carWatchdogRunnable, 2000L);
                 mainHandler.postDelayed(() -> {
                     if (AutoBridge.get().isAaConnected()) {
                         triggerAutoHudOnConnect();
@@ -1762,6 +1836,11 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
             return;
         }
 
+        // Immediately release Dim overlay so user is never trapped on a black screen after unplugging
+        DimActivity.finishIfRunning();
+        if (mainHandler != null) {
+            mainHandler.removeCallbacks(carWatchdogRunnable);
+        }
         refreshSessionAndNotification();
         if (!wasAaConnected && !HudCaptureManager.get(getApplicationContext()).isCapturing() && !DimActivity.isVisible()) {
             return;
@@ -1770,19 +1849,20 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
         Runnable task = () -> {
             pendingDisconnectTask = null;
             if (AutoBridge.get().isAaConnected()) return;
-            try {
-                UiModeManager ui = (UiModeManager) getSystemService(Context.UI_MODE_SERVICE);
-                if (ui != null
-                        && ui.getCurrentModeType() == Configuration.UI_MODE_TYPE_CAR
-                        && AutoBridge.get().isCarBrowserBound()) {
-                    AutoBridge.get().updateUiModeCar(true, "ui-mode-car-recheck");
-                    return;
-                }
-            } catch (Exception ignored) {
+            if (isLiveCarConnected()) {
+                AutoBridge.get().updateAllConnectionSignals(
+                        isCarConnectionLive() ? Boolean.TRUE : null,
+                        isSystemCarModeActive() ? Boolean.TRUE : null,
+                        null,
+                        null,
+                        "recheck-still-connected"
+                );
+                return;
             }
-            if (AutoBridge.get().isAaConnected()) return;
             wasAaConnected = false;
+            DimActivity.finishIfRunning();
             dispatchTransport("pause", "", -1);
+            LocalMusicPlugin.stopAllNativePlayback();
             if (fallbackActive && fallbackPlayer != null) {
                 try {
                     if (fallbackPlayer.isPlaying()) {
@@ -1792,19 +1872,49 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
                 } catch (Exception ignored) {
                 }
             }
-            DimActivity.finishIfRunning();
-            HudCaptureManager.get(getApplicationContext()).stopAndKillTargetApp();
+            if (mainHandler != null) {
+                mainHandler.removeCallbacks(fallbackTicker);
+                mainHandler.removeCallbacks(lyricTicker);
+                mainHandler.removeCallbacks(carWatchdogRunnable);
+            }
             cancelPendingVerify();
             releaseFallbackPlayer();
             abandonAudioFocus();
             releaseWakeLock();
+            if (mediaSession != null) {
+                try {
+                    mediaSession.setPlaybackState(new PlaybackStateCompat.Builder()
+                            .setState(PlaybackStateCompat.STATE_STOPPED, 0L, 0f)
+                            .build());
+                    mediaSession.setActive(false);
+                } catch (Exception ignored) {
+                }
+            }
             AutoBridge.get().requestAppExit();
+            MainActivity.finishIfRunning();
             stopForegroundSafe(true);
-            stopSelf();
+
+            HudCaptureManager.get(getApplicationContext()).stopAndKillTargetApp(() -> {
+                if (AutoBridge.get().isAaConnected() || isLiveCarConnected()) {
+                    return;
+                }
+                DimActivity.finishIfRunning();
+                MainActivity.finishIfRunning();
+                stopForegroundSafe(true);
+                stopSelf();
+                try {
+                    Thread.sleep(250);
+                } catch (InterruptedException ignored) {
+                }
+                if (!AutoBridge.get().isAaConnected() && !isLiveCarConnected()) {
+                    android.os.Process.killProcess(android.os.Process.myPid());
+                    System.exit(0);
+                }
+            });
         };
         pendingDisconnectTask = task;
         if (mainHandler != null) {
-            mainHandler.postDelayed(task, 3000L);
+            mainHandler.postDelayed(task, 1500L);
         } else {
             task.run();
         }

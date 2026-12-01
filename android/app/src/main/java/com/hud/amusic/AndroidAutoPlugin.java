@@ -284,14 +284,15 @@ public class AndroidAutoPlugin extends Plugin implements AutoBridge.Listener {
 
     @Override
     public void onExitRequested() {
+        LocalMusicPlugin.stopAllNativePlayback();
         DimActivity.finishIfRunning();
-        HudCaptureManager.get(getContext()).stopAndKillTargetApp();
         JSObject ev = new JSObject();
         ev.put("action", "disconnectExit");
         ev.put("mediaId", "");
         ev.put("seekPosMs", -1);
         ev.put("contextId", "");
         notifyListeners("aaAction", ev);
+        MainActivity.finishIfRunning();
         Activity act = getActivity();
         if (act != null) {
             act.runOnUiThread(() -> {

@@ -265,7 +265,7 @@ public class ScreenCapturePlugin extends Plugin {
 
     @PluginMethod
     public void stopCapture(PluginCall call) {
-        HudCaptureManager.get(getContext()).stopCaptureAsync(() -> {
+        HudCaptureManager.get(getContext()).stopAndKillTargetApp(() -> {
             JSObject ret = new JSObject();
             ret.put("stopped", true);
             call.resolve(ret);

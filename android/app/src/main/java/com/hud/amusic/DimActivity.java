@@ -41,6 +41,7 @@ public class DimActivity extends AppCompatActivity {
     private boolean autoMode = false;
     private boolean sawKeyguardLocked = false;
     private boolean unlockReceiverRegistered = false;
+    private long lastTapMs = 0L;
 
     private final BroadcastReceiver unlockReceiver = new BroadcastReceiver() {
         @Override
@@ -52,11 +53,18 @@ public class DimActivity extends AppCompatActivity {
         }
     };
 
+    private boolean shouldStayAlive() {
+        if (!autoMode) return true;
+        if (!HudCaptureManager.get(getApplicationContext()).isCapturing()) return false;
+        AutoBridge.StateSnapshot st = AutoBridge.get().getPlaybackCopy();
+        return AutoBridge.get().isAaConnected() || st.capAlways;
+    }
+
     private final Runnable autoWatchdog = new Runnable() {
         @Override
         public void run() {
             if (isFinishing() || isDestroyed()) return;
-            if (autoMode && !HudCaptureManager.get(getApplicationContext()).isCapturing()) {
+            if (!shouldStayAlive()) {
                 dismissCleanly();
                 return;
             }
@@ -81,6 +89,16 @@ public class DimActivity extends AppCompatActivity {
     private void dismissCleanly() {
         sVisible = false;
         handler.removeCallbacks(autoWatchdog);
+        try {
+            Window w = getWindow();
+            if (w != null) {
+                w.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                WindowManager.LayoutParams attrs = w.getAttributes();
+                attrs.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+                w.setAttributes(attrs);
+            }
+        } catch (Throwable ignored) {
+        }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                 finishAndRemoveTask();
@@ -134,7 +152,7 @@ public class DimActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         autoMode = getIntent() != null && getIntent().getBooleanExtra("auto", false);
         sAutoMode = autoMode;
-        if (autoMode && !HudCaptureManager.get(getApplicationContext()).isCapturing()) {
+        if (!shouldStayAlive()) {
             dismissCleanly();
             return;
         }
@@ -148,8 +166,8 @@ public class DimActivity extends AppCompatActivity {
         root.setLongClickable(true);
 
         TextView hint = new TextView(this);
-        hint.setText("Amusic HUD\nGiữ lâu để thoát");
-        hint.setTextColor(0xFF262626);
+        hint.setText("Amusic HUD\nChạm 2 lần hoặc giữ lâu để thoát");
+        hint.setTextColor(0xFF4A4A4A);
         hint.setTextSize(13f);
         hint.setGravity(Gravity.CENTER);
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
@@ -158,6 +176,17 @@ public class DimActivity extends AppCompatActivity {
                 Gravity.CENTER
         );
         root.addView(hint, lp);
+
+        root.setOnClickListener(v -> {
+            long now = System.currentTimeMillis();
+            if (now - lastTapMs <= 450L) {
+                lastTapMs = 0L;
+                sManualDismissAtMs = now;
+                dismissCleanly();
+            } else {
+                lastTapMs = now;
+            }
+        });
 
         root.setOnLongClickListener(v -> {
             sManualDismissAtMs = System.currentTimeMillis();
@@ -177,7 +206,7 @@ public class DimActivity extends AppCompatActivity {
             autoMode = intent.getBooleanExtra("auto", autoMode);
             sAutoMode = autoMode;
         }
-        if (autoMode && !HudCaptureManager.get(getApplicationContext()).isCapturing()) {
+        if (!shouldStayAlive()) {
             dismissCleanly();
             return;
         }
@@ -188,7 +217,7 @@ public class DimActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (autoMode && !HudCaptureManager.get(getApplicationContext()).isCapturing()) {
+        if (!shouldStayAlive()) {
             dismissCleanly();
             return;
         }
@@ -217,7 +246,7 @@ public class DimActivity extends AppCompatActivity {
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus && autoMode) {
-            if (!HudCaptureManager.get(getApplicationContext()).isCapturing()) {
+            if (!shouldStayAlive()) {
                 dismissCleanly();
                 return;
             }

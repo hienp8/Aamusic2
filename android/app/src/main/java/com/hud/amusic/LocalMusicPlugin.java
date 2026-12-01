@@ -48,6 +48,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.SequenceInputStream;
+import java.lang.ref.WeakReference;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -78,6 +79,19 @@ import java.util.regex.Pattern;
 
 @CapacitorPlugin(name = "LocalMusic")
 public class LocalMusicPlugin extends Plugin {
+    private static volatile WeakReference<LocalMusicPlugin> sInstanceRef = null;
+
+    public static void stopAllNativePlayback() {
+        WeakReference<LocalMusicPlugin> ref = sInstanceRef;
+        LocalMusicPlugin inst = ref != null ? ref.get() : null;
+        if (inst != null) {
+            try {
+                inst.releaseNativePlayer();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
     private static final String PREFS_NAME = "amusic_local_prefs";
     private static final String KEY_TREES = "tree_uris";
     private static final Set<String> AUDIO_EXTS = new HashSet<>();
@@ -136,11 +150,16 @@ public class LocalMusicPlugin extends Plugin {
     @Override
     public void load() {
         super.load();
+        sInstanceRef = new WeakReference<>(this);
         startLocalHttpServer();
     }
 
     @Override
     protected void handleOnDestroy() {
+        WeakReference<LocalMusicPlugin> ref = sInstanceRef;
+        if (ref != null && ref.get() == this) {
+            sInstanceRef = null;
+        }
         releaseNativePlayer();
         serverRunning = false;
         if (serverSocket != null) {
