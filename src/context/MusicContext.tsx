@@ -1224,34 +1224,38 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const activeLyricLine = useMemo(() => {
     if (!settings.lockLyrics || lyricLines.length === 0) return '';
     const pos = positionMs + lyricOffsetMs;
-    let found = '';
-    let foundExtras: string[] = [];
-    for (let i = 0; i < lyricLines.length; i++) {
-      const l = lyricLines[i];
-      if (l.timeMs <= pos + 150) {
-        found = l.text;
-        foundExtras = l.extras || [];
-        if (settings.notifPinyin && i + 1 < lyricLines.length && Math.abs(lyricLines[i + 1].timeMs - l.timeMs) < 100) {
-          const nextText = lyricLines[i + 1].text;
-          if (isPinyinLine(nextText) || !hasHan(nextText)) {
-            found = nextText;
+    let activeGroup: string[] = [];
+    let i = 0;
+    while (i < lyricLines.length) {
+      const baseTime = lyricLines[i].timeMs;
+      if (baseTime > pos + 150) break;
+      const bucket: string[] = [];
+      while (i < lyricLines.length && Math.abs(lyricLines[i].timeMs - baseTime) < 100) {
+        const line = lyricLines[i];
+        if (line.text && line.text.trim()) bucket.push(line.text.trim());
+        if (line.extras && line.extras.length > 0) {
+          for (const ex of line.extras) {
+            if (ex && ex.trim()) bucket.push(ex.trim());
           }
         }
-        if (settings.notifPinyin && foundExtras.length > 0) {
-          const pyExtra = foundExtras.find((ex) => isPinyinLine(ex) || !hasHan(ex));
-          if (pyExtra) {
-            found = pyExtra;
-          }
-        }
-        if (settings.notifPinyin && hasHan(found)) {
-          const genPy = zhToPinyinLine(found);
-          if (genPy) found = genPy;
-        }
-      } else {
-        break;
+        i++;
+      }
+      if (bucket.length > 0) {
+        activeGroup = bucket;
       }
     }
-    return found;
+    if (activeGroup.length === 0) return '';
+    const hanLine = activeGroup.find((t) => hasHan(t));
+    if (hanLine) {
+      if (settings.notifPinyin) {
+        const pyLine = activeGroup.find((t) => isPinyinLine(t));
+        if (pyLine) return pyLine;
+        const genPy = zhToPinyinLine(hanLine);
+        if (genPy) return genPy;
+      }
+      return hanLine;
+    }
+    return activeGroup[0];
   }, [settings.lockLyrics, settings.notifPinyin, lyricLines, positionMs, lyricOffsetMs]);
 
   useEffect(() => {
@@ -2981,6 +2985,12 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const conn = Boolean(ev.connected);
       if (conn) {
         disconnectStoppedRef.current = false;
+      } else if (!settingsRef.current.capAlways) {
+        disconnectStoppedRef.current = true;
+        autoCapKeyRef.current = '';
+        pendingStartArgsRef.current = null;
+        void ScreenCapture.stopCapture().catch(() => {});
+        setCapRunning(false);
       }
       setAaConnected(conn);
     });
@@ -3073,7 +3083,8 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (cancelled) return;
       const tracksPayload = songs.slice(0, 1500).map((s) => {
         const rawLrc = lyricsMap[s.id];
-        const timedLrc = rawLrc && rawLrc.includes('[') ? rawLrc.slice(0, 16384) : '';
+        const enrichedLrc = rawLrc && rawLrc.includes('[') ? ensurePinyinInLyrics(rawLrc) : '';
+        const timedLrc = enrichedLrc ? enrichedLrc.slice(0, 16384) : '';
         const slashIdx = s.path ? s.path.lastIndexOf('/') : -1;
         const folder = slashIdx > 0 ? s.path.slice(0, slashIdx) : s.path ? '/' : '';
         return {
@@ -3287,21 +3298,11 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return;
     }
     autoCapKeyRef.current = '';
+    pendingStartArgsRef.current = null;
     if (!capRunning) return;
-    if (!settings.capEnabled && !settings.capAlways) {
-      void ScreenCapture.stopCapture();
-      setCapRunning(false);
-      setCapDiag('Chụp hình HUD: đã tắt');
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      void ScreenCapture.stopCapture();
-      setCapRunning(false);
-      setCapDiag('Chụp hình HUD: chờ kết nối Android Auto');
-    }, 3000);
-    return () => {
-      window.clearTimeout(timer);
-    };
+    void ScreenCapture.stopCapture().catch(() => {});
+    setCapRunning(false);
+    setCapDiag(!settings.capEnabled && !settings.capAlways ? 'Chụp hình HUD: đã tắt' : 'Chụp hình HUD: chờ kết nối Android Auto');
   }, [settings.capEnabled, settings.capAlways, settings.capPrivate, settings.capPkg, aaConnected, capRunning, startNativeCapture]);
 
   const triggerMockCapture = useCallback(
