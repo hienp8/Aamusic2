@@ -52,7 +52,7 @@ public final class AutoBridge {
         public String lyricLine = "";
         public String lrcText = "";
         public int lyricOffsetMs = 0;
-        public boolean notifPinyin = false;
+        public boolean notifPinyin = true;
         public String notifExtra = "shuffle";
         public boolean capEnabled = true;
         public boolean capAlways = false;
@@ -803,7 +803,7 @@ public final class AutoBridge {
                         state.lockLyrics = o.optBoolean("lockLyrics", true);
                         state.lrcText = o.optString("lrcText", "");
                         state.lyricOffsetMs = o.optInt("lyricOffsetMs", 0);
-                        state.notifPinyin = o.optBoolean("notifPinyin", false);
+                        state.notifPinyin = o.optBoolean("notifPinyin", true);
                         state.notifExtra = o.optString("notifExtra", "shuffle");
                         state.capEnabled = o.optBoolean("capEnabled", true);
                         state.capAlways = o.optBoolean("capAlways", false);

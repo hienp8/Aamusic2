@@ -1,14 +1,19 @@
 package com.hud.amusic;
 
+import android.Manifest;
+import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import androidx.activity.OnBackPressedCallback;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
 import com.getcapacitor.BridgeActivity;
 import java.lang.ref.WeakReference;
 
 public class MainActivity extends BridgeActivity {
+    private static final int REQ_POST_NOTIFICATIONS = 2101;
     private static volatile WeakReference<MainActivity> sActiveRef = null;
 
     public static void finishIfRunning() {
@@ -42,6 +47,19 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(AndroidAutoPlugin.class);
         registerPlugin(OnlineMusicPlugin.class);
         super.onCreate(savedInstanceState);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            try {
+                if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED) {
+                    ActivityCompat.requestPermissions(
+                            this,
+                            new String[]{Manifest.permission.POST_NOTIFICATIONS},
+                            REQ_POST_NOTIFICATIONS
+                    );
+                }
+            } catch (Throwable ignored) {
+            }
+        }
         try {
             if (this.bridge != null) {
                 WebView wv = this.bridge.getWebView();

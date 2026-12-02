@@ -11,6 +11,7 @@ import android.content.ContentUris;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.ServiceInfo;
 import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.Bitmap;
@@ -153,6 +154,7 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
     private BroadcastReceiver carModeReceiver;
     private volatile boolean wasAaConnected = false;
     private Runnable pendingDisconnectTask = null;
+    private Runnable pendingConnectHudTask = null;
     private final List<AutoBridge.TrackEntry> fallbackStoreTracks = new ArrayList<>();
 
     private boolean isSystemCarModeActive() {
@@ -235,8 +237,11 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
             long effPos = st.positionMs;
             if (st.updatedAtMs > 0L) {
                 long delta = Math.max(0L, System.currentTimeMillis() - st.updatedAtMs);
-                if (delta > 250L && delta < 300000L) {
+                if (delta > 250L && delta < 3600000L) {
                     effPos += delta;
+                    if (st.durationMs > 0L && effPos > st.durationMs) {
+                        effPos = st.durationMs;
+                    }
                 }
             }
             String nextLine = computeActiveLyricLine(rawLrc, effPos + st.lyricOffsetMs, st.notifPinyin);
@@ -334,11 +339,24 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
             try {
                 String title = st.title != null && !st.title.isEmpty() ? st.title : "Amusic";
                 String sub = st.artist != null && !st.artist.isEmpty() ? st.artist : "Đang phát nhạc";
+                if (st.lockLyrics) {
+                    String quickLyric = safe(st.lyricLine);
+                    if (quickLyric.isEmpty()) {
+                        String rawLrc = resolveEffectiveLrc(st);
+                        if (!rawLrc.isEmpty()) {
+                            quickLyric = computeActiveLyricLine(rawLrc, st.positionMs + st.lyricOffsetMs, st.notifPinyin);
+                        }
+                    }
+                    if (!quickLyric.isEmpty()) {
+                        sub = quickLyric;
+                    }
+                }
                 Notification quick = cachedNotif != null ? cachedNotif : buildNotification(title, sub, st, null);
-                startForeground(NOTIF_ID, quick);
+                startForegroundMedia(quick);
                 foregroundActive = true;
             } catch (Throwable ignored) {
             }
+            refreshSessionAndNotification();
         }
 
         if (act != null) {
@@ -358,7 +376,7 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
                 dispatchTransport("repeat".equals(st.notifExtra) ? "repeat" : "shuffle", "", -1);
             }
         }
-        return START_NOT_STICKY;
+        return st.isPlaying ? START_STICKY : START_NOT_STICKY;
     }
 
     @Override
@@ -390,6 +408,10 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
             if (pendingDisconnectTask != null) {
                 mainHandler.removeCallbacks(pendingDisconnectTask);
                 pendingDisconnectTask = null;
+            }
+            if (pendingConnectHudTask != null) {
+                mainHandler.removeCallbacks(pendingConnectHudTask);
+                pendingConnectHudTask = null;
             }
         }
         AutoBridge.get().removeListener(this);
@@ -426,12 +448,17 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
             carConnection = new CarConnection(this);
             carConnectionObserver = type -> {
                 boolean connected = type != null && type != CarConnection.CONNECTION_TYPE_NOT_CONNECTED;
+                boolean uiCar = isSystemCarModeActive();
                 String label = "disconnected";
                 if (type != null) {
                     if (type == CarConnection.CONNECTION_TYPE_NATIVE) label = "car-native";
                     else if (type == CarConnection.CONNECTION_TYPE_PROJECTION) label = "android-auto";
                 }
-                AutoBridge.get().updateAllConnectionSignals(connected, null, null, null, label);
+                AutoBridge.get().updateAllConnectionSignals(connected, uiCar, null, null, label);
+                if (!connected && uiCar && mainHandler != null) {
+                    mainHandler.removeCallbacks(carWatchdogRunnable);
+                    mainHandler.postDelayed(carWatchdogRunnable, 400L);
+                }
             };
             carConnection.getType().observeForever(carConnectionObserver);
         } catch (Exception ignored) {
@@ -454,7 +481,12 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
                     if (UiModeManager.ACTION_ENTER_CAR_MODE.equals(act)) {
                         AutoBridge.get().updateUiModeCar(true, "ui-mode-enter");
                     } else if (UiModeManager.ACTION_EXIT_CAR_MODE.equals(act)) {
-                        AutoBridge.get().updateUiModeCar(false, "ui-mode-exit");
+                        boolean carConn = isCarConnectionLive();
+                        AutoBridge.get().updateAllConnectionSignals(carConn, Boolean.FALSE, Boolean.FALSE, null, "ui-mode-exit");
+                        if (carConn && mainHandler != null) {
+                            mainHandler.removeCallbacks(carWatchdogRunnable);
+                            mainHandler.postDelayed(carWatchdogRunnable, 400L);
+                        }
                     }
                 }
             };
@@ -1804,7 +1836,7 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
 
     private void triggerAutoHudOnConnect() {
         AutoBridge.StateSnapshot st = AutoBridge.get().getPlaybackCopy();
-        if (!AutoBridge.get().isAaConnected() && !st.capAlways) {
+        if ((!AutoBridge.get().isAaConnected() || !isLiveCarConnected()) && !st.capAlways) {
             return;
         }
         if ((st.capEnabled || st.capAlways) && st.capPkg != null && !st.capPkg.trim().isEmpty()) {
@@ -1814,9 +1846,15 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
 
     @Override
     public void onConnectionChanged(boolean connected, String reason) {
-        if (mainHandler != null && pendingDisconnectTask != null) {
-            mainHandler.removeCallbacks(pendingDisconnectTask);
-            pendingDisconnectTask = null;
+        if (mainHandler != null) {
+            if (pendingDisconnectTask != null) {
+                mainHandler.removeCallbacks(pendingDisconnectTask);
+                pendingDisconnectTask = null;
+            }
+            if (pendingConnectHudTask != null) {
+                mainHandler.removeCallbacks(pendingConnectHudTask);
+                pendingConnectHudTask = null;
+            }
         }
         if (connected) {
             wasAaConnected = true;
@@ -1826,23 +1864,31 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
             if (mainHandler != null) {
                 mainHandler.removeCallbacks(carWatchdogRunnable);
                 mainHandler.postDelayed(carWatchdogRunnable, 2000L);
-                mainHandler.postDelayed(() -> {
-                    if (AutoBridge.get().isAaConnected()) {
+                Runnable retryHud = () -> {
+                    pendingConnectHudTask = null;
+                    if (AutoBridge.get().isAaConnected() && isLiveCarConnected()) {
                         triggerAutoHudOnConnect();
                     }
-                }, 1500L);
+                };
+                pendingConnectHudTask = retryHud;
+                mainHandler.postDelayed(retryHud, 1500L);
             }
             refreshSessionAndNotification();
             return;
         }
 
-        // Immediately release Dim overlay so user is never trapped on a black screen after unplugging
+        // Immediately release Dim overlay and stop HUD capture so speed app can NEVER reopen after unplugging
         DimActivity.finishIfRunning();
         if (mainHandler != null) {
             mainHandler.removeCallbacks(carWatchdogRunnable);
         }
+        AutoBridge.StateSnapshot curSnap = AutoBridge.get().getPlaybackCopy();
+        if (!curSnap.capAlways && (wasAaConnected || HudCaptureManager.get(getApplicationContext()).isCapturing())) {
+            HudCaptureManager.get(getApplicationContext()).stopAndKillTargetApp();
+        }
         refreshSessionAndNotification();
-        if (!wasAaConnected && !HudCaptureManager.get(getApplicationContext()).isCapturing() && !DimActivity.isVisible()) {
+        // Only run the full stop-music-and-exit sequence if we were genuinely connected to Android Auto
+        if (!wasAaConnected) {
             return;
         }
 
@@ -1902,14 +1948,6 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
                 MainActivity.finishIfRunning();
                 stopForegroundSafe(true);
                 stopSelf();
-                try {
-                    Thread.sleep(250);
-                } catch (InterruptedException ignored) {
-                }
-                if (!AutoBridge.get().isAaConnected() && !isLiveCarConnected()) {
-                    android.os.Process.killProcess(android.os.Process.myPid());
-                    System.exit(0);
-                }
             });
         };
         pendingDisconnectTask = task;
@@ -2000,16 +2038,19 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
             String title = st.title != null && !st.title.isEmpty() ? st.title : "Amusic";
             String rawLrc = resolveEffectiveLrc(st);
             String effectiveLyric = safe(st.lyricLine);
-            if (st.lockLyrics && !rawLrc.isEmpty()) {
-                long effPos = st.positionMs;
-                boolean extrapolated = false;
-                if (st.isPlaying && !st.fromFallback && st.updatedAtMs > 0L) {
-                    long delta = Math.max(0L, System.currentTimeMillis() - st.updatedAtMs);
-                    if (delta > 250L && delta < 300000L) {
-                        effPos += delta;
-                        extrapolated = true;
+            long effPos = st.positionMs;
+            boolean extrapolated = false;
+            if (st.isPlaying && !st.fromFallback && st.updatedAtMs > 0L) {
+                long delta = Math.max(0L, System.currentTimeMillis() - st.updatedAtMs);
+                if (delta > 250L && delta < 3600000L) {
+                    effPos += delta;
+                    if (st.durationMs > 0L && effPos > st.durationMs) {
+                        effPos = st.durationMs;
                     }
+                    extrapolated = true;
                 }
+            }
+            if (st.lockLyrics && !rawLrc.isEmpty()) {
                 if (effectiveLyric.isEmpty() || st.fromFallback || extrapolated) {
                     String computed = computeActiveLyricLine(rawLrc, effPos + st.lyricOffsetMs, st.notifPinyin);
                     if (!computed.isEmpty()) {
@@ -2124,7 +2165,7 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
 
             PlaybackStateCompat.Builder pb = new PlaybackStateCompat.Builder()
                     .setActions(actions)
-                    .setState(pbState, Math.max(0L, st.positionMs), st.isPlaying && !fallbackPreparing ? 1.0f : 0.0f);
+                    .setState(pbState, Math.max(0L, effPos), st.isPlaying && !fallbackPreparing ? 1.0f : 0.0f);
 
             if (!lastErrorMessage.isEmpty()) {
                 pb.setErrorMessage(PlaybackStateCompat.ERROR_CODE_APP_ERROR, lastErrorMessage);
@@ -2204,14 +2245,30 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
 
                 if (st.isPlaying) {
                     if (nextNotification != null) {
-                        try {
-                            startForeground(NOTIF_ID, nextNotification);
-                            foregroundActive = true;
-                        } catch (Throwable ignored) {
+                        if (!foregroundActive) {
+                            try {
+                                startForegroundMedia(nextNotification);
+                                foregroundActive = true;
+                            } catch (Throwable ignored) {
+                                try {
+                                    NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                                    if (nm != null) nm.notify(NOTIF_ID, nextNotification);
+                                } catch (Throwable ignored2) {
+                                }
+                            }
+                        } else {
                             try {
                                 NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-                                if (nm != null) nm.notify(NOTIF_ID, nextNotification);
-                            } catch (Throwable ignored2) {
+                                if (nm != null) {
+                                    nm.notify(NOTIF_ID, nextNotification);
+                                } else {
+                                    startForegroundMedia(nextNotification);
+                                }
+                            } catch (Throwable ignored) {
+                                try {
+                                    startForegroundMedia(nextNotification);
+                                } catch (Throwable ignored2) {
+                                }
                             }
                         }
                     }
@@ -2370,6 +2427,14 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
         return bmp;
     }
 
+    private void startForegroundMedia(Notification notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+        } else {
+            startForeground(NOTIF_ID, notification);
+        }
+    }
+
     private void createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationManager nm = getSystemService(NotificationManager.class);
@@ -2379,6 +2444,8 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
                         "Phát nhạc Amusic",
                         NotificationManager.IMPORTANCE_DEFAULT
                 );
+                ch.setSound(null, null);
+                ch.enableVibration(false);
                 ch.setShowBadge(false);
                 ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
                 nm.createNotificationChannel(ch);
@@ -2440,30 +2507,115 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
     private String computeActiveLyricLine(String raw, long posMs, boolean preferPinyin) {
         List<LrcItem> list = getParsedLrc(raw);
         if (list.isEmpty()) return "";
-        String found = "";
-        for (int i = 0; i < list.size(); i++) {
-            LrcItem item = list.get(i);
-            if (item.timeMs <= posMs + 150L) {
-                found = item.text;
-                if (preferPinyin && i + 1 < list.size() && Math.abs(list.get(i + 1).timeMs - item.timeMs) < 100L) {
-                    String nextText = list.get(i + 1).text;
-                    if (!containsHan(nextText)) {
-                        found = nextText;
-                    }
-                }
-            } else {
+        List<String> activeGroup = null;
+        int i = 0;
+        while (i < list.size()) {
+            long baseTime = list.get(i).timeMs;
+            if (baseTime > posMs + 150L) {
                 break;
             }
+            List<String> bucket = new ArrayList<>();
+            while (i < list.size() && Math.abs(list.get(i).timeMs - baseTime) < 100L) {
+                String t = list.get(i).text;
+                if (t != null && !t.trim().isEmpty()) {
+                    bucket.add(t.trim());
+                }
+                i++;
+            }
+            if (!bucket.isEmpty()) {
+                activeGroup = bucket;
+            }
         }
-        return found;
+        if (activeGroup == null || activeGroup.isEmpty()) return "";
+        String hanLine = null;
+        String pinyinLine = null;
+        for (String line : activeGroup) {
+            if (hanLine == null && containsHan(line)) {
+                hanLine = line;
+            } else if (pinyinLine == null && isPinyinLine(line)) {
+                pinyinLine = line;
+            }
+        }
+        if (hanLine != null) {
+            if (preferPinyin && pinyinLine != null) {
+                return pinyinLine;
+            }
+            return hanLine;
+        }
+        return activeGroup.get(0);
     }
 
     private static boolean containsHan(String s) {
         if (s == null || s.isEmpty()) return false;
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
-            if (c >= '\u4e00' && c <= '\u9fff') return true;
+            if ((c >= '\u4e00' && c <= '\u9fff') || (c >= '\u3400' && c <= '\u4dbf')) return true;
         }
         return false;
+    }
+
+    private static final String VI_UNIQUE_CHARS =
+            "ăâđêôơưĂÂĐÊÔƠƯạảãấầẩẫậắằẳẵặẹẻẽếềểễệỉĩịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ"
+                    + "ẠẢÃẤẦẨẪẬẮẰẲẴẶẸẺẼẾỀỂỄỆỈĨỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪỬỮỰỲỴỶỸ";
+
+    private static final String PINYIN_TONE_CHARS =
+            "āǎēěīǐōǒūǔǖǘǚǜĀǍĒĚĪǏŌǑŪǓǕǗǙǛ";
+
+    private static final String ANY_PINYIN_VOWEL_CHARS =
+            "āáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜĀÁǍÀĒÉĚÈĪÍǏÌŌÓǑÒŪÚǓÙǕǗǙǛ";
+
+    private static final Pattern PINYIN_SYLLABLE_PATTERN = Pattern.compile(
+            "^(?:[bpmfdtnlgkhjqxrzcsyw]|zh|ch|sh)?(?:a|o|e|ai|ei|ao|ou|an|en|ang|eng|er|i|ia|ie|iao|iu|ian|in|iang|ing|iong|u|ua|uo|uai|ui|uan|un|uang|ueng|v|ve|van|vn|n|ng)r?$",
+            Pattern.CASE_INSENSITIVE
+    );
+
+    private static boolean isVietnameseText(String s) {
+        if (s == null || s.isEmpty()) return false;
+        for (int i = 0; i < s.length(); i++) {
+            if (VI_UNIQUE_CHARS.indexOf(s.charAt(i)) >= 0) return true;
+        }
+        return false;
+    }
+
+    private static boolean isPinyinLine(String raw) {
+        if (raw == null) return false;
+        String s = raw.trim();
+        if (s.isEmpty() || containsHan(s) || isVietnameseText(s)) return false;
+        boolean hasUniqueTone = false;
+        boolean hasAnyToneVowel = false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (PINYIN_TONE_CHARS.indexOf(c) >= 0) {
+                hasUniqueTone = true;
+                break;
+            }
+            if (ANY_PINYIN_VOWEL_CHARS.indexOf(c) >= 0) {
+                hasAnyToneVowel = true;
+            }
+        }
+        if (hasUniqueTone) return true;
+
+        String cleaned = s.replaceAll("\\[[^\\]]*\\]", " ")
+                .replaceAll("[^\\p{L}\\p{N}\\s']", " ")
+                .trim();
+        if (cleaned.isEmpty()) return false;
+        String[] tokens = cleaned.split("\\s+");
+        if (tokens.length == 0) return false;
+        int pyHits = 0;
+        for (String tok : tokens) {
+            if (tok.isEmpty()) continue;
+            String folded = java.text.Normalizer.normalize(
+                    tok.replace('ü', 'v').replace('Ü', 'v')
+                            .replace('ǖ', 'v').replace('ǘ', 'v').replace('ǚ', 'v').replace('ǜ', 'v'),
+                    java.text.Normalizer.Form.NFD
+            ).replaceAll("[\\u0300-\\u036f]", "").toLowerCase(Locale.ROOT);
+            if (PINYIN_SYLLABLE_PATTERN.matcher(folded).matches()) {
+                pyHits++;
+            }
+        }
+        if (hasAnyToneVowel) {
+            return pyHits * 100 >= tokens.length * 65;
+        }
+        return tokens.length >= 3 && pyHits * 100 >= tokens.length * 85;
     }
 }

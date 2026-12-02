@@ -39,8 +39,28 @@ public class AndroidAutoPlugin extends Plugin implements AutoBridge.Listener {
         AutoBridge.get().setAppInForeground(true);
     }
 
+    private void ensureMusicServiceForeground() {
+        try {
+            Intent svc = new Intent(getContext(), MusicService.class);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                getContext().startForegroundService(svc);
+            } else {
+                getContext().startService(svc);
+            }
+        } catch (Exception ignored) {
+            try {
+                Intent svc = new Intent(getContext(), MusicService.class);
+                getContext().startService(svc);
+            } catch (Exception ignored2) {
+            }
+        }
+    }
+
     @Override
     protected void handleOnPause() {
+        if (AutoBridge.get().getPlaybackCopy().isPlaying && !MusicService.isForegroundActive()) {
+            ensureMusicServiceForeground();
+        }
         AutoBridge.get().setAppInForeground(false);
         super.handleOnPause();
     }
@@ -94,7 +114,7 @@ public class AndroidAutoPlugin extends Plugin implements AutoBridge.Listener {
         Integer lyrOff = call.getInt("lyricOffsetMs");
         snap.lyricOffsetMs = lyrOff != null ? lyrOff : 0;
         Boolean nPin = call.getBoolean("notifPinyin");
-        snap.notifPinyin = nPin != null && nPin;
+        snap.notifPinyin = nPin == null || nPin;
         snap.updatedAtMs = System.currentTimeMillis();
         snap.notifExtra = call.getString("notifExtra", "shuffle");
         Boolean capEn = call.getBoolean("capEnabled");
@@ -123,16 +143,8 @@ public class AndroidAutoPlugin extends Plugin implements AutoBridge.Listener {
         snap.fromFallback = false;
 
         AutoBridge.get().updatePlayback(snap);
-        if (snap.isPlaying && !MusicService.isForegroundActive() && AutoBridge.get().isAppInForeground()) {
-            try {
-                Intent svc = new Intent(getContext(), MusicService.class);
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    getContext().startForegroundService(svc);
-                } else {
-                    getContext().startService(svc);
-                }
-            } catch (Exception ignored) {
-            }
+        if (snap.isPlaying && !MusicService.isForegroundActive()) {
+            ensureMusicServiceForeground();
         }
         call.resolve();
     }

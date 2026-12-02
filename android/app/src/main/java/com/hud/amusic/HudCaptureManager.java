@@ -799,6 +799,8 @@ public final class HudCaptureManager {
     public void stopAndKillTargetApp(Runnable onComplete) {
         final int stopEp = captureEpoch.incrementAndGet();
         capturing = false;
+        autoVdFromLock = false;
+        pendingAutoLaunch = false;
         ScheduledFuture<?> lt = loopTask;
         if (lt != null) {
             lt.cancel(false);
@@ -1270,6 +1272,10 @@ public final class HudCaptureManager {
         }
     }
 
+    private boolean isAutoLaunchPermitted() {
+        return capturing && (AutoBridge.get().isAaConnected() || AutoBridge.get().getPlaybackCopy().capAlways);
+    }
+
     private boolean isEpochCancelled(int expectedEpoch) {
         return expectedEpoch >= 0 && (!capturing || captureEpoch.get() != expectedEpoch);
     }
@@ -1282,8 +1288,10 @@ public final class HudCaptureManager {
         if (!isValidPkgName(pkg)) return false;
         if (!hasRoot) return false;
         if (isEpochCancelled(expectedEpoch)) return false;
+        if (expectedEpoch >= 0 && !isAutoLaunchPermitted()) return false;
         String launchComp = resolveMainComponentRoot(pkg);
         if (isEpochCancelled(expectedEpoch)) return false;
+        if (expectedEpoch >= 0 && !isAutoLaunchPermitted()) return false;
         if (isValidCompName(launchComp)) {
             String[] cmds = displayId == 0
                     ? new String[]{
@@ -1349,6 +1357,7 @@ public final class HudCaptureManager {
     private boolean launchAppOnMainDisplay(String pkg, boolean hasRoot, int expectedEpoch) {
         if (!isValidPkgName(pkg)) return false;
         if (isEpochCancelled(expectedEpoch)) return false;
+        if (expectedEpoch >= 0 && !isAutoLaunchPermitted()) return false;
         if (isPackageInForegroundAny(pkg)) {
             launchedPkg = pkg;
             launchedTargetThisSession = true;
@@ -1668,6 +1677,12 @@ public final class HudCaptureManager {
                 }
 
                 if (isEpochCancelled(tickEpoch)) return;
+                if (!AutoBridge.get().isAaConnected()
+                        && !AutoBridge.get().getPlaybackCopy().capAlways
+                        && !AutoBridge.get().isAppInForeground()) {
+                    stopAndKillTargetApp();
+                    return;
+                }
 
                 if ("root-vd".equals(activeMode)) {
                     if ((capPrivate || autoVdFromLock) && rootAvailable && !DimActivity.isVisible() && isDisplayPhysicallyOff()) {
@@ -1702,6 +1717,12 @@ public final class HudCaptureManager {
                                 vdRetriedLaunch = true;
                                 pollVdInfoQuiet();
                                 if (isEpochCancelled(tickEpoch)) return;
+                                if (!AutoBridge.get().isAaConnected()
+                                        && !AutoBridge.get().getPlaybackCopy().capAlways
+                                        && !AutoBridge.get().isAppInForeground()) {
+                                    stopAndKillTargetApp();
+                                    return;
+                                }
                                 runRootCmd("am force-stop " + activePkg, 2500);
                                 try {
                                     Thread.sleep(180);
