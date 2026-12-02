@@ -197,17 +197,17 @@ export function ensurePinyinInLyrics(text: string): string {
       out.push(cur);
       if (!trimmed || !hasHan(trimmed)) continue;
 
-      let nextSublineExists = false;
-      for (let j = i + 1; j < lines.length && j <= i + 2; j++) {
+      let nextPinyinExists = false;
+      for (let j = i + 1; j < lines.length && j <= i + 3; j++) {
         const nxt = lines[j].trim();
         if (!nxt) continue;
         if (hasHan(nxt)) break;
-        if (!LRC_META_TAG_RE.test(nxt)) {
-          nextSublineExists = true;
+        if (!LRC_META_TAG_RE.test(nxt) && isPinyinLine(nxt)) {
+          nextPinyinExists = true;
           break;
         }
       }
-      if (!nextSublineExists) {
+      if (!nextPinyinExists) {
         const py = zhToPinyinLine(trimmed);
         if (py) out.push(py);
       }
@@ -236,10 +236,10 @@ export function ensurePinyinInLyrics(text: string): string {
     };
   });
 
-  const hasSublineAtTime = new Set<number>();
+  const hasPinyinAtTime = new Set<number>();
   for (const item of parsedLines) {
-    if (item.isTimed && item.timeMs !== null && item.content && !hasHan(item.content) && !LRC_META_TAG_RE.test(item.content)) {
-      hasSublineAtTime.add(item.timeMs);
+    if (item.isTimed && item.timeMs !== null && item.content && isPinyinLine(item.content) && !LRC_META_TAG_RE.test(item.content)) {
+      hasPinyinAtTime.add(item.timeMs);
     }
   }
 
@@ -251,8 +251,8 @@ export function ensurePinyinInLyrics(text: string): string {
     if (!item.isTimed) {
       if (item.content && !LRC_META_TAG_RE.test(item.content) && hasHan(item.content)) {
         const nextRaw = parsedLines[i + 1];
-        if (!nextRaw || (!nextRaw.isTimed && !hasHan(nextRaw.content) && !LRC_META_TAG_RE.test(nextRaw.content))) {
-          // subline exists
+        if (nextRaw && !nextRaw.isTimed && isPinyinLine(nextRaw.content) && !LRC_META_TAG_RE.test(nextRaw.content)) {
+          // pinyin subline exists
         } else {
           const py = zhToPinyinLine(item.content);
           if (py) out.push(py);
@@ -262,17 +262,17 @@ export function ensurePinyinInLyrics(text: string): string {
     }
 
     if (item.timeMs === null || !item.content || !hasHan(item.content)) continue;
-    if (hasSublineAtTime.has(item.timeMs)) continue;
+    if (hasPinyinAtTime.has(item.timeMs)) continue;
 
     const next = parsedLines[i + 1];
-    if (next && next.isTimed && next.timeMs === item.timeMs && !hasHan(next.content) && !LRC_META_TAG_RE.test(next.content)) {
+    if (next && next.isTimed && next.timeMs === item.timeMs && isPinyinLine(next.content) && !LRC_META_TAG_RE.test(next.content)) {
       continue;
     }
 
     const py = zhToPinyinLine(item.content);
     if (py) {
       out.push(`${item.prefix}${py}`);
-      hasSublineAtTime.add(item.timeMs);
+      hasPinyinAtTime.add(item.timeMs);
     }
   }
 

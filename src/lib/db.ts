@@ -204,7 +204,7 @@ export interface PlaybackSaveState {
 
 export const DEFAULT_SETTINGS: AppSettings = {
   lockLyrics: true,
-  notifPinyin: false,
+  notifPinyin: true,
   notifExtra: 'shuffle',
   deepseekKey: '',
   dsAuto: false,
