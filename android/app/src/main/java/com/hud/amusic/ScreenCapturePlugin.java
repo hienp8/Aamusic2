@@ -201,9 +201,11 @@ public class ScreenCapturePlugin extends Plugin {
     @PluginMethod
     public void startCapture(PluginCall call) {
         HudCaptureManager mgr = HudCaptureManager.get(getContext());
-        AutoBridge.StateSnapshot snap = AutoBridge.get().getPlaybackCopy();
-        String prevPkg = snap.capPkg;
-        boolean prevPriv = snap.capPrivate;
+        String prevPkg = mgr.getActivePkg();
+        if (prevPkg.isEmpty()) {
+            prevPkg = AutoBridge.get().getPlaybackCopy().capPkg;
+        }
+        boolean prevPriv = mgr.isCapPrivate();
         applyConfigFromCall(call);
         boolean autoLaunch = Boolean.TRUE.equals(call.getBoolean("autoLaunch"));
         mgr.startCaptureWithExplicitPkgAsync(prevPkg, prevPriv, autoLaunch, res -> {

@@ -108,9 +108,13 @@ public final class HudCaptureManager {
     private volatile String activeMode = "stopped"; // root-vd | root-screencap | accessibility | projection
     private volatile String activePkg = "";
     private volatile String launchedPkg = "";
+    private volatile String runningSessionPkg = "";
     private volatile int vdDisplayId = -1;
     private volatile int vdWidth = 720;
     private volatile int vdHeight = 1280;
+    private volatile int vdDpi = 320;
+    private volatile boolean vdInProcess = false;
+    private volatile boolean lastLaunchNotMoved = false;
     private volatile long vdStartMs = 0L;
     private volatile long lastVdFrameMs = 0L;
     private volatile boolean vdGotValidFrame = false;
@@ -248,6 +252,14 @@ public final class HudCaptureManager {
 
     public String getActiveMode() {
         return activeMode;
+    }
+
+    public String getActivePkg() {
+        return activePkg != null ? activePkg : "";
+    }
+
+    public boolean isCapPrivate() {
+        return capPrivate;
     }
 
     public int getVdDisplayId() {
@@ -389,8 +401,24 @@ public final class HudCaptureManager {
             ret.message = "Đã hủy khởi động chụp màn hình";
             return ret;
         }
-        boolean pkgChanged = prevPkg != null && !activePkg.equals(prevPkg);
+        boolean pkgChanged = (prevPkg != null && !activePkg.equals(prevPkg))
+                || (!runningSessionPkg.isEmpty() && !activePkg.equals(runningSessionPkg))
+                || (!launchedPkg.isEmpty() && !activePkg.equals(launchedPkg));
         boolean privChanged = prevPriv != capPrivate;
+
+        if (pkgChanged) {
+            clearStoredBitmap();
+            AutoBridge.get().clearWynArt();
+            String oldToStop = !launchedPkg.isEmpty() && !launchedPkg.equals(activePkg)
+                    ? launchedPkg
+                    : (!runningSessionPkg.isEmpty() && !runningSessionPkg.equals(activePkg)
+                        ? runningSessionPkg
+                        : (prevPkg != null && !prevPkg.equals(activePkg) ? prevPkg : ""));
+            stopInternal(false, false);
+            if (isValidPkgName(oldToStop)) {
+                runRootCmd("pkill -f com.hud.amusic.RootVdHelper 2>/dev/null; am force-stop " + oldToStop, 2500);
+            }
+        }
 
         if (capturing && !pkgChanged && !privChanged && !"stopped".equals(activeMode)) {
             AutoBridge.get().setCaptureActive(true);
@@ -465,6 +493,7 @@ public final class HudCaptureManager {
             lastVdFrameMs = 0L;
             launchedTargetThisSession = false;
             launchedPkg = "";
+            runningSessionPkg = activePkg;
             autoLaunchAttempts = 0;
             lastLaunchAttemptMs = 0L;
             lastLoopScreenLocked = isScreenLockedOrOff();
@@ -555,6 +584,7 @@ public final class HudCaptureManager {
             lastVdFrameMs = 0L;
             launchedTargetThisSession = false;
             launchedPkg = "";
+            runningSessionPkg = activePkg;
             autoLaunchAttempts = 0;
             lastLaunchAttemptMs = 0L;
             lastLoopScreenLocked = isScreenLockedOrOff();
@@ -898,6 +928,7 @@ public final class HudCaptureManager {
     private void resolveDesiredVdDimensions() {
         vdWidth = 720;
         vdHeight = 1280;
+        vdDpi = 320;
         try {
             WindowManager wm = (WindowManager) appContext.getSystemService(Context.WINDOW_SERVICE);
             if (wm != null) {
@@ -911,6 +942,9 @@ public final class HudCaptureManager {
                         int h = Math.round((720f * longSide) / shortSide);
                         h = (h / 2) * 2;
                         vdHeight = Math.max(1080, Math.min(1720, h));
+                        if (dm.densityDpi > 0) {
+                            vdDpi = Math.max(160, Math.min(480, Math.round((720f * dm.densityDpi) / shortSide)));
+                        }
                     }
                 }
             }
@@ -1034,6 +1068,60 @@ public final class HudCaptureManager {
         return r.ok && r.out != null && !r.out.trim().isEmpty();
     }
 
+    private boolean createInProcessVirtualDisplay(int flags) {
+        try {
+            DisplayManager dm = (DisplayManager) appContext.getSystemService(Context.DISPLAY_SERVICE);
+            if (dm == null) {
+                lastVdDiag = "DM_NULL";
+                return false;
+            }
+            ensureReaderThread();
+            if (imageReader != null) {
+                try {
+                    imageReader.close();
+                } catch (Exception ignored) {
+                }
+                imageReader = null;
+            }
+            if (virtualDisplay != null) {
+                try {
+                    virtualDisplay.release();
+                } catch (Exception ignored) {
+                }
+                virtualDisplay = null;
+            }
+            imageReader = ImageReader.newInstance(vdWidth, vdHeight, PixelFormat.RGBA_8888, 3);
+            virtualDisplay = dm.createVirtualDisplay(
+                    "AmusicHUD",
+                    vdWidth,
+                    vdHeight,
+                    vdDpi,
+                    imageReader.getSurface(),
+                    flags,
+                    null,
+                    readerHandler
+            );
+            if (virtualDisplay == null || virtualDisplay.getDisplay() == null) {
+                lastVdDiag = "INPROC_VD_NULL(f=" + flags + ")";
+                return false;
+            }
+            int dispId = virtualDisplay.getDisplay().getDisplayId();
+            if (dispId <= 0) {
+                lastVdDiag = "INPROC_VD_BAD_ID:" + dispId;
+                return false;
+            }
+            vdDisplayId = dispId;
+            vdDisplayFlags = virtualDisplay.getDisplay().getFlags();
+            vdDisplayState = virtualDisplay.getDisplay().getState();
+            vdUid = android.os.Process.myUid();
+            vdInProcess = true;
+            return true;
+        } catch (Throwable t) {
+            lastVdDiag = "INPROC_VD_ERR:" + (t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName());
+            return false;
+        }
+    }
+
     private boolean setupVirtualDisplayForRoot(String pkg) {
         return setupVirtualDisplayForRoot(pkg, -1);
     }
@@ -1045,6 +1133,47 @@ public final class HudCaptureManager {
         try {
             resolveDesiredVdDimensions();
             lastVdDiag = "";
+            vdInProcess = false;
+
+            // Primary path (matching AAmusicHUD): in-process VirtualDisplay inside DisplayGroup 0
+            // combined with DimActivity wakeup keeps Play Services login & GPS location instant & accurate.
+            int[] inProcFlags = new int[]{
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC | DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
+            };
+            for (int flags : inProcFlags) {
+                if (expectedEpoch >= 0 && (!capturing || captureEpoch.get() != expectedEpoch)) {
+                    releaseVirtualDisplayOnly();
+                    return false;
+                }
+                if (!createInProcessVirtualDisplay(flags)) {
+                    releaseVirtualDisplayOnly();
+                    continue;
+                }
+                if (!isValidPkgName(pkg)) {
+                    return true;
+                }
+                boolean ok = launchAppOnDisplay(pkg, vdDisplayId, true, expectedEpoch);
+                if (!ok && lastLaunchNotMoved && (expectedEpoch < 0 || (capturing && captureEpoch.get() == expectedEpoch))) {
+                    // Target app is already open on Display 0; move it to VD cleanly once.
+                    runRootCmd("am force-stop " + pkg, 2500);
+                    try {
+                        Thread.sleep(220);
+                    } catch (InterruptedException ignored) {
+                    }
+                    ok = launchAppOnDisplay(pkg, vdDisplayId, true, expectedEpoch);
+                }
+                if (ok) {
+                    launchedPkg = pkg;
+                    runningSessionPkg = pkg;
+                    launchedTargetThisSession = true;
+                    return true;
+                }
+                releaseVirtualDisplayOnly();
+            }
+
+            // Fallback path: privileged RootVdHelper app_process VirtualDisplay
+            vdInProcess = false;
             boolean spawned = spawnRootVdHelper(1000, true);
             if (!spawned && (expectedEpoch < 0 || (capturing && captureEpoch.get() == expectedEpoch))) {
                 spawned = spawnRootVdHelper(0, true);
@@ -1068,28 +1197,11 @@ public final class HudCaptureManager {
             }
 
             if (isValidPkgName(pkg)) {
-                // If target app is already running on Display 0 (common for singleTask HUD apps),
-                // `am start --display` would silently re-focus Display 0 unless we stop it first.
-                if (isPackageProcessRunning(pkg)) {
-                    if (expectedEpoch >= 0 && (!capturing || captureEpoch.get() != expectedEpoch)) {
-                        releaseVirtualDisplayOnly();
-                        return false;
-                    }
-                    runRootCmd("am force-stop " + pkg, 2500);
-                    try {
-                        Thread.sleep(200);
-                    } catch (InterruptedException ignored) {
-                    }
-                }
-                if (expectedEpoch >= 0 && (!capturing || captureEpoch.get() != expectedEpoch)) {
-                    releaseVirtualDisplayOnly();
-                    return false;
-                }
                 boolean ok = launchAppOnDisplay(pkg, vdDisplayId, true, expectedEpoch);
-                if (!ok && (expectedEpoch < 0 || (capturing && captureEpoch.get() == expectedEpoch))) {
+                if (!ok && lastLaunchNotMoved && (expectedEpoch < 0 || (capturing && captureEpoch.get() == expectedEpoch))) {
                     runRootCmd("am force-stop " + pkg, 2500);
                     try {
-                        Thread.sleep(200);
+                        Thread.sleep(220);
                     } catch (InterruptedException ignored) {
                     }
                     ok = launchAppOnDisplay(pkg, vdDisplayId, true, expectedEpoch);
@@ -1099,6 +1211,7 @@ public final class HudCaptureManager {
                     return false;
                 }
                 launchedPkg = pkg;
+                runningSessionPkg = pkg;
                 launchedTargetThisSession = true;
             }
             return true;
@@ -1174,7 +1287,7 @@ public final class HudCaptureManager {
         }
         if (rootAvailable || "root-screencap".equals(activeMode)) {
             RootRes rAct = runRootCmd(
-                    "dumpsys window displays 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp|mTopFullscreenOpaqueWindowState' | head -n 6",
+                    "dumpsys window displays 2>/dev/null | awk '/Display: mDisplayId=/{if(seen) exit; seen=1} /mCurrentFocus|mFocusedApp|mTopFullscreenOpaqueWindowState/{print}'",
                     1400
             );
             if (rAct.ok && rAct.out != null) {
@@ -1196,7 +1309,7 @@ public final class HudCaptureManager {
                     return true;
                 }
             }
-            RootRes rTop = runRootCmd("dumpsys activity activities 2>/dev/null | grep -E 'topResumedActivity|mResumedActivity|ResumedActivity' | head -n 5", 1200);
+            RootRes rTop = runRootCmd("dumpsys activity activities 2>/dev/null | grep -E 'topResumedActivity|mResumedActivity|ResumedActivity' | head -n 1", 1200);
             if (rTop.ok && rTop.out != null && rTop.out.contains(pkg + "/")) {
                 cachedFgPkg = pkg;
                 cachedFgVal = true;
@@ -1289,6 +1402,7 @@ public final class HudCaptureManager {
         if (!hasRoot) return false;
         if (isEpochCancelled(expectedEpoch)) return false;
         if (expectedEpoch >= 0 && !isAutoLaunchPermitted()) return false;
+        lastLaunchNotMoved = false;
         String launchComp = resolveMainComponentRoot(pkg);
         if (isEpochCancelled(expectedEpoch)) return false;
         if (expectedEpoch >= 0 && !isAutoLaunchPermitted()) return false;
@@ -1301,18 +1415,21 @@ public final class HudCaptureManager {
                     "am start --user 0 --display 0 -f 0x10200000 -n " + launchComp
             }
                     : new String[]{
-                    "am start --user 0 --display " + displayId + " --windowingMode 1 -f 0x10200000 -n " + launchComp,
-                    "am start --user 0 --display " + displayId + " -f 0x10200000 -n " + launchComp,
-                    "cmd activity start-activity --user 0 --display " + displayId + " -f 0x10200000 -n " + launchComp,
-                    "am start --display " + displayId + " -f 0x10200000 -n " + launchComp,
-                    "am start --user 0 --display " + displayId + " -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000 " + pkg
+                    "am start --user 0 --display " + displayId + " -f 0x10008000 -n " + launchComp,
+                    "am start --display " + displayId + " -f 0x10008000 -n " + launchComp,
+                    "am start --user 0 --display " + displayId + " --windowingMode 1 -f 0x10008000 -n " + launchComp,
+                    "cmd activity start-activity --user 0 --display " + displayId + " -f 0x10008000 -n " + launchComp,
+                    "am start --user 0 --display " + displayId + " -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10008000 " + pkg
             };
             String lastErr = "";
             for (String cmd : cmds) {
                 if (isEpochCancelled(expectedEpoch)) return false;
                 RootRes r = runRootCmd(cmd, 4500);
-                boolean moved = displayId == 0 || !hasAmNotMovedWarning(r);
-                if (r.ok && !hasAmError(r) && moved) {
+                boolean notMoved = displayId != 0 && hasAmNotMovedWarning(r);
+                if (notMoved) {
+                    lastLaunchNotMoved = true;
+                }
+                if (r.ok && !hasAmError(r) && !notMoved) {
                     lastLaunchDiag = "OK:" + launchComp;
                     return true;
                 }
@@ -1421,6 +1538,7 @@ public final class HudCaptureManager {
     }
 
     private void releaseVirtualDisplayOnly() {
+        vdInProcess = false;
         int port = vdHelperPort;
         vdHelperPort = -1;
         vdDisplayId = -1;
@@ -1677,10 +1795,18 @@ public final class HudCaptureManager {
                 }
 
                 if (isEpochCancelled(tickEpoch)) return;
+                AutoBridge.StateSnapshot bridgeSnap = AutoBridge.get().getPlaybackCopy();
                 if (!AutoBridge.get().isAaConnected()
-                        && !AutoBridge.get().getPlaybackCopy().capAlways
+                        && !bridgeSnap.capAlways
                         && !AutoBridge.get().isAppInForeground()) {
                     stopAndKillTargetApp();
+                    return;
+                }
+                String configuredPkg = bridgeSnap.capPkg != null ? bridgeSnap.capPkg.trim() : "";
+                if (!configuredPkg.isEmpty() && !configuredPkg.equals(activePkg)) {
+                    String prevForSwitch = !activePkg.isEmpty() ? activePkg : launchedPkg;
+                    activePkg = configuredPkg;
+                    startCaptureWithExplicitPkgAsync(prevForSwitch, capPrivate, true, null);
                     return;
                 }
 
@@ -1723,16 +1849,24 @@ public final class HudCaptureManager {
                                     stopAndKillTargetApp();
                                     return;
                                 }
-                                runRootCmd("am force-stop " + activePkg, 2500);
-                                try {
-                                    Thread.sleep(180);
-                                } catch (InterruptedException ignored) {
-                                }
                                 launchAppOnDisplay(activePkg, vdDisplayId, true, tickEpoch);
+                                if (lastLaunchNotMoved && !isEpochCancelled(tickEpoch)) {
+                                    runRootCmd("am force-stop " + activePkg, 2500);
+                                    try {
+                                        Thread.sleep(200);
+                                    } catch (InterruptedException ignored) {
+                                    }
+                                    launchAppOnDisplay(activePkg, vdDisplayId, true, tickEpoch);
+                                }
                             }
                             if (now - vdStartMs > 600L && !isEpochCancelled(tickEpoch)) {
-                                VdFrameResult vdRes = grabFromVdHelperSocketWithMeta();
-                                bmp = vdRes != null ? vdRes.bitmap : null;
+                                VdFrameResult vdRes = null;
+                                if (vdInProcess) {
+                                    bmp = grabFromImageReader();
+                                } else {
+                                    vdRes = grabFromVdHelperSocketWithMeta();
+                                    bmp = vdRes != null ? vdRes.bitmap : null;
+                                }
                                 if (bmp == null || isMostlyBlack(bmp)) {
                                     if (bmp != null) bmp.recycle();
                                     bmp = grabViaRootScreencap(vdDisplayId);
@@ -1779,6 +1913,33 @@ public final class HudCaptureManager {
                                         }
                                         return;
                                     }
+                                }
+                            }
+                        } else if (vdInProcess) {
+                            if (now - lastVdFrameMs >= Math.max(400L, intervalMs - 100L)) {
+                                bmp = grabFromImageReader();
+                                if (bmp != null && !isMostlyBlack(bmp)) {
+                                    lastVdFrameMs = now;
+                                    lastVdNewFrameMs = now;
+                                    vdConsecutiveMisses = 0;
+                                    vdRespawnAttempts = 0;
+                                    statusMsg = isScreenLockedOrOff()
+                                            ? "Đang chụp " + activePkg + " (Chạy ẩn khi khóa máy)"
+                                            : "Đang chụp " + activePkg + " (Chạy ẩn HUD)";
+                                } else {
+                                    if (bmp != null) {
+                                        bmp.recycle();
+                                        bmp = null;
+                                    }
+                                    // If no new frame because UI is static (0 km/h), keep showing existing frame;
+                                    // only nudge/relaunch if process actually died or screen stayed stale for >10s.
+                                    if (now - lastVdNewFrameMs > 10000L && now - lastVdWakeMs > 12000L && isValidPkgName(activePkg) && !isEpochCancelled(tickEpoch)) {
+                                        lastVdWakeMs = now;
+                                        if (!isPackageProcessRunning(activePkg)) {
+                                            launchAppOnDisplay(activePkg, vdDisplayId, true, tickEpoch);
+                                        }
+                                    }
+                                    return;
                                 }
                             }
                         } else if (now - lastVdFrameMs >= Math.max(400L, intervalMs - 100L)) {
@@ -2234,6 +2395,15 @@ public final class HudCaptureManager {
         return true;
     }
 
+    private void clearStoredBitmap() {
+        synchronized (frameLock) {
+            if (latestRawBitmap != null && !latestRawBitmap.isRecycled()) {
+                latestRawBitmap.recycle();
+            }
+            latestRawBitmap = null;
+        }
+    }
+
     private void storeLatestBitmap(Bitmap src) {
         if (src == null || src.isRecycled()) return;
         Bitmap copy = src.copy(Bitmap.Config.ARGB_8888, false);
@@ -2392,6 +2562,8 @@ public final class HudCaptureManager {
         lastKeyguardLockedLoop = false;
         releaseWakeLock();
         if (stopService) {
+            runningSessionPkg = "";
+            clearStoredBitmap();
             DimActivity.finishIfRunning();
             AutoBridge.get().setCaptureActive(false);
             AutoBridge.get().clearWynArt();
