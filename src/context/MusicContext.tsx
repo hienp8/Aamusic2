@@ -374,6 +374,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const startingCaptureRef = useRef(false);
   const disconnectStoppedRef = useRef(false);
   const updateConfigTimerRef = useRef<number | null>(null);
+  const prevCapPkgRef = useRef<string | null>(null);
 
   const [settings, setSettings] = useState<AppSettings>(() => prefsStore.getSettings());
   const settingsRef = useRef(settings);
@@ -3384,6 +3385,25 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     },
     [capRunning, buildCaptureConfig, startNativeCapture, renderPreviewCrop]
   );
+
+  // Immediately clear stale preview/art and sync native config whenever speed app package changes
+  useEffect(() => {
+    if (prevCapPkgRef.current === null) {
+      prevCapPkgRef.current = settings.capPkg;
+      return;
+    }
+    if (prevCapPkgRef.current === settings.capPkg) return;
+    prevCapPkgRef.current = settings.capPkg;
+    setCapPreviewUrl(null);
+    setCapArtUrl(null);
+    setCapBandUrl(null);
+    setCapPixelInfo('');
+    if (!isNativeAndroid()) return;
+    void AndroidAuto.updateWynArt({ squareDataUrl: '', bandDataUrl: '' }).catch(() => {});
+    if (!capRunning) {
+      void ScreenCapture.updateConfig(buildCaptureConfig(settingsRef.current)).catch(() => {});
+    }
+  }, [settings.capPkg, capRunning, buildCaptureConfig]);
 
   // Push updated crop bounds (debounced) to native service ONLY when sliders change
   useEffect(() => {

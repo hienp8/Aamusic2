@@ -448,7 +448,23 @@ public final class AutoBridge {
         }
         boolean shouldPersist = false;
         synchronized (stateLock) {
-            if (!next.fromFallback) {
+            if (next.fromFallback) {
+                next.lockLyrics = state.lockLyrics;
+                next.notifPinyin = state.notifPinyin;
+                next.notifExtra = state.notifExtra;
+                next.capEnabled = state.capEnabled;
+                next.capAlways = state.capAlways;
+                next.capPrivate = state.capPrivate;
+                next.capPkg = state.capPkg;
+                next.capBand = state.capBand;
+                next.capX = state.capX;
+                next.capY = state.capY;
+                next.capS = state.capS;
+                next.capRx = state.capRx;
+                next.capRy = state.capRy;
+                next.capRw = state.capRw;
+                next.capBandPos = state.capBandPos;
+            } else {
                 if (now < favOverrideUntilMs && next.songId != null && next.songId.equals(favOverrideSongId)) {
                     if (next.isFav == favOverrideVal) {
                         favOverrideUntilMs = 0L;
@@ -524,7 +540,7 @@ public final class AutoBridge {
         StateSnapshot snap;
         synchronized (stateLock) {
             state.capPrivate = capPrivate;
-            if (pkg != null) state.capPkg = pkg;
+            if (pkg != null) state.capPkg = pkg.trim();
             state.capBand = capBand;
             state.capX = capX;
             state.capY = capY;
@@ -756,7 +772,7 @@ public final class AutoBridge {
             o.put("capRw", s.capRw);
             o.put("capBandPos", s.capBandPos);
             SharedPreferences sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-            sp.edit().putString(KEY_STATE_JSON, o.toString()).apply();
+            sp.edit().putString(KEY_STATE_JSON, o.toString()).commit();
         } catch (Exception ignored) {
         }
     }

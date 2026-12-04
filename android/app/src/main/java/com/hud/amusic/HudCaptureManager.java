@@ -39,7 +39,10 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -167,6 +170,8 @@ public final class HudCaptureManager {
     private volatile long lastVdScreencapFallbackMs = 0L;
     private volatile boolean lastKeyguardLockedLoop = false;
     private final AtomicInteger captureEpoch = new AtomicInteger(0);
+    private final AtomicInteger pkgChangeEpoch = new AtomicInteger(0);
+    private final Set<String> pendingStopPkgs = Collections.synchronizedSet(new HashSet<>());
 
     private static class VdFrameResult {
         final int seq;
@@ -293,6 +298,99 @@ public final class HudCaptureManager {
         this.capBandPos = clampDouble(st.capBandPos, 0.0, 100.0);
     }
 
+    private void recordOldPkgForStop(String oldPkg, String newPkg) {
+        String o = oldPkg != null ? oldPkg.trim() : "";
+        String n = newPkg != null ? newPkg.trim() : "";
+        if (isValidPkgName(o) && !o.equals(n)) {
+            pendingStopPkgs.add(o);
+        }
+    }
+
+    private boolean hasPendingStopPkgFor(String newPkg) {
+        String n = newPkg != null ? newPkg.trim() : "";
+        synchronized (pendingStopPkgs) {
+            for (String p : pendingStopPkgs) {
+                if (isValidPkgName(p) && !p.equals(n)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private Set<String> drainPendingStopPkgsFor(String extra1, String extra2, String extra3, String newPkg) {
+        String n = newPkg != null ? newPkg.trim() : "";
+        Set<String> out = new HashSet<>();
+        synchronized (pendingStopPkgs) {
+            for (String p : pendingStopPkgs) {
+                if (isValidPkgName(p) && !p.equals(n)) {
+                    out.add(p);
+                }
+            }
+            pendingStopPkgs.clear();
+        }
+        String[] extras = new String[]{extra1, extra2, extra3};
+        for (String ex : extras) {
+            String t = ex != null ? ex.trim() : "";
+            if (isValidPkgName(t) && !t.equals(n)) {
+                out.add(t);
+            }
+        }
+        return out;
+    }
+
+    private void forceStopPkgsBlocking(Set<String> pkgsToStop) {
+        if (pkgsToStop == null || pkgsToStop.isEmpty()) return;
+        StringBuilder sb = new StringBuilder();
+        sb.append("pkill -f com.hud.amusic.RootVdHelper 2>/dev/null; ");
+        for (String pkg : pkgsToStop) {
+            if (!isValidPkgName(pkg)) continue;
+            sb.append("am force-stop ").append(pkg)
+                    .append("; cmd deviceidle whitelist -").append(pkg).append(" 2>/dev/null; ");
+        }
+        runRootCmd(sb.toString(), 3000);
+    }
+
+    private void forceStopOldPkgsAsync(String newPkg) {
+        Set<String> toStop = drainPendingStopPkgsFor(null, null, null, newPkg);
+        if (toStop.isEmpty()) return;
+        ioPool.execute(() -> {
+            try {
+                forceStopPkgsBlocking(toStop);
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
+    public void syncConfiguredPkgFromBridge(String prevBridgePkg, String nextBridgePkg) {
+        String nextPkg = nextBridgePkg != null ? nextBridgePkg.trim() : "";
+        String prevBridge = prevBridgePkg != null ? prevBridgePkg.trim() : "";
+        String prevActive = activePkg != null ? activePkg.trim() : "";
+        if (nextPkg.equals(prevActive) && nextPkg.equals(prevBridge)) {
+            return;
+        }
+        pkgChangeEpoch.incrementAndGet();
+        clearStoredBitmap();
+        AutoBridge.get().clearWynArt();
+        recordOldPkgForStop(prevActive, nextPkg);
+        recordOldPkgForStop(prevBridge, nextPkg);
+        recordOldPkgForStop(launchedPkg, nextPkg);
+        recordOldPkgForStop(runningSessionPkg, nextPkg);
+        String prevForSwitch = !prevActive.isEmpty()
+                ? prevActive
+                : (!launchedPkg.isEmpty() ? launchedPkg : prevBridge);
+        activePkg = nextPkg;
+        if (capturing) {
+            if (!nextPkg.isEmpty()) {
+                startCaptureWithExplicitPkgAsync(prevForSwitch, capPrivate, true, null);
+            } else {
+                stopAndKillTargetApp();
+            }
+        } else {
+            forceStopOldPkgsAsync(nextPkg);
+        }
+    }
+
     public void applyConfig(
             String pkg,
             Boolean band,
@@ -318,7 +416,24 @@ public final class HudCaptureManager {
         if (bandPos != null) capBandPos = clampDouble(bandPos, 0.0, 100.0);
         if (raw != null) includeRaw = raw;
         if (iv != null) intervalMs = Math.max(400, Math.min(5000, iv));
-        if (pkg != null) activePkg = pkg.trim();
+        if (pkg != null) {
+            String nextPkg = pkg.trim();
+            String prevActive = activePkg != null ? activePkg.trim() : "";
+            if (!nextPkg.equals(prevActive)) {
+                pkgChangeEpoch.incrementAndGet();
+                clearStoredBitmap();
+                AutoBridge.get().clearWynArt();
+                recordOldPkgForStop(prevActive, nextPkg);
+                recordOldPkgForStop(launchedPkg, nextPkg);
+                recordOldPkgForStop(runningSessionPkg, nextPkg);
+                activePkg = nextPkg;
+                if (!capturing) {
+                    forceStopOldPkgsAsync(nextPkg);
+                }
+            } else {
+                activePkg = nextPkg;
+            }
+        }
 
         AutoBridge.get().saveHudConfig(
                 activePkg, capPrivate, capBand, capX, capY, capS, capRx, capRy, capRw, capBandPos
@@ -327,8 +442,9 @@ public final class HudCaptureManager {
 
     public void updateCropAsync(Runnable onDone) {
         final int seq = configSeq.incrementAndGet();
+        final int pEp = pkgChangeEpoch.get();
         configExecutor.execute(() -> {
-            if (seq != configSeq.get()) {
+            if (seq != configSeq.get() || pEp != pkgChangeEpoch.get()) {
                 if (onDone != null) onDone.run();
                 return;
             }
@@ -338,24 +454,30 @@ public final class HudCaptureManager {
                     copy = latestRawBitmap.copy(Bitmap.Config.ARGB_8888, false);
                 }
             }
-            if (copy != null) {
+            if (copy != null && pEp == pkgChangeEpoch.get()) {
                 try {
                     JSObject payload = buildFramePayload(copy, activeMode, "Đã cập nhật vùng cắt", false, true);
-                    dispatchFrame(payload);
+                    if (pEp == pkgChangeEpoch.get()) {
+                        dispatchFrame(payload);
+                    }
                 } catch (Exception ignored) {
                 } finally {
                     if (!copy.isRecycled()) copy.recycle();
                 }
+            } else if (copy != null && !copy.isRecycled()) {
+                copy.recycle();
             }
             if (onDone != null) onDone.run();
         });
     }
 
     public void startFromServiceAuto() {
+        String prevPkg = activePkg;
+        boolean prevPriv = capPrivate;
         syncFromAutoBridge();
         if (!AutoBridge.get().isAaConnected() && !AutoBridge.get().getPlaybackCopy().capAlways) return;
         if (activePkg == null || activePkg.isEmpty()) return;
-        startCaptureAsync(true, null);
+        startCaptureWithExplicitPkgAsync(prevPkg, prevPriv, true, null);
     }
 
     public interface StartCallback {
@@ -401,23 +523,20 @@ public final class HudCaptureManager {
             ret.message = "Đã hủy khởi động chụp màn hình";
             return ret;
         }
+        boolean hasPending = hasPendingStopPkgFor(activePkg);
         boolean pkgChanged = (prevPkg != null && !activePkg.equals(prevPkg))
                 || (!runningSessionPkg.isEmpty() && !activePkg.equals(runningSessionPkg))
-                || (!launchedPkg.isEmpty() && !activePkg.equals(launchedPkg));
+                || (!launchedPkg.isEmpty() && !activePkg.equals(launchedPkg))
+                || hasPending;
         boolean privChanged = prevPriv != capPrivate;
 
         if (pkgChanged) {
+            pkgChangeEpoch.incrementAndGet();
             clearStoredBitmap();
             AutoBridge.get().clearWynArt();
-            String oldToStop = !launchedPkg.isEmpty() && !launchedPkg.equals(activePkg)
-                    ? launchedPkg
-                    : (!runningSessionPkg.isEmpty() && !runningSessionPkg.equals(activePkg)
-                        ? runningSessionPkg
-                        : (prevPkg != null && !prevPkg.equals(activePkg) ? prevPkg : ""));
+            Set<String> oldPkgs = drainPendingStopPkgsFor(launchedPkg, runningSessionPkg, prevPkg, activePkg);
             stopInternal(false, false);
-            if (isValidPkgName(oldToStop)) {
-                runRootCmd("pkill -f com.hud.amusic.RootVdHelper 2>/dev/null; am force-stop " + oldToStop, 2500);
-            }
+            forceStopPkgsBlocking(oldPkgs);
         }
 
         if (capturing && !pkgChanged && !privChanged && !"stopped".equals(activeMode)) {
@@ -841,16 +960,24 @@ public final class HudCaptureManager {
             String targetPkg = !launchedPkg.isEmpty()
                     ? launchedPkg
                     : (!activePkg.isEmpty() ? activePkg : (pkgFromBridge != null ? pkgFromBridge.trim() : ""));
+            Set<String> extraOld = drainPendingStopPkgsFor(launchedPkg, runningSessionPkg, activePkg, "");
+            if (isValidPkgName(targetPkg)) {
+                extraOld.add(targetPkg);
+            }
             stopInternal(true, false);
             try {
                 StringBuilder killCmd = new StringBuilder();
                 killCmd.append("pkill -f com.hud.amusic.RootVdHelper 2>/dev/null; ");
+                for (String p : extraOld) {
+                    if (isValidPkgName(p)) {
+                        killCmd.append("am force-stop ").append(p)
+                                .append("; cmd deviceidle whitelist -").append(p).append(" 2>/dev/null; ");
+                    }
+                }
                 if (isValidPkgName(targetPkg)) {
-                    killCmd.append("am force-stop ").append(targetPkg)
-                            .append("; cmd deviceidle whitelist -").append(targetPkg).append(" 2>/dev/null");
                     lastWhitelistPkg = "";
                 }
-                runRootCmd(killCmd.toString(), 2500);
+                runRootCmd(killCmd.toString(), 3000);
                 if (isValidPkgName(targetPkg)) {
                     Thread.sleep(650);
                     if (!capturing
@@ -1804,9 +1931,21 @@ public final class HudCaptureManager {
                 }
                 String configuredPkg = bridgeSnap.capPkg != null ? bridgeSnap.capPkg.trim() : "";
                 if (!configuredPkg.isEmpty() && !configuredPkg.equals(activePkg)) {
-                    String prevForSwitch = !activePkg.isEmpty() ? activePkg : launchedPkg;
+                    String prevForSwitch = !launchedPkg.isEmpty()
+                            ? launchedPkg
+                            : (!runningSessionPkg.isEmpty() ? runningSessionPkg : activePkg);
+                    pkgChangeEpoch.incrementAndGet();
+                    clearStoredBitmap();
+                    AutoBridge.get().clearWynArt();
+                    recordOldPkgForStop(prevForSwitch, configuredPkg);
+                    recordOldPkgForStop(activePkg, configuredPkg);
+                    recordOldPkgForStop(launchedPkg, configuredPkg);
+                    recordOldPkgForStop(runningSessionPkg, configuredPkg);
                     activePkg = configuredPkg;
                     startCaptureWithExplicitPkgAsync(prevForSwitch, capPrivate, true, null);
+                    return;
+                }
+                if (!activePkg.isEmpty() && !runningSessionPkg.isEmpty() && !activePkg.equals(runningSessionPkg)) {
                     return;
                 }
 

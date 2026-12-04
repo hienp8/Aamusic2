@@ -123,7 +123,8 @@ public class AndroidAutoPlugin extends Plugin implements AutoBridge.Listener {
         snap.capAlways = capAlw != null && capAlw;
         Boolean capPriv = call.getBoolean("capPrivate");
         snap.capPrivate = capPriv == null || capPriv;
-        snap.capPkg = call.getString("capPkg", "");
+        String rawCapPkg = call.getString("capPkg", "");
+        snap.capPkg = rawCapPkg != null ? rawCapPkg.trim() : "";
         Boolean capBand = call.getBoolean("capBand");
         snap.capBand = capBand == null || capBand;
         Double capX = call.getDouble("capX");
@@ -142,7 +143,14 @@ public class AndroidAutoPlugin extends Plugin implements AutoBridge.Listener {
         snap.capBandPos = capBandPos != null ? capBandPos : 50.0;
         snap.fromFallback = false;
 
+        String prevBridgePkg = AutoBridge.get().getPlaybackCopy().capPkg;
         AutoBridge.get().updatePlayback(snap);
+        HudCaptureManager capMgr = HudCaptureManager.get(getContext());
+        String curActivePkg = capMgr.getActivePkg();
+        String prevTrim = prevBridgePkg != null ? prevBridgePkg.trim() : "";
+        if (!snap.capPkg.equals(prevTrim) || !snap.capPkg.equals(curActivePkg)) {
+            capMgr.syncConfiguredPkgFromBridge(prevTrim, snap.capPkg);
+        }
         if (snap.isPlaying && !MusicService.isForegroundActive()) {
             ensureMusicServiceForeground();
         }
