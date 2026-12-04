@@ -284,9 +284,59 @@ public final class HudCaptureManager {
         return lastLaunchDiag != null ? lastLaunchDiag : "";
     }
 
+    /** Latest speed-app package chosen by the user (single source of truth = AutoBridge). */
+    private String latestConfiguredPkg() {
+        String p = AutoBridge.get().getPlaybackCopy().capPkg;
+        return p != null ? p.trim() : "";
+    }
+
+    /**
+     * Re-read capPkg from AutoBridge. If it differs from what this manager is holding,
+     * remember the old app so it gets force-stopped, then switch to the newest package.
+     * Returns true when the active package was changed.
+     */
+    private boolean refreshActivePkgFromBridge() {
+        String latest = latestConfiguredPkg();
+        String cur = activePkg != null ? activePkg.trim() : "";
+        if (latest.equals(cur)) return false;
+        recordOldPkgForStop(cur, latest);
+        recordOldPkgForStop(launchedPkg, latest);
+        recordOldPkgForStop(runningSessionPkg, latest);
+        pkgChangeEpoch.incrementAndGet();
+        clearStoredBitmap();
+        AutoBridge.get().clearWynArt();
+        activePkg = latest;
+        launchedPkg = "";
+        launchedTargetThisSession = false;
+        return true;
+    }
+
+    /**
+     * True when {@code pkg} is NOT the app the user currently selected. Stale/queued launches
+     * (retries, nudges, auto-launch ticks) call this so they can never open an old app
+     * such as a previously selected navigation app.
+     */
+    private boolean isStaleLaunchTarget(String pkg) {
+        String latest = latestConfiguredPkg();
+        String p = pkg != null ? pkg.trim() : "";
+        if (!latest.isEmpty() && latest.equals(p)) return false;
+        recordOldPkgForStop(p, latest);
+        lastLaunchDiag = "SKIP_STALE:" + p + "!=" + latest;
+        return true;
+    }
+
     public void syncFromAutoBridge() {
         AutoBridge.StateSnapshot st = AutoBridge.get().getPlaybackCopy();
-        if (st.capPkg != null) this.activePkg = st.capPkg.trim();
+        if (st.capPkg != null) {
+            String nextPkg = st.capPkg.trim();
+            String curPkg = this.activePkg != null ? this.activePkg.trim() : "";
+            if (!nextPkg.equals(curPkg)) {
+                recordOldPkgForStop(curPkg, nextPkg);
+                recordOldPkgForStop(launchedPkg, nextPkg);
+                recordOldPkgForStop(runningSessionPkg, nextPkg);
+            }
+            this.activePkg = nextPkg;
+        }
         this.capPrivate = st.capPrivate;
         this.capBand = st.capBand;
         this.capX = clampDouble(st.capX, 0.0, 100.0);
@@ -366,7 +416,10 @@ public final class HudCaptureManager {
         String nextPkg = nextBridgePkg != null ? nextBridgePkg.trim() : "";
         String prevBridge = prevBridgePkg != null ? prevBridgePkg.trim() : "";
         String prevActive = activePkg != null ? activePkg.trim() : "";
-        if (nextPkg.equals(prevActive) && nextPkg.equals(prevBridge)) {
+        boolean staleLaunched = (!launchedPkg.isEmpty() && !launchedPkg.equals(nextPkg))
+                || (!runningSessionPkg.isEmpty() && !runningSessionPkg.equals(nextPkg))
+                || hasPendingStopPkgFor(nextPkg);
+        if (nextPkg.equals(prevActive) && nextPkg.equals(prevBridge) && !staleLaunched) {
             return;
         }
         pkgChangeEpoch.incrementAndGet();
@@ -517,6 +570,7 @@ public final class HudCaptureManager {
 
     private StartResult startCaptureInternal(String prevPkg, boolean prevPriv, boolean autoLaunch, int reqEp) {
         StartResult ret = new StartResult();
+        refreshActivePkgFromBridge();
         if (captureEpoch.get() != reqEp) {
             ret.started = false;
             ret.mode = "stopped";
@@ -1473,6 +1527,7 @@ public final class HudCaptureManager {
 
     private boolean tryStartActivityDirect(String pkg) {
         if (!isValidPkgName(pkg)) return false;
+        if (!pkg.equals(appContext.getPackageName()) && isStaleLaunchTarget(pkg)) return false;
         try {
             PackageManager pm = appContext.getPackageManager();
             Intent launch = pm.getLaunchIntentForPackage(pkg);
@@ -1527,6 +1582,7 @@ public final class HudCaptureManager {
     private boolean launchAppOnDisplay(String pkg, int displayId, boolean hasRoot, int expectedEpoch) {
         if (!isValidPkgName(pkg)) return false;
         if (!hasRoot) return false;
+        if (isStaleLaunchTarget(pkg)) return false;
         if (isEpochCancelled(expectedEpoch)) return false;
         if (expectedEpoch >= 0 && !isAutoLaunchPermitted()) return false;
         lastLaunchNotMoved = false;
@@ -1600,6 +1656,7 @@ public final class HudCaptureManager {
 
     private boolean launchAppOnMainDisplay(String pkg, boolean hasRoot, int expectedEpoch) {
         if (!isValidPkgName(pkg)) return false;
+        if (isStaleLaunchTarget(pkg)) return false;
         if (isEpochCancelled(expectedEpoch)) return false;
         if (expectedEpoch >= 0 && !isAutoLaunchPermitted()) return false;
         if (isPackageInForegroundAny(pkg)) {
