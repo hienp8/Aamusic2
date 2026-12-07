@@ -2660,7 +2660,9 @@ public final class HudCaptureManager {
         int squareSide = Math.min(desiredSq, maxSq);
 
         Bitmap squareCrop = Bitmap.createBitmap(fullBmp, sx, sy, squareSide, squareSide);
-        Bitmap squareScaled = Bitmap.createScaledBitmap(squareCrop, 640, 640, true);
+        // Keep the capture sharp: never upscale beyond the source crop, cap at 960px.
+        final int outSq = Math.max(640, Math.min(960, squareSide));
+        Bitmap squareScaled = Bitmap.createScaledBitmap(squareCrop, outSq, outSq, true);
         if (squareCrop != fullBmp && squareCrop != squareScaled && !squareCrop.isRecycled()) {
             squareCrop.recycle();
         }
@@ -2671,13 +2673,13 @@ public final class HudCaptureManager {
         int bh = Math.max(1, Math.min(H - by, (int) Math.round(bhFrac * H)));
 
         Bitmap bandCrop = Bitmap.createBitmap(fullBmp, bx, by, bw, bh);
-        Bitmap bandScaled = Bitmap.createScaledBitmap(bandCrop, 640, 320, true);
+        Bitmap bandScaled = Bitmap.createScaledBitmap(bandCrop, outSq, outSq / 2, true);
         if (bandCrop != fullBmp && bandCrop != bandScaled && !bandCrop.isRecycled()) {
             bandCrop.recycle();
         }
 
-        byte[] sqBytes = bitmapToJpegBytes(squareScaled, 90);
-        byte[] bandBytes = bitmapToJpegBytes(bandScaled, 88);
+        byte[] sqBytes = bitmapToJpegBytes(squareScaled, 95);
+        byte[] bandBytes = bitmapToJpegBytes(bandScaled, 93);
         AutoBridge.get().setWynArtJpeg(sqBytes, bandBytes);
 
         if (squareScaled != fullBmp && !squareScaled.isRecycled()) squareScaled.recycle();

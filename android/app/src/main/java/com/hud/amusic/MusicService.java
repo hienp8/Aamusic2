@@ -2109,8 +2109,9 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
                         .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, Math.max(0L, st.durationMs));
                 if (useWyn && wynSeq > 0L) {
                     String auth = getPackageName() + ".wynart";
-                    String sqUri = "content://" + auth + "/sq/" + wynSeq + ".jpg";
-                    String bandUri = "content://" + auth + "/band/" + (st.capBand ? "b" : "s") + wynSeq + ".jpg";
+                    String wynKey = AutoBridge.get().getWynArtKey();
+                    String sqUri = "content://" + auth + "/sq/" + wynKey + ".jpg";
+                    String bandUri = "content://" + auth + "/band/" + (st.capBand ? "b" : "s") + wynKey + ".jpg";
                     mb.putString(MediaMetadataCompat.METADATA_KEY_ALBUM_ART_URI, sqUri);
                     mb.putString(MediaMetadataCompat.METADATA_KEY_ART_URI, sqUri);
                     mb.putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_ICON_URI, bandUri);

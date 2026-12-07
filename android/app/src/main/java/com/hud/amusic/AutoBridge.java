@@ -177,6 +177,18 @@ public final class AutoBridge {
         return wynArtSeq;
     }
 
+    /**
+     * Unique key for the current art frame. The counter alone restarts at 1 every time the
+     * process restarts, so Android Auto (which caches artwork by URI) kept showing an old
+     * frame from a previous drive. The per-process nonce makes every URI globally unique.
+     */
+    private final String artNonce = Long.toString(System.currentTimeMillis(), 36)
+            + Integer.toString((int) (Math.random() * 1679616), 36);
+
+    public String getWynArtKey() {
+        return artNonce + "-" + wynArtSeq;
+    }
+
     public boolean isAaConnected() {
         return aaConnected;
     }
