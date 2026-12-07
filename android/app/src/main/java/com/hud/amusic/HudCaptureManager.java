@@ -298,7 +298,7 @@ public final class HudCaptureManager {
     private boolean refreshActivePkgFromBridge() {
         String latest = latestConfiguredPkg();
         String cur = activePkg != null ? activePkg.trim() : "";
-        if (latest.equals(cur)) return false;
+        if (latest.isEmpty() || latest.equals(cur)) return false;
         recordOldPkgForStop(cur, latest);
         recordOldPkgForStop(launchedPkg, latest);
         recordOldPkgForStop(runningSessionPkg, latest);
@@ -319,7 +319,7 @@ public final class HudCaptureManager {
     private boolean isStaleLaunchTarget(String pkg) {
         String latest = latestConfiguredPkg();
         String p = pkg != null ? pkg.trim() : "";
-        if (!latest.isEmpty() && latest.equals(p)) return false;
+        if (latest.isEmpty() || latest.equals(p)) return false;
         recordOldPkgForStop(p, latest);
         lastLaunchDiag = "SKIP_STALE:" + p + "!=" + latest;
         return true;
@@ -416,9 +416,9 @@ public final class HudCaptureManager {
         String nextPkg = nextBridgePkg != null ? nextBridgePkg.trim() : "";
         String prevBridge = prevBridgePkg != null ? prevBridgePkg.trim() : "";
         String prevActive = activePkg != null ? activePkg.trim() : "";
-        boolean staleLaunched = (!launchedPkg.isEmpty() && !launchedPkg.equals(nextPkg))
-                || (!runningSessionPkg.isEmpty() && !runningSessionPkg.equals(nextPkg))
-                || hasPendingStopPkgFor(nextPkg);
+        boolean staleLaunched = !nextPkg.isEmpty()
+                && ((!launchedPkg.isEmpty() && !launchedPkg.equals(nextPkg))
+                || (!runningSessionPkg.isEmpty() && !runningSessionPkg.equals(nextPkg)));
         if (nextPkg.equals(prevActive) && nextPkg.equals(prevBridge) && !staleLaunched) {
             return;
         }
