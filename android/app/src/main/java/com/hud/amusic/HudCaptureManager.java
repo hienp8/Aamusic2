@@ -1936,6 +1936,100 @@ public final class HudCaptureManager {
         }
     }
 
+    private volatile long lastLockCmpMs = 0L;
+    private volatile boolean lastLockCmpResult = false;
+
+    private boolean isKeyguardShowing() {
+        try {
+            KeyguardManager km = (KeyguardManager) appContext.getSystemService(Context.KEYGUARD_SERVICE);
+            return km != null && km.isKeyguardLocked();
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static int[] lumaSignature(Bitmap b) {
+        final int n = 16;
+        int[] sig = new int[n * n];
+        int w = b.getWidth();
+        int h = b.getHeight();
+        for (int yi = 0; yi < n; yi++) {
+            for (int xi = 0; xi < n; xi++) {
+                int px = b.getPixel(Math.min(w - 1, (w * (2 * xi + 1)) / (2 * n)),
+                        Math.min(h - 1, (h * (2 * yi + 1)) / (2 * n)));
+                sig[yi * n + xi] = (Color.red(px) * 77 + Color.green(px) * 150 + Color.blue(px) * 29) >> 8;
+            }
+        }
+        return sig;
+    }
+
+    /**
+     * While the phone is locked, a virtual display that mirrors Display 0 shows the lock screen
+     * (big clock). Compare the frame with the real Display 0 and treat a match as "lock screen".
+     * Result is cached for 2s so we do not run root screencap on every tick.
+     */
+    private boolean looksLikeLockScreen(Bitmap bmp) {
+        if (bmp == null || bmp.isRecycled() || !rootAvailable) return false;
+        long now = System.currentTimeMillis();
+        if (now - lastLockCmpMs < 2000L) return lastLockCmpResult;
+        lastLockCmpMs = now;
+        boolean same = false;
+        Bitmap main = null;
+        try {
+            main = grabViaRootScreencap(-1);
+            if (main != null && !main.isRecycled()) {
+                int[] a = lumaSignature(bmp);
+                int[] b = lumaSignature(main);
+                long diff = 0L;
+                for (int i = 0; i < a.length; i++) diff += Math.abs(a[i] - b[i]);
+                same = (diff / a.length) < 18L;
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (main != null && !main.isRecycled()) main.recycle();
+        }
+        lastLockCmpResult = same;
+        return same;
+    }
+
+    private volatile long lastVdFocusMs = 0L;
+    private volatile int lastVdFocusState = 0;
+    private volatile long lastKgRelaunchMs = 0L;
+
+    /**
+     * What owns focus on the virtual display right now (from the window dump of THAT display only):
+     * 1 = the speed app, 2 = keyguard / system UI (lock screen is drawn on the VD), 0 = unknown.
+     * looksLikeLockScreen() alone is not enough: while locked the phone's own display is black
+     * (dim screen), so comparing the VD to it never matches the lock screen.
+     */
+    private int vdFocusState() {
+        long now = System.currentTimeMillis();
+        if (now - lastVdFocusMs < 1200L) return lastVdFocusState;
+        int st = 0;
+        try {
+            if (rootAvailable && vdDisplayId > 0 && isValidPkgName(activePkg)) {
+                String cmd = "dumpsys window displays 2>/dev/null | awk '/Display: mDisplayId=/{p=($0 ~ /mDisplayId="
+                        + vdDisplayId + "([^0-9]|$)/)} p && /mCurrentFocus|mFocusedApp|mFocusedWindow/{print}'";
+                RootRes r = runRootCmd(cmd, 1500);
+                if (r.ok && r.out != null && !r.out.trim().isEmpty()) {
+                    String o = r.out;
+                    String lo = o.toLowerCase(java.util.Locale.ROOT);
+                    if (lo.contains("keyguard") || lo.contains("notificationshade")
+                            || lo.contains("bouncer") || lo.contains("lockscreen")
+                            || lo.contains("presentation")) {
+                        st = 2;
+                    } else if (o.contains(activePkg + "/") || o.contains(" " + activePkg + "}")) {
+                        st = 1;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        lastVdFocusState = st;
+        lastVdFocusMs = now;
+        return st;
+    }
+
     private boolean isScreenLockedOrOff() {
         try {
             PowerManager pm = (PowerManager) appContext.getSystemService(Context.POWER_SERVICE);
@@ -2369,6 +2463,22 @@ public final class HudCaptureManager {
                     lastBrightLuma = lastBrightLuma < 0 ? luma : ((lastBrightLuma * 3 + luma) / 4);
                 }
 
+                if (bmp != null && "root-vd".equals(activeMode) && isKeyguardShowing()) {
+                    int vdFocus = vdFocusState();
+                    boolean lockFrame = vdFocus == 2 || (vdFocus == 0 && looksLikeLockScreen(bmp));
+                    if (lockFrame) {
+                        // Virtual display is showing the lock screen: never publish it as album art.
+                        bmp.recycle();
+                        AutoBridge.get().clearWynArt();
+                        if (vdFocus == 2 && vdDisplayId > 0 && isValidPkgName(activePkg)
+                                && now - lastKgRelaunchMs > 6000L && !isEpochCancelled(tickEpoch)) {
+                            lastKgRelaunchMs = now;
+                            lastVdFocusMs = 0L;
+                            launchAppOnDisplay(activePkg, vdDisplayId, true, tickEpoch);
+                        }
+                        return;
+                    }
+                }
                 if (bmp != null) {
                     if (isEpochCancelled(tickEpoch)) {
                         bmp.recycle();
