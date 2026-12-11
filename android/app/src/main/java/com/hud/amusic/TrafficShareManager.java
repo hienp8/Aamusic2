@@ -150,21 +150,22 @@ public final class TrafficShareManager {
         }
     }
 
-    public boolean requestAccess(Context activityOrAppCtx, String sourceKey) {
-        Context launchCtx = activityOrAppCtx != null ? activityOrAppCtx : appContext;
+    public Intent buildRequestAccessIntent(String sourceKey) {
         boolean isWyn = "wyn".equals(sourceKey);
         String pkg = isWyn ? PKG_WYN : PKG_WAZE;
         String act = isWyn ? ACT_WYN_REQUEST : ACT_WAZE_REQUEST;
-        try {
-            Intent intent = new Intent(act).setPackage(pkg);
-            if (!(launchCtx instanceof android.app.Activity)) {
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            }
-            launchCtx.startActivity(intent);
-            return true;
-        } catch (Throwable ignored) {
-            return false;
-        }
+        return new Intent(act).setPackage(pkg);
+    }
+
+    public void refreshAfterGrant() {
+        executor.execute(() -> {
+            String mode = preferredSource;
+            if ("off".equals(mode)) return;
+            wazeEp.resetAfterGrant();
+            wynEp.resetAfterGrant();
+            ensureBindingsForMode(mode);
+            pollActiveSnapshots(mode);
+        });
     }
 
     public TrafficSnapshot getSnapshotCopy() {
@@ -370,8 +371,22 @@ public final class TrafficShareManager {
         notifyListeners();
     }
 
+    private void onEndpointAccessNeeded(SourceEndpoint ep) {
+        ep.accessDenied = true;
+        ep.listenerRegistered = false;
+        synchronized (lock) {
+            if (ep.key.equals(current.source) || current.source.isEmpty()) {
+                current.accessNeeded = true;
+                current.connected = false;
+                current.status = "Chưa cấp quyền đọc dữ liệu trong " + ep.label;
+            }
+        }
+        notifyListeners();
+    }
+
     private void onEndpointRevoked(SourceEndpoint ep) {
         ep.accessDenied = true;
+        ep.listenerRegistered = false;
         synchronized (lock) {
             if (ep.key.equals(current.source) || current.source.isEmpty()) {
                 current.accessNeeded = true;
@@ -447,6 +462,7 @@ public final class TrafficShareManager {
         volatile boolean installed = false;
         volatile boolean bound = false;
         volatile boolean accessDenied = false;
+        volatile boolean listenerRegistered = false;
         volatile IWazeModData service = null;
         long lastBindAttemptMs = 0L;
 
@@ -469,17 +485,18 @@ public final class TrafficShareManager {
                 executor.execute(() -> {
                     IWazeModData api = IWazeModData.Stub.asInterface(binder);
                     service = api;
+                    listenerRegistered = false;
                     if (api == null) return;
                     try {
                         api.registerListener(callback);
+                        listenerRegistered = true;
                         accessDenied = false;
                         Bundle snap = api.getSnapshot();
                         if (snap != null) {
                             onSnapshotBundle(SourceEndpoint.this, snap);
                         }
                     } catch (SecurityException se) {
-                        accessDenied = true;
-                        onEndpointRevoked(SourceEndpoint.this);
+                        onEndpointAccessNeeded(SourceEndpoint.this);
                     } catch (Throwable ignored) {
                     }
                 });
@@ -490,6 +507,7 @@ public final class TrafficShareManager {
                 executor.execute(() -> {
                     service = null;
                     bound = false;
+                    listenerRegistered = false;
                 });
             }
         };
@@ -501,11 +519,17 @@ public final class TrafficShareManager {
             this.bindAction = bindAction;
         }
 
+        void resetAfterGrant() {
+            accessDenied = false;
+            lastBindAttemptMs = 0L;
+        }
+
         void ensureBound() {
             installed = isProviderInstalled(key);
             if (!installed) {
                 service = null;
                 bound = false;
+                listenerRegistered = false;
                 return;
             }
             if (bound && service != null) return;
@@ -524,6 +548,10 @@ public final class TrafficShareManager {
             IWazeModData api = service;
             if (api == null) return false;
             try {
+                if (!listenerRegistered) {
+                    api.registerListener(callback);
+                    listenerRegistered = true;
+                }
                 Bundle snap = api.getSnapshot();
                 accessDenied = false;
                 if (snap != null) {
@@ -531,8 +559,7 @@ public final class TrafficShareManager {
                     return true;
                 }
             } catch (SecurityException se) {
-                accessDenied = true;
-                onEndpointRevoked(this);
+                onEndpointAccessNeeded(this);
             } catch (Throwable ignored) {
             }
             return false;
@@ -540,13 +567,14 @@ public final class TrafficShareManager {
 
         void unbind() {
             IWazeModData api = service;
-            if (api != null) {
+            if (api != null && listenerRegistered) {
                 try {
                     api.unregisterListener(callback);
                 } catch (Throwable ignored) {
                 }
             }
             service = null;
+            listenerRegistered = false;
             if (bound) {
                 try {
                     appContext.unbindService(conn);

@@ -322,9 +322,26 @@ public class ScreenCapturePlugin extends Plugin {
     @PluginMethod
     public void requestTrafficAccess(PluginCall call) {
         String source = call.getString("source", "waze");
-        boolean ok = TrafficShareManager.get(getContext()).requestAccess(getActivity(), source);
+        Intent intent = TrafficShareManager.get(getContext()).buildRequestAccessIntent(source);
+        try {
+            startActivityForResult(call, intent, "onTrafficAccessResult");
+        } catch (Exception e) {
+            JSObject ret = new JSObject();
+            ret.put("opened", false);
+            ret.put("granted", false);
+            ret.put("message", e.getMessage());
+            call.resolve(ret);
+        }
+    }
+
+    @ActivityCallback
+    private void onTrafficAccessResult(PluginCall call, ActivityResult result) {
+        TrafficShareManager.get(getContext()).refreshAfterGrant();
+        if (call == null) return;
+        boolean granted = result != null && result.getResultCode() == Activity.RESULT_OK;
         JSObject ret = new JSObject();
-        ret.put("opened", ok);
+        ret.put("opened", true);
+        ret.put("granted", granted);
         call.resolve(ret);
     }
 

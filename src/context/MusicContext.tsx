@@ -2851,6 +2851,8 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (!isNativeAndroid()) return;
     try {
       await ScreenCapture.requestTrafficAccess({ source });
+      const st = await ScreenCapture.getTelemetryStatus();
+      setTelemetryStatus(st || {});
     } catch {
     }
   }, []);

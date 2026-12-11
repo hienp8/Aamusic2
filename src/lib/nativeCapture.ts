@@ -106,7 +106,7 @@ export interface ScreenCapturePluginInterface {
   stopCapture(): Promise<{ stopped: boolean }>;
   configureTelemetry(opts: TelemetryConfigInput): Promise<TelemetryStatusEvent>;
   getTelemetryStatus(): Promise<TelemetryStatusEvent>;
-  requestTrafficAccess(opts: { source: 'waze' | 'wyn' }): Promise<{ opened: boolean }>;
+  requestTrafficAccess(opts: { source: 'waze' | 'wyn' }): Promise<{ opened: boolean; granted?: boolean; message?: string }>;
   pairA500s(): Promise<{ ok: boolean; message: string }>;
   addListener(
     eventName: 'captureFrame',
