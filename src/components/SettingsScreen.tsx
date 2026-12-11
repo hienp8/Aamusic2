@@ -3,6 +3,7 @@ import {
   Camera,
   Car,
   Check,
+  ChevronDown,
   FileAudio,
   FolderPlus,
   ImagePlus,
@@ -10,6 +11,7 @@ import {
   KeyRound,
   Maximize2,
   MonitorSmartphone,
+  Music2,
   Play,
   Radio,
   Repeat,
@@ -60,6 +62,47 @@ const CropSlider: React.FC<{
         }}
         className="flex-1 aa-slider h-1.5 rounded-full"
       />
+    </div>
+  );
+};
+
+const SubAccordion: React.FC<{
+  title: string;
+  badge?: string;
+  badgeTone?: 'green' | 'amber' | 'neutral';
+  icon: React.ReactNode;
+  defaultOpen?: boolean;
+  children: React.ReactNode;
+}> = ({ title, badge, badgeTone = 'neutral', icon, defaultOpen = false, children }) => {
+  const [open, setOpen] = useState(defaultOpen);
+  const badgeCls =
+    badgeTone === 'green'
+      ? 'bg-[#4CD964]/15 text-[#4CD964]'
+      : badgeTone === 'amber'
+        ? 'bg-[#FF7A18]/20 text-[#FF7A18]'
+        : 'bg-white/[0.08] text-[#8B93A1]';
+  return (
+    <div className="rounded-xl bg-white/[0.03] border border-white/[0.07] overflow-hidden">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="w-full px-3 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-white/[0.04] transition-colors cursor-pointer"
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-[#FF7A18] shrink-0">{icon}</span>
+          <span className="text-xs font-semibold text-white truncate">{title}</span>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          {badge && (
+            <span className={`px-2 py-0.5 rounded-lg text-[10px] font-semibold ${badgeCls}`}>{badge}</span>
+          )}
+          <ChevronDown
+            size={15}
+            className={`text-[#8B93A1] transition-transform duration-200 ${open ? 'rotate-180' : ''}`}
+          />
+        </div>
+      </button>
+      {open && <div className="px-3 pb-3 pt-1 flex flex-col gap-2.5 border-t border-white/[0.05]">{children}</div>}
     </div>
   );
 };
@@ -232,10 +275,61 @@ export const SettingsScreen: React.FC = () => {
         className="flex-1 overflow-y-auto px-4 py-2 flex flex-col gap-3 pb-10"
       >
         <CSection
-          title="Android Auto, thông báo, màn hình khoá"
-          icon={<Car size={18} />}
+          title="Nhạc, thông báo & lời bài hát"
+          icon={<Music2 size={18} />}
           startOpen={true}
         >
+          <p className="font-semibold text-sm text-white">Nguồn nhạc trên thiết bị</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <GradBtn
+              onClick={async () => {
+                const handled = await pickNativeFolder();
+                if (!handled) folderInputRef.current?.click();
+              }}
+            >
+              <FolderPlus size={15} />
+              <span>Chọn thư mục nhạc</span>
+            </GradBtn>
+            <SoftBtn onClick={() => fileInputRef.current?.click()}>
+              <FileAudio size={15} />
+              <span>Thêm file nhạc</span>
+            </SoftBtn>
+          </div>
+          <div className="flex items-start gap-2 text-[13px] text-[#4CD964]">
+            <Check size={16} className="shrink-0 mt-0.5" />
+            <span>
+              Trình duyệt hỗ trợ đọc &amp; ghi tag ID3v2 vào file MP3 (lưu trong IndexedDB hoặc tải về)
+            </span>
+          </div>
+
+          <p className="font-semibold text-sm text-white pt-1">Chất lượng tải nhạc online (chỉ âm thanh)</p>
+          <div className="flex flex-wrap items-center gap-2">
+            {(
+              [
+                { id: '320', label: '320kbps' },
+                { id: '128', label: '128kbps' },
+                { id: 'best', label: 'Cao nhất (M4A/MP3)' },
+              ] as Array<{ id: DownloadQuality; label: string }>
+            ).map((qOpt) => {
+              const active = (settings.dlQuality || '320') === qOpt.id;
+              return (
+                <button
+                  key={qOpt.id}
+                  type="button"
+                  onClick={() => updateSettings({ dlQuality: qOpt.id })}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[#FF7A18]/20 border-[#FF7A18]/50 text-[#FF7A18]'
+                      : 'bg-white/[0.04] border-white/[0.08] text-white/80 hover:text-white'
+                  }`}
+                >
+                  {qOpt.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <p className="font-semibold text-sm text-white pt-1">Thông báo, màn hình khoá &amp; hiển thị lời</p>
           <CheckRow
             text="Hiện lời đồng bộ thay tên nghệ sĩ (Android Auto, thông báo, màn hình khoá)"
             checked={settings.lockLyrics}
@@ -263,20 +357,67 @@ export const SettingsScreen: React.FC = () => {
               onClick={() => updateSettings({ notifExtra: 'repeat' })}
             />
           </div>
-          <div className="pt-1">
+          <div className="pt-0.5">
             <SoftBtn onClick={() => setLockLyricsOpen(true)}>
               <Maximize2 size={15} />
               <span>Mở giao diện Lời toàn màn hình / HUD</span>
             </SoftBtn>
           </div>
-          <p className="text-xs text-[#8B93A1] leading-relaxed">
-            Hiện app trên xe: Android Auto &gt; chạm 10 lần vào Phiên bản &gt; menu tuỳ chọn &gt; Cài đặt dành cho nhà phát triển &gt; bật &quot;Nguồn không xác định&quot;.
+
+          <p className="font-semibold text-sm text-white pt-1">Tìm lời &amp; dịch thuật (DeepSeek)</p>
+          <CheckRow
+            text="Tìm thêm trên Kugeci và Lyricsify khi chạy đề xuất trong Kiểm tra tag"
+            checked={settings.webSrc}
+            onChange={(v) => updateSettings({ webSrc: v })}
+          />
+          <p className="text-xs text-[#8B93A1]">
+            DeepSeek: thêm phiên âm pinyin và bản dịch tiếng Việt cho lời tiếng Trung
+          </p>
+          <input
+            type="password"
+            value={settings.deepseekKey}
+            onChange={(e) => updateSettings({ deepseekKey: e.target.value.trim() })}
+            placeholder="DeepSeek API key"
+            className="w-full rounded-xl bg-white/[0.04] border border-white/[0.1] px-3.5 py-2.5 text-sm text-white focus:border-[#FF7A18] focus:outline-none"
+          />
+          <CheckRow
+            text="Tự gửi DeepSeek khi dán lời tiếng Trung"
+            checked={settings.dsAuto}
+            onChange={(v) => updateSettings({ dsAuto: v })}
+          />
+          <p className="text-[11px] text-[#8B93A1]">
+            Lời bài hát được gửi tới máy chủ DeepSeek và tính phí theo tài khoản của bạn.
           </p>
         </CSection>
 
+        <CSection title="Radio online" icon={<Radio size={18} />}>
+          <p className="text-xs text-[#8B93A1]">Mỗi dòng: Tên|URL</p>
+          <textarea
+            rows={4}
+            value={streamsText}
+            onChange={(e) => {
+              setStreamsText(e.target.value);
+              setStreamSavedMsg('');
+            }}
+            className="w-full rounded-xl bg-white/[0.04] border border-white/[0.1] p-3 text-sm text-white font-mono-num focus:border-[#FF7A18] focus:outline-none"
+          />
+          <div className="flex items-center gap-3">
+            <SoftBtn
+              onClick={() => {
+                updateSettings({ streams: streamsText });
+                setStreamSavedMsg('Đã lưu danh sách radio.');
+              }}
+            >
+              <Save size={15} />
+              <span>Lưu radio</span>
+            </SoftBtn>
+            {streamSavedMsg && <span className="text-xs text-[#FF7A18]">{streamSavedMsg}</span>}
+          </div>
+        </CSection>
+
         <CSection
-          title="Hình app tốc độ trên Android Auto"
-          icon={<MonitorSmartphone size={18} />}
+          title="Nâng cao (Android Auto, HUD tốc độ & Camera AI)"
+          icon={<SlidersHorizontal size={18} />}
         >
           <div className="flex items-center justify-between gap-2 text-xs rounded-xl bg-white/[0.04] border border-white/[0.07] px-3 py-2">
             <span className="inline-flex items-center gap-1.5 text-white/90">
@@ -288,340 +429,356 @@ export const SettingsScreen: React.FC = () => {
               </span>
             </span>
           </div>
-          <p className="text-xs text-[#8B93A1] leading-relaxed">
-            Chụp màn hình app tốc độ / dẫn đường (Maps, Vietmap, app tốc độ...) rồi cắt thành 2 kiểu: ảnh vuông 1:1 (hiển thị Full) và dải chữ nhật ngang 2:1 (khi có thông báo tự thu nhỏ còn 1 nửa).
+          <p className="text-[11px] text-[#8B93A1] leading-relaxed">
+            Hiện app trên xe: Android Auto &gt; chạm 10 lần vào Phiên bản &gt; menu tuỳ chọn &gt; Cài đặt dành cho nhà phát triển &gt; bật &quot;Nguồn không xác định&quot;.
           </p>
-          <CheckRow
-            text="Tự mở app tốc độ (chạy ẩn), liên tục chụp thay ảnh bìa khi kết nối Android Auto — và tự thoát app + dừng nhạc khi ngắt kết nối"
-            checked={settings.capEnabled}
-            onChange={(v) => updateSettings({ capEnabled: v })}
-          />
-          <CheckRow
-            text="Luôn chụp cả khi chưa kết nối xe (dùng để thử nghiệm trên điện thoại)"
-            checked={settings.capAlways}
-            onChange={(v) => updateSettings({ capAlways: v })}
-          />
-          <CheckRow
-            text="Ưu tiên chạy ẩn app tốc độ trên màn hình ảo (Root) & giữ hiển thị khi khoá máy"
-            checked={settings.capPrivate}
-            onChange={(v) => updateSettings({ capPrivate: v })}
-          />
 
-          <div className="flex items-center justify-between gap-2 text-[13px] text-white/95 bg-white/[0.04] border border-white/[0.06] rounded-xl px-3 py-2.5">
-            <div className="flex items-center gap-2 min-w-0">
-              <Smartphone size={15} className="text-[#FF7A18] shrink-0" />
-              <span className="truncate">
-                App:{' '}
-                {settings.capPkg
-                  ? `${settings.capLabel || settings.capPkg} (${settings.capPkg})`
-                  : '(chưa chọn app tốc độ)'}
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              {isNativeAndroid() && rootGranted !== null && (
-                <span
-                  className={`px-2 py-0.5 rounded-lg text-[11px] font-semibold ${
-                    rootGranted
-                      ? 'bg-[#4CD964]/15 text-[#4CD964]'
-                      : 'bg-white/[0.07] text-[#8B93A1]'
-                  }`}
-                >
-                  {rootGranted ? (captureMode === 'root-vd' ? 'Root VD (khoá máy OK)' : 'Có Root') : 'Chưa Root'}
-                </span>
-              )}
-              {capRunning && (
-                <span className="px-2 py-0.5 rounded-lg bg-[#4CD964]/15 text-[#4CD964] text-[11px] font-semibold">
-                  Đang chạy
-                </span>
-              )}
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <GradBtn onClick={() => void openAppPicker()}>
-              <Smartphone size={15} />
-              <span>Chọn app</span>
-            </GradBtn>
-            <SoftBtn onClick={() => void checkNativeRoot()}>
-              <ShieldCheck size={15} />
-              <span>Kiểm tra root</span>
-            </SoftBtn>
-            {a11ySupported && (
-              <SoftBtn onClick={() => void ScreenCapture.openAccessibilitySettings()}>
-                <KeyRound size={15} className={a11yEnabled ? 'text-[#4CD964]' : 'text-[#FF7A18]'} />
-                <span>{a11yEnabled ? 'Trợ năng: Đã bật' : 'Bật Trợ năng (không cần hỏi lại)'}</span>
-              </SoftBtn>
-            )}
-            {isNativeAndroid() && a11ySupported && !a11yEnabled && (
-              <SoftBtn onClick={() => void ScreenCapture.openAppInfoSettings()}>
-                <ShieldCheck size={15} className="text-[#FF7A18]" />
-                <span>Mở Thông tin ứng dụng</span>
-              </SoftBtn>
-            )}
-            <SoftBtn onClick={setSpeedAppPreset}>Mẫu khung chuẩn</SoftBtn>
-          </div>
-          {isNativeAndroid() && a11ySupported && !a11yEnabled && (
-            <p className="text-[11px] text-[#8B93A1] leading-relaxed">
-              Nếu mục Trợ năng cho Amusic bị mờ trên Android 13+/One UI: bấm &quot;Mở Thông tin ứng dụng&quot; &gt; menu ⋮ góc trên &gt; &quot;Cho phép cài đặt bị hạn chế&quot;, rồi quay lại bật Trợ năng để chụp màn hình tự động mà không hiện hộp thoại xác nhận.
+          <SubAccordion
+            title="Chụp app tốc độ lên ảnh bìa Android Auto"
+            icon={<MonitorSmartphone size={16} />}
+            badge={capRunning ? 'Đang chạy' : settings.capPkg ? settings.capLabel || 'Đã chọn app' : undefined}
+            badgeTone={capRunning ? 'green' : 'neutral'}
+          >
+            <p className="text-xs text-[#8B93A1] leading-relaxed">
+              Chụp màn hình app tốc độ / dẫn đường (Datmap, Wyn, Vietmap...) rồi cắt thành 2 kiểu: ảnh vuông 1:1 (hiển thị Full) và dải chữ nhật ngang 2:1 (khi thông báo thu nhỏ).
             </p>
-          )}
+            <CheckRow
+              text="Tự mở app tốc độ (chạy ẩn), liên tục chụp thay ảnh bìa khi kết nối Android Auto — và tự thoát app + dừng nhạc khi ngắt kết nối"
+              checked={settings.capEnabled}
+              onChange={(v) => updateSettings({ capEnabled: v })}
+            />
+            <CheckRow
+              text="Luôn chụp cả khi chưa kết nối xe (dùng để thử nghiệm trên điện thoại)"
+              checked={settings.capAlways}
+              onChange={(v) => updateSettings({ capAlways: v })}
+            />
+            <CheckRow
+              text="Ưu tiên chạy ẩn app tốc độ trên màn hình ảo (Root) & giữ hiển thị khi khoá máy"
+              checked={settings.capPrivate}
+              onChange={(v) => updateSettings({ capPrivate: v })}
+            />
 
-          <CheckRow
-            text="Chế độ 2 kiểu: Dải ngang 2:1 (thông báo) + Vuông 1:1 (Full)"
-            checked={settings.capBand}
-            onChange={(v) => updateSettings({ capBand: v })}
-          />
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[11px] text-[#8B93A1] mr-1">Cỡ nhanh:</span>
-            {[40, 55, 70, 85, 100].map((pct) => {
-              const currentPct = settings.capBand ? settings.capRw : settings.capS;
-              return (
-                <button
-                  key={pct}
-                  type="button"
-                  onClick={() => applySizePreset(pct)}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
-                    currentPct === pct
-                      ? 'bg-[#FF7A18]/20 border-[#FF7A18]/50 text-[#FF7A18]'
-                      : 'bg-white/[0.04] border-white/[0.08] text-white/80 hover:text-white'
-                  }`}
-                >
-                  {pct}%
-                </button>
-              );
-            })}
-          </div>
-
-          {settings.capBand ? (
-            <div className="flex flex-col gap-2 rounded-xl bg-white/[0.03] border border-white/[0.06] p-3">
-              <p className="text-xs text-[#8B93A1] leading-relaxed">
-                Khung hồng (Ngang 2:1) trượt lên xuống bên trong khung vuông cam (1:1). Khi phóng to hiện đủ ảnh vuông; khi thông báo thu nhỏ sẽ hiển thị đúng dải ngang 2:1 ở vị trí bạn chọn (0% = sát trên, 50% = giữa, 100% = sát dưới).
-              </p>
-              <CropSlider
-                label="Trái"
-                value={settings.capRx}
-                min={0}
-                max={100}
-                onChange={(v) => updateSettings({ capRx: v })}
-              />
-              <CropSlider
-                label="Trên"
-                value={settings.capRy}
-                min={0}
-                max={100}
-                onChange={(v) => updateSettings({ capRy: v })}
-              />
-              <CropSlider
-                label="Rộng"
-                value={settings.capRw}
-                min={20}
-                max={100}
-                onChange={(v) => updateSettings({ capRw: v })}
-              />
-              <CropSlider
-                label="Vị trí 2:1"
-                value={settings.capBandPos ?? 50}
-                min={0}
-                max={100}
-                onChange={(v) => updateSettings({ capBandPos: v })}
-              />
-            </div>
-          ) : (
-            <div className="flex flex-col gap-2 rounded-xl bg-white/[0.03] border border-white/[0.06] p-3">
-              <p className="text-xs font-semibold text-white">Ảnh vuông 1:1 (nửa giữa 2:1 tự cắt cho thông báo):</p>
-              <CropSlider
-                label="Trái"
-                value={settings.capX}
-                min={0}
-                max={100}
-                onChange={(v) => updateSettings({ capX: v })}
-              />
-              <CropSlider
-                label="Trên"
-                value={settings.capY}
-                min={0}
-                max={100}
-                onChange={(v) => updateSettings({ capY: v })}
-              />
-              <CropSlider
-                label="Cỡ"
-                value={settings.capS}
-                min={20}
-                max={100}
-                onChange={(v) => updateSettings({ capS: v })}
-              />
-            </div>
-          )}
-
-          <div className="flex flex-wrap items-center gap-2 pt-1">
-            <GradBtn onClick={() => void startNativeCapture(Boolean(settings.capPkg), false)}>
-              <Play size={14} />
-              <span>Bắt đầu chụp</span>
-            </GradBtn>
-            {isNativeAndroid() && !a11ySupported && (
-              <SoftBtn onClick={() => void startProjectionCapture()}>
-                <Camera size={15} />
-                <span>Chụp thủ công (Android &lt;11)</span>
-              </SoftBtn>
-            )}
-            <SoftBtn onClick={() => triggerMockCapture()}>
-              <MonitorSmartphone size={15} />
-              <span>Thử chụp / Mẫu</span>
-            </SoftBtn>
-            <SoftBtn onClick={() => screenshotInputRef.current?.click()}>
-              <ImagePlus size={15} />
-              <span>Chọn ảnh mẫu</span>
-            </SoftBtn>
-            <SoftBtn onClick={stopCapture}>
-              <Square size={14} />
-              <span>Dừng</span>
-            </SoftBtn>
-          </div>
-          {capDiag && <p className="text-xs text-[#FF7A18]">{capDiag}</p>}
-          {nativeDiag && !capDiag.includes(nativeDiag) && (
-            <p className="text-[11px] text-[#8B93A1] font-mono-num">Chi tiết HUD: {nativeDiag}</p>
-          )}
-          {capPixelInfo && <p className="text-[11px] text-[#4CD964] font-mono-num">{capPixelInfo}</p>}
-
-          {/* Always-visible visual crop preview box so user can see and tune sizes immediately */}
-          <div className="flex flex-col gap-3 pt-1">
-            <div className="flex items-center gap-4 text-[11px] text-[#8B93A1]">
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-3 h-3 rounded-sm border-2 border-[#FF7A18]" />
-                <span>Vuông 1:1 (Hiển thị Full)</span>
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-3 h-2 rounded-sm border-2 border-[#FF3D81]" />
-                <span>Ngang 2:1 (Thu nhỏ 1/2)</span>
-              </span>
-            </div>
-
-            <div className="flex flex-col sm:flex-row items-start gap-4">
-              <div className="relative w-full max-w-[220px] aspect-[9/16] rounded-xl overflow-hidden border border-white/15 bg-[#090C14] shrink-0">
-                {capPreviewUrl ? (
-                  <img
-                    src={capPreviewUrl}
-                    alt="Capture preview"
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <div className="w-full h-full flex flex-col items-center justify-center p-4 text-center gap-2 bg-[radial-gradient(circle_at_50%_30%,#1E293B,#090C14)]">
-                    <MonitorSmartphone size={26} className="text-[#8B93A1]/60" />
-                    <p className="text-[11px] text-[#8B93A1]">
-                      Khung canh vùng chụp 9:16. Bấm &quot;Thử chụp / Mẫu&quot; hoặc &quot;Bắt đầu chụp&quot; để xem ảnh trực tiếp.
-                    </p>
-                  </div>
+            <div className="flex items-center justify-between gap-2 text-[13px] text-white/95 bg-white/[0.04] border border-white/[0.06] rounded-xl px-3 py-2.5">
+              <div className="flex items-center gap-2 min-w-0">
+                <Smartphone size={15} className="text-[#FF7A18] shrink-0" />
+                <span className="truncate">
+                  App:{' '}
+                  {settings.capPkg
+                    ? `${settings.capLabel || settings.capPkg} (${settings.capPkg})`
+                    : '(chưa chọn app tốc độ)'}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {isNativeAndroid() && rootGranted !== null && (
+                  <span
+                    className={`px-2 py-0.5 rounded-lg text-[11px] font-semibold ${
+                      rootGranted
+                        ? 'bg-[#4CD964]/15 text-[#4CD964]'
+                        : 'bg-white/[0.07] text-[#8B93A1]'
+                    }`}
+                  >
+                    {rootGranted ? (captureMode === 'root-vd' ? 'Root VD (khoá máy OK)' : 'Có Root') : 'Chưa Root'}
+                  </span>
                 )}
-
-                {settings.capBand ? (
-                  (() => {
-                    const sqW = Math.max(20, Math.min(100, settings.capRw));
-                    const sqH = sqW * (9 / 16);
-                    const sx = Math.max(0, Math.min(100 - sqW, settings.capRx));
-                    const sy = Math.max(0, Math.min(100 - sqH, settings.capRy));
-                    const bh = sqH / 2;
-                    const posFrac = Math.max(0, Math.min(100, settings.capBandPos ?? 50)) / 100;
-                    const by = sy + (sqH - bh) * posFrac;
-                    return (
-                      <>
-                        <div
-                          className="absolute border-[2.5px] border-[#FF7A18] bg-[#FF7A18]/10 pointer-events-none"
-                          style={{
-                            left: `${sx}%`,
-                            top: `${sy}%`,
-                            width: `${sqW}%`,
-                            height: `${sqH}%`,
-                          }}
-                        />
-                        <div
-                          className="absolute border-[2.5px] border-[#FF3D81] bg-[#FF3D81]/15 pointer-events-none"
-                          style={{
-                            left: `${sx}%`,
-                            top: `${by}%`,
-                            width: `${sqW}%`,
-                            height: `${bh}%`,
-                          }}
-                        />
-                      </>
-                    );
-                  })()
-                ) : (
-                  (() => {
-                    const sqW = settings.capS;
-                    const sqH = sqW * (9 / 16);
-                    const sx = Math.max(0, Math.min(100 - sqW, settings.capX));
-                    const sy = Math.max(0, Math.min(100 - sqH, settings.capY));
-                    const bh = sqH / 2;
-                    const by = sy + sqH / 4;
-                    return (
-                      <>
-                        <div
-                          className="absolute border-[2.5px] border-[#FF7A18] bg-[#FF7A18]/10 pointer-events-none"
-                          style={{
-                            left: `${sx}%`,
-                            top: `${sy}%`,
-                            width: `${sqW}%`,
-                            height: `${sqH}%`,
-                          }}
-                        />
-                        <div
-                          className="absolute border-[2.5px] border-[#FF3D81] bg-[#FF3D81]/15 pointer-events-none"
-                          style={{
-                            left: `${sx}%`,
-                            top: `${by}%`,
-                            width: `${sqW}%`,
-                            height: `${bh}%`,
-                          }}
-                        />
-                      </>
-                    );
-                  })()
+                {capRunning && (
+                  <span className="px-2 py-0.5 rounded-lg bg-[#4CD964]/15 text-[#4CD964] text-[11px] font-semibold">
+                    Đang chạy
+                  </span>
                 )}
               </div>
+            </div>
 
-              {(capArtUrl || capBandUrl) && (
-                <div className="flex-1 w-full grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {capArtUrl && (
-                    <div>
-                      <p className="text-[11px] text-[#FF7A18] font-semibold mb-1">
-                        Kiểu 1: Vuông 1:1 (Hiển thị Full)
+            <div className="flex flex-wrap items-center gap-2">
+              <GradBtn onClick={() => void openAppPicker()}>
+                <Smartphone size={15} />
+                <span>Chọn app</span>
+              </GradBtn>
+              <SoftBtn onClick={() => void checkNativeRoot()}>
+                <ShieldCheck size={15} />
+                <span>Kiểm tra root</span>
+              </SoftBtn>
+              {a11ySupported && (
+                <SoftBtn onClick={() => void ScreenCapture.openAccessibilitySettings()}>
+                  <KeyRound size={15} className={a11yEnabled ? 'text-[#4CD964]' : 'text-[#FF7A18]'} />
+                  <span>{a11yEnabled ? 'Trợ năng: Đã bật' : 'Bật Trợ năng (không cần hỏi lại)'}</span>
+                </SoftBtn>
+              )}
+              {isNativeAndroid() && a11ySupported && !a11yEnabled && (
+                <SoftBtn onClick={() => void ScreenCapture.openAppInfoSettings()}>
+                  <ShieldCheck size={15} className="text-[#FF7A18]" />
+                  <span>Mở Thông tin ứng dụng</span>
+                </SoftBtn>
+              )}
+              <SoftBtn onClick={setSpeedAppPreset}>Mẫu khung chuẩn</SoftBtn>
+            </div>
+            {isNativeAndroid() && a11ySupported && !a11yEnabled && (
+              <p className="text-[11px] text-[#8B93A1] leading-relaxed">
+                Nếu mục Trợ năng cho Amusic bị mờ trên Android 13+/One UI: bấm &quot;Mở Thông tin ứng dụng&quot; &gt; menu ⋮ góc trên &gt; &quot;Cho phép cài đặt bị hạn chế&quot;, rồi quay lại bật Trợ năng để chụp màn hình tự động mà không hiện hộp thoại xác nhận.
+              </p>
+            )}
+
+            <CheckRow
+              text="Chế độ 2 kiểu: Dải ngang 2:1 (thông báo) + Vuông 1:1 (Full)"
+              checked={settings.capBand}
+              onChange={(v) => updateSettings({ capBand: v })}
+            />
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] text-[#8B93A1] mr-1">Cỡ nhanh:</span>
+              {[40, 55, 70, 85, 100].map((pct) => {
+                const currentPct = settings.capBand ? settings.capRw : settings.capS;
+                return (
+                  <button
+                    key={pct}
+                    type="button"
+                    onClick={() => applySizePreset(pct)}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
+                      currentPct === pct
+                        ? 'bg-[#FF7A18]/20 border-[#FF7A18]/50 text-[#FF7A18]'
+                        : 'bg-white/[0.04] border-white/[0.08] text-white/80 hover:text-white'
+                    }`}
+                  >
+                    {pct}%
+                  </button>
+                );
+              })}
+            </div>
+
+            {settings.capBand ? (
+              <div className="flex flex-col gap-2 rounded-xl bg-white/[0.03] border border-white/[0.06] p-3">
+                <p className="text-xs text-[#8B93A1] leading-relaxed">
+                  Khung hồng (Ngang 2:1) trượt lên xuống bên trong khung vuông cam (1:1). Khi phóng to hiện đủ ảnh vuông; khi thông báo thu nhỏ sẽ hiển thị đúng dải ngang 2:1 ở vị trí bạn chọn (0% = sát trên, 50% = giữa, 100% = sát dưới).
+                </p>
+                <CropSlider
+                  label="Trái"
+                  value={settings.capRx}
+                  min={0}
+                  max={100}
+                  onChange={(v) => updateSettings({ capRx: v })}
+                />
+                <CropSlider
+                  label="Trên"
+                  value={settings.capRy}
+                  min={0}
+                  max={100}
+                  onChange={(v) => updateSettings({ capRy: v })}
+                />
+                <CropSlider
+                  label="Rộng"
+                  value={settings.capRw}
+                  min={20}
+                  max={100}
+                  onChange={(v) => updateSettings({ capRw: v })}
+                />
+                <CropSlider
+                  label="Vị trí 2:1"
+                  value={settings.capBandPos ?? 50}
+                  min={0}
+                  max={100}
+                  onChange={(v) => updateSettings({ capBandPos: v })}
+                />
+              </div>
+            ) : (
+              <div className="flex flex-col gap-2 rounded-xl bg-white/[0.03] border border-white/[0.06] p-3">
+                <p className="text-xs font-semibold text-white">Ảnh vuông 1:1 (nửa giữa 2:1 tự cắt cho thông báo):</p>
+                <CropSlider
+                  label="Trái"
+                  value={settings.capX}
+                  min={0}
+                  max={100}
+                  onChange={(v) => updateSettings({ capX: v })}
+                />
+                <CropSlider
+                  label="Trên"
+                  value={settings.capY}
+                  min={0}
+                  max={100}
+                  onChange={(v) => updateSettings({ capY: v })}
+                />
+                <CropSlider
+                  label="Cỡ"
+                  value={settings.capS}
+                  min={20}
+                  max={100}
+                  onChange={(v) => updateSettings({ capS: v })}
+                />
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <GradBtn onClick={() => void startNativeCapture(Boolean(settings.capPkg), false)}>
+                <Play size={14} />
+                <span>Bắt đầu chụp</span>
+              </GradBtn>
+              {isNativeAndroid() && !a11ySupported && (
+                <SoftBtn onClick={() => void startProjectionCapture()}>
+                  <Camera size={15} />
+                  <span>Chụp thủ công (Android &lt;11)</span>
+                </SoftBtn>
+              )}
+              <SoftBtn onClick={() => triggerMockCapture()}>
+                <MonitorSmartphone size={15} />
+                <span>Thử chụp / Mẫu</span>
+              </SoftBtn>
+              <SoftBtn onClick={() => screenshotInputRef.current?.click()}>
+                <ImagePlus size={15} />
+                <span>Chọn ảnh mẫu</span>
+              </SoftBtn>
+              <SoftBtn onClick={stopCapture}>
+                <Square size={14} />
+                <span>Dừng</span>
+              </SoftBtn>
+            </div>
+            {capDiag && <p className="text-xs text-[#FF7A18]">{capDiag}</p>}
+            {nativeDiag && !capDiag.includes(nativeDiag) && (
+              <p className="text-[11px] text-[#8B93A1] font-mono-num">Chi tiết HUD: {nativeDiag}</p>
+            )}
+            {capPixelInfo && <p className="text-[11px] text-[#4CD964] font-mono-num">{capPixelInfo}</p>}
+
+            <div className="flex flex-col gap-3 pt-1">
+              <div className="flex items-center gap-4 text-[11px] text-[#8B93A1]">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-3 h-3 rounded-sm border-2 border-[#FF7A18]" />
+                  <span>Vuông 1:1 (Hiển thị Full)</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-3 h-2 rounded-sm border-2 border-[#FF3D81]" />
+                  <span>Ngang 2:1 (Thu nhỏ 1/2)</span>
+                </span>
+              </div>
+
+              <div className="flex flex-col sm:flex-row items-start gap-4">
+                <div className="relative w-full max-w-[220px] aspect-[9/16] rounded-xl overflow-hidden border border-white/15 bg-[#090C14] shrink-0">
+                  {capPreviewUrl ? (
+                    <img
+                      src={capPreviewUrl}
+                      alt="Capture preview"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <div className="w-full h-full flex flex-col items-center justify-center p-4 text-center gap-2 bg-[radial-gradient(circle_at_50%_30%,#1E293B,#090C14)]">
+                      <MonitorSmartphone size={26} className="text-[#8B93A1]/60" />
+                      <p className="text-[11px] text-[#8B93A1]">
+                        Khung canh vùng chụp 9:16. Bấm &quot;Thử chụp / Mẫu&quot; hoặc &quot;Bắt đầu chụp&quot; để xem ảnh trực tiếp.
                       </p>
-                      <img
-                        src={capArtUrl}
-                        alt="Square HUD crop"
-                        className="w-full max-w-[190px] aspect-square rounded-xl object-cover border border-[#FF7A18]/40"
-                      />
                     </div>
                   )}
-                  {(capBandUrl || capArtUrl) && (
-                    <div>
-                      <p className="text-[11px] text-[#FF3D81] font-semibold mb-1">
-                        Kiểu 2: Ngang 2:1 (Thu nhỏ 1/2)
-                      </p>
-                      <img
-                        src={capBandUrl || capArtUrl!}
-                        alt="Wide 2:1 band HUD crop"
-                        className="w-full max-w-[220px] aspect-[2/1] rounded-xl object-cover border border-[#FF3D81]/40 bg-[#090C14]"
-                      />
-                    </div>
+
+                  {settings.capBand ? (
+                    (() => {
+                      const sqW = Math.max(20, Math.min(100, settings.capRw));
+                      const sqH = sqW * (9 / 16);
+                      const sx = Math.max(0, Math.min(100 - sqW, settings.capRx));
+                      const sy = Math.max(0, Math.min(100 - sqH, settings.capRy));
+                      const bh = sqH / 2;
+                      const posFrac = Math.max(0, Math.min(100, settings.capBandPos ?? 50)) / 100;
+                      const by = sy + (sqH - bh) * posFrac;
+                      return (
+                        <>
+                          <div
+                            className="absolute border-[2.5px] border-[#FF7A18] bg-[#FF7A18]/10 pointer-events-none"
+                            style={{
+                              left: `${sx}%`,
+                              top: `${sy}%`,
+                              width: `${sqW}%`,
+                              height: `${sqH}%`,
+                            }}
+                          />
+                          <div
+                            className="absolute border-[2.5px] border-[#FF3D81] bg-[#FF3D81]/15 pointer-events-none"
+                            style={{
+                              left: `${sx}%`,
+                              top: `${by}%`,
+                              width: `${sqW}%`,
+                              height: `${bh}%`,
+                            }}
+                          />
+                        </>
+                      );
+                    })()
+                  ) : (
+                    (() => {
+                      const sqW = settings.capS;
+                      const sqH = sqW * (9 / 16);
+                      const sx = Math.max(0, Math.min(100 - sqW, settings.capX));
+                      const sy = Math.max(0, Math.min(100 - sqH, settings.capY));
+                      const bh = sqH / 2;
+                      const by = sy + sqH / 4;
+                      return (
+                        <>
+                          <div
+                            className="absolute border-[2.5px] border-[#FF7A18] bg-[#FF7A18]/10 pointer-events-none"
+                            style={{
+                              left: `${sx}%`,
+                              top: `${sy}%`,
+                              width: `${sqW}%`,
+                              height: `${sqH}%`,
+                            }}
+                          />
+                          <div
+                            className="absolute border-[2.5px] border-[#FF3D81] bg-[#FF3D81]/15 pointer-events-none"
+                            style={{
+                              left: `${sx}%`,
+                              top: `${by}%`,
+                              width: `${sqW}%`,
+                              height: `${bh}%`,
+                            }}
+                          />
+                        </>
+                      );
+                    })()
                   )}
                 </div>
-              )}
+
+                {(capArtUrl || capBandUrl) && (
+                  <div className="flex-1 w-full grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {capArtUrl && (
+                      <div>
+                        <p className="text-[11px] text-[#FF7A18] font-semibold mb-1">
+                          Kiểu 1: Vuông 1:1 (Hiển thị Full)
+                        </p>
+                        <img
+                          src={capArtUrl}
+                          alt="Square HUD crop"
+                          className="w-full max-w-[190px] aspect-square rounded-xl object-cover border border-[#FF7A18]/40"
+                        />
+                      </div>
+                    )}
+                    {(capBandUrl || capArtUrl) && (
+                      <div>
+                        <p className="text-[11px] text-[#FF3D81] font-semibold mb-1">
+                          Kiểu 2: Ngang 2:1 (Thu nhỏ 1/2)
+                        </p>
+                        <img
+                          src={capBandUrl || capArtUrl!}
+                          alt="Wide 2:1 band HUD crop"
+                          className="w-full max-w-[220px] aspect-[2/1] rounded-xl object-cover border border-[#FF3D81]/40 bg-[#090C14]"
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
-          </div>
-        </CSection>
+          </SubAccordion>
 
-        <CSection
-          title="Dữ liệu Waze Mod / Wyn Mod & AI khoảng cách 70mai A500S"
-          icon={<ShieldCheck size={18} />}
-        >
-          <p className="text-xs text-[#8B93A1] leading-relaxed">
-            Đọc trực tiếp tốc độ, giới hạn tốc độ &amp; biển báo từ Waze Mod / Wyn Mod (chuẩn Morphee) để gắn lên ảnh bìa Android Auto — và đo khoảng cách xe cùng làn offline qua Wi-Fi camera hành trình 70mai A500S theo Luật giao thông VN (TT 38/2024: 60→35m, 80→55m, 100→70m, &gt;100→100m).
-          </p>
-
-          <div className="flex flex-col gap-2 rounded-xl bg-white/[0.03] border border-white/[0.07] p-3">
-            <p className="text-xs font-semibold text-white">1. Nguồn chia sẻ giao thông (Waze Mod / Wyn Mod)</p>
+          <SubAccordion
+            title="Chia sẻ dữ liệu giao thông (Waze Mod / Wyn Mod)"
+            icon={<ShieldCheck size={16} />}
+            badge={
+              telemetryStatus.trafficConnected
+                ? telemetryStatus.trafficSource === 'wyn'
+                  ? 'Wyn Mod OK'
+                  : 'Waze Mod OK'
+                : (settings.trafficMode ?? 'off') !== 'off'
+                  ? settings.trafficMode
+                  : undefined
+            }
+            badgeTone={telemetryStatus.trafficConnected ? 'green' : 'amber'}
+          >
+            <p className="text-xs text-[#8B93A1] leading-relaxed">
+              Đọc trực tiếp tốc độ, giới hạn tốc độ &amp; biển báo từ Waze Mod / Wyn Mod (chuẩn Morphee) để vẽ ảnh bìa thuần dữ liệu hoặc ghép đè thêm lên ảnh chụp Datmap trên Android Auto.
+            </p>
             <div className="flex flex-wrap items-center gap-2">
               {(
                 [
@@ -670,11 +827,25 @@ export const SettingsScreen: React.FC = () => {
                   : ''}
               </p>
             )}
-          </div>
+          </SubAccordion>
 
-          <div className="flex flex-col gap-2.5 rounded-xl bg-white/[0.03] border border-white/[0.07] p-3">
+          <SubAccordion
+            title="Camera 70mai A500S & Cảnh báo khoảng cách (ADAS)"
+            icon={<Camera size={16} />}
+            badge={
+              settings.adasEnabled
+                ? telemetryStatus.adasStreaming
+                  ? 'Đang quét AI'
+                  : 'Đang chờ Wi-Fi'
+                : undefined
+            }
+            badgeTone={telemetryStatus.adasStreaming ? 'green' : 'amber'}
+          >
+            <p className="text-xs text-[#8B93A1] leading-relaxed">
+              Đo khoảng cách xe cùng làn offline qua Wi-Fi 70mai A500S theo Luật giao thông VN (TT 38/2024: 60→35m, 80→55m, 100→70m, &gt;100→100m). Dùng với Android Auto cắm cáp để tránh xung đột Wi-Fi.
+            </p>
             <CheckRow
-              text="2. Bật AI đo khoảng cách xe cùng làn qua Wi-Fi camera 70mai A500S (tắt cần dùng Android Auto cắm cáp để tránh xung đột Wi-Fi)"
+              text="Bật AI đo khoảng cách xe cùng làn qua Wi-Fi camera 70mai A500S"
               checked={Boolean(settings.adasEnabled)}
               onChange={(v) => updateSettings({ adasEnabled: v })}
             />
@@ -773,112 +944,7 @@ export const SettingsScreen: React.FC = () => {
                 className="w-full max-w-[320px] aspect-video rounded-xl object-cover border border-white/15 bg-[#090C14]"
               />
             )}
-          </div>
-        </CSection>
-
-        <CSection title="Radio online" icon={<Radio size={18} />}>
-          <p className="text-xs text-[#8B93A1]">Mỗi dòng: Tên|URL</p>
-          <textarea
-            rows={4}
-            value={streamsText}
-            onChange={(e) => {
-              setStreamsText(e.target.value);
-              setStreamSavedMsg('');
-            }}
-            className="w-full rounded-xl bg-white/[0.04] border border-white/[0.1] p-3 text-sm text-white font-mono-num focus:border-[#FF7A18] focus:outline-none"
-          />
-          <div className="flex items-center gap-3">
-            <SoftBtn
-              onClick={() => {
-                updateSettings({ streams: streamsText });
-                setStreamSavedMsg('Đã lưu danh sách radio.');
-              }}
-            >
-              <Save size={15} />
-              <span>Lưu radio</span>
-            </SoftBtn>
-            {streamSavedMsg && <span className="text-xs text-[#FF7A18]">{streamSavedMsg}</span>}
-          </div>
-        </CSection>
-
-        <CSection
-          title="Nâng cao (quyền truy cập, lời bài hát)"
-          icon={<SlidersHorizontal size={18} />}
-        >
-          <p className="font-semibold text-sm text-white">Nguồn nhạc trên thiết bị</p>
-          <div className="flex flex-wrap items-center gap-2">
-            <GradBtn
-              onClick={async () => {
-                const handled = await pickNativeFolder();
-                if (!handled) folderInputRef.current?.click();
-              }}
-            >
-              <FolderPlus size={15} />
-              <span>Chọn thư mục nhạc</span>
-            </GradBtn>
-            <SoftBtn onClick={() => fileInputRef.current?.click()}>
-              <FileAudio size={15} />
-              <span>Thêm file nhạc</span>
-            </SoftBtn>
-          </div>
-          <div className="flex items-start gap-2 text-[13px] text-[#4CD964]">
-            <Check size={16} className="shrink-0 mt-0.5" />
-            <span>
-              Trình duyệt hỗ trợ đọc &amp; ghi tag ID3v2 vào file MP3 (lưu trong IndexedDB hoặc tải về)
-            </span>
-          </div>
-
-          <p className="font-semibold text-sm text-white pt-2">Chất lượng tải nhạc online (chỉ âm thanh)</p>
-          <div className="flex flex-wrap items-center gap-2">
-            {(
-              [
-                { id: '320', label: '320kbps' },
-                { id: '128', label: '128kbps' },
-                { id: 'best', label: 'Cao nhất (M4A/MP3)' },
-              ] as Array<{ id: DownloadQuality; label: string }>
-            ).map((qOpt) => {
-              const active = (settings.dlQuality || '320') === qOpt.id;
-              return (
-                <button
-                  key={qOpt.id}
-                  type="button"
-                  onClick={() => updateSettings({ dlQuality: qOpt.id })}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-[#FF7A18]/20 border-[#FF7A18]/50 text-[#FF7A18]'
-                      : 'bg-white/[0.04] border-white/[0.08] text-white/80 hover:text-white'
-                  }`}
-                >
-                  {qOpt.label}
-                </button>
-              );
-            })}
-          </div>
-
-          <p className="font-semibold text-sm text-white pt-2">Lời bài hát</p>
-          <CheckRow
-            text="Tìm thêm trên Kugeci và Lyricsify khi chạy đề xuất trong Kiểm tra tag"
-            checked={settings.webSrc}
-            onChange={(v) => updateSettings({ webSrc: v })}
-          />
-          <p className="text-xs text-[#8B93A1]">
-            DeepSeek: thêm phiên âm pinyin và bản dịch tiếng Việt cho lời tiếng Trung
-          </p>
-          <input
-            type="password"
-            value={settings.deepseekKey}
-            onChange={(e) => updateSettings({ deepseekKey: e.target.value.trim() })}
-            placeholder="DeepSeek API key"
-            className="w-full rounded-xl bg-white/[0.04] border border-white/[0.1] px-3.5 py-2.5 text-sm text-white focus:border-[#FF7A18] focus:outline-none"
-          />
-          <CheckRow
-            text="Tự gửi DeepSeek khi dán lời tiếng Trung"
-            checked={settings.dsAuto}
-            onChange={(v) => updateSettings({ dsAuto: v })}
-          />
-          <p className="text-[11px] text-[#8B93A1]">
-            Lời bài hát được gửi tới máy chủ DeepSeek và tính phí theo tài khoản của bạn.
-          </p>
+          </SubAccordion>
         </CSection>
 
         <CSection title="Giới thiệu ứng dụng (About)" icon={<Info size={18} />}>
