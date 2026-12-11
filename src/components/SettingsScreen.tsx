@@ -88,12 +88,18 @@ export const SettingsScreen: React.FC = () => {
     triggerMockCapture,
     stopCapture,
     quitApp,
+    telemetryStatus,
+    requestTrafficAccess,
+    pairA500s,
+    refreshTelemetryStatus,
     topChromeCollapsed,
     handleListScroll,
   } = useMusic();
 
   const [streamsText, setStreamsText] = useState(settings.streams);
   const [streamSavedMsg, setStreamSavedMsg] = useState('');
+  const [pairMsg, setPairMsg] = useState('');
+  const [pairingCam, setPairingCam] = useState(false);
   const [pickingApp, setPickingApp] = useState(false);
   const [loadingApps, setLoadingApps] = useState(false);
   const [appSearch, setAppSearch] = useState('');
@@ -134,9 +140,14 @@ export const SettingsScreen: React.FC = () => {
         .catch(() => {});
     };
     refreshStatus();
-    window.addEventListener('focus', refreshStatus);
-    return () => window.removeEventListener('focus', refreshStatus);
-  }, [capRunning, settings.capPrivate]);
+    void refreshTelemetryStatus();
+    const onFocus = () => {
+      refreshStatus();
+      void refreshTelemetryStatus();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [capRunning, settings.capPrivate, refreshTelemetryStatus]);
 
   const openAppPicker = async () => {
     setPickingApp(true);
@@ -598,6 +609,170 @@ export const SettingsScreen: React.FC = () => {
                 </div>
               )}
             </div>
+          </div>
+        </CSection>
+
+        <CSection
+          title="Dữ liệu Waze Mod / Wyn Mod & AI khoảng cách 70mai A500S"
+          icon={<ShieldCheck size={18} />}
+        >
+          <p className="text-xs text-[#8B93A1] leading-relaxed">
+            Đọc trực tiếp tốc độ, giới hạn tốc độ &amp; biển báo từ Waze Mod / Wyn Mod (chuẩn Morphee) để gắn lên ảnh bìa Android Auto — và đo khoảng cách xe cùng làn offline qua Wi-Fi camera hành trình 70mai A500S theo Luật giao thông VN (TT 38/2024: 60→35m, 80→55m, 100→70m, &gt;100→100m).
+          </p>
+
+          <div className="flex flex-col gap-2 rounded-xl bg-white/[0.03] border border-white/[0.07] p-3">
+            <p className="text-xs font-semibold text-white">1. Nguồn chia sẻ giao thông (Waze Mod / Wyn Mod)</p>
+            <div className="flex flex-wrap items-center gap-2">
+              {(
+                [
+                  ['off', 'Tắt'],
+                  ['auto', 'Tự động (Waze/Wyn)'],
+                  ['waze', 'Waze Mod'],
+                  ['wyn', 'Wyn Mod'],
+                ] as const
+              ).map(([val, label]) => (
+                <Pill
+                  key={val}
+                  text={label}
+                  selected={(settings.trafficMode ?? 'off') === val}
+                  onClick={() => updateSettings({ trafficMode: val })}
+                />
+              ))}
+            </div>
+            <CheckRow
+              text="Tự vẽ ảnh bìa HUD thuần dữ liệu khi không bật chụp màn hình app tốc độ (giữ nguyên khi ghép đè nếu đang chụp Datmap)"
+              checked={settings.trafficStandaloneArt !== false}
+              onChange={(v) => updateSettings({ trafficStandaloneArt: v })}
+            />
+            <div className="flex flex-wrap items-center gap-2">
+              <SoftBtn onClick={() => void requestTrafficAccess('waze')}>
+                <KeyRound size={14} className="text-[#FF7A18]" />
+                <span>Cấp quyền Waze Mod</span>
+              </SoftBtn>
+              <SoftBtn onClick={() => void requestTrafficAccess('wyn')}>
+                <KeyRound size={14} className="text-[#4CD964]" />
+                <span>Cấp quyền Wyn Mod</span>
+              </SoftBtn>
+            </div>
+            {telemetryStatus.trafficStatus && (
+              <p
+                className={`text-[11px] font-mono-num ${
+                  telemetryStatus.trafficAccessNeeded
+                    ? 'text-[#FF3D81]'
+                    : telemetryStatus.trafficConnected
+                      ? 'text-[#4CD964]'
+                      : 'text-[#8B93A1]'
+                }`}
+              >
+                {telemetryStatus.trafficStatus}
+                {telemetryStatus.alertLabel
+                  ? ` · ${telemetryStatus.alertLabel}${telemetryStatus.alertDistanceM && telemetryStatus.alertDistanceM >= 0 ? ` (${telemetryStatus.alertDistanceM}m)` : ''}`
+                  : ''}
+              </p>
+            )}
+          </div>
+
+          <div className="flex flex-col gap-2.5 rounded-xl bg-white/[0.03] border border-white/[0.07] p-3">
+            <CheckRow
+              text="2. Bật AI đo khoảng cách xe cùng làn qua Wi-Fi camera 70mai A500S (tắt cần dùng Android Auto cắm cáp để tránh xung đột Wi-Fi)"
+              checked={Boolean(settings.adasEnabled)}
+              onChange={(v) => updateSettings({ adasEnabled: v })}
+            />
+            <CheckRow
+              text="Phát âm cảnh báo ngắn khi khoảng cách nhỏ hơn mức tối thiểu theo luật"
+              checked={settings.adasVoiceAlert !== false}
+              onChange={(v) => updateSettings({ adasVoiceAlert: v })}
+            />
+            <p className="text-xs text-[#8B93A1]">Cách tính khoảng cách an toàn tối thiểu:</p>
+            <div className="flex flex-wrap items-center gap-2">
+              {(
+                [
+                  ['law_max', 'Luật VN (MAX tốc độ/biển)'],
+                  ['law_speed', 'Luật VN (theo tốc độ xe)'],
+                  ['ttc_2s', 'Quy tắc 2 giây'],
+                ] as const
+              ).map(([val, label]) => (
+                <Pill
+                  key={val}
+                  text={label}
+                  selected={(settings.adasRule ?? 'law_max') === val}
+                  onClick={() => updateSettings({ adasRule: val })}
+                />
+              ))}
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <label className="text-[11px] text-[#8B93A1]">Địa chỉ RTSP camera 70mai A500S:</label>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={settings.adasRtspUrl || 'rtsp://192.168.0.1:554/livestream/12'}
+                  onChange={(e) => updateSettings({ adasRtspUrl: e.target.value })}
+                  className="flex-1 min-w-[210px] rounded-xl bg-white/[0.05] border border-white/[0.1] px-3 py-2 text-xs text-white font-mono-num focus:border-[#FF7A18] focus:outline-none"
+                />
+                <SoftBtn
+                  onClick={() => {
+                    if (pairingCam) return;
+                    setPairingCam(true);
+                    setPairMsg('Đang gửi yêu cầu ghép nối tới 192.168.0.1 (nếu cam hỏi hãy bấm nút trên A500S)...');
+                    void pairA500s().then((res) => {
+                      setPairingCam(false);
+                      setPairMsg(res.message);
+                    });
+                  }}
+                >
+                  <Camera size={14} className="text-[#FF7A18]" />
+                  <span>{pairingCam ? 'Đang ghép nối...' : 'Ghép nối A500S'}</span>
+                </SoftBtn>
+              </div>
+              {pairMsg && <p className="text-[11px] text-[#FF7A18]">{pairMsg}</p>}
+            </div>
+
+            <div className="flex flex-col gap-2 pt-1">
+              <CropSlider
+                label="Hệ số m"
+                value={settings.adasDistanceScale ?? 100}
+                min={60}
+                max={150}
+                onChange={(v) => updateSettings({ adasDistanceScale: v })}
+              />
+              <CropSlider
+                label="Tâm làn"
+                value={settings.adasLaneCenterX ?? 50}
+                min={30}
+                max={70}
+                onChange={(v) => updateSettings({ adasLaneCenterX: v })}
+              />
+              <CropSlider
+                label="Rộng làn"
+                value={settings.adasLaneWidthScale ?? 100}
+                min={60}
+                max={150}
+                onChange={(v) => updateSettings({ adasLaneWidthScale: v })}
+              />
+            </div>
+
+            {telemetryStatus.adasStatus && (
+              <p
+                className={`text-[11px] font-mono-num ${
+                  telemetryStatus.adasLevel === 3
+                    ? 'text-[#FF3D81]'
+                    : telemetryStatus.adasLevel === 2
+                      ? 'text-[#FFCC00]'
+                      : telemetryStatus.adasStreaming
+                        ? 'text-[#4CD964]'
+                        : 'text-[#8B93A1]'
+                }`}
+              >
+                {telemetryStatus.adasStatus}
+              </p>
+            )}
+            {telemetryStatus.adasPreviewDataUrl && (
+              <img
+                src={telemetryStatus.adasPreviewDataUrl}
+                alt="70mai A500S AI lane preview"
+                className="w-full max-w-[320px] aspect-video rounded-xl object-cover border border-white/15 bg-[#090C14]"
+              />
+            )}
           </div>
         </CSection>
 

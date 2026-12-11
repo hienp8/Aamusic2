@@ -38,13 +38,17 @@ public class ScreenCapturePlugin extends Plugin {
     public void load() {
         super.load();
         AutoBridge.get().init(getContext());
+        HudTelemetryHub.get(getContext()).ensureInitialized();
         HudCaptureManager.get(getContext()).setFrameListener(payload -> notifyListeners("captureFrame", payload));
+        HudTelemetryHub.get(getContext()).setUiListener(payload -> notifyListeners("telemetryStatus", payload));
     }
 
     @Override
     protected void handleOnDestroy() {
         // Detach UI frame listener without killing background HUD capture while Android Auto is active
         HudCaptureManager.get(getContext()).setFrameListener(null);
+        HudTelemetryHub.get(getContext()).setUiListener(null);
+        AdasA500sManager.get(getContext()).setEmitPreview(false);
         workerPool.shutdownNow();
         super.handleOnDestroy();
     }
@@ -270,6 +274,66 @@ public class ScreenCapturePlugin extends Plugin {
         HudCaptureManager.get(getContext()).stopAndKillTargetApp(() -> {
             JSObject ret = new JSObject();
             ret.put("stopped", true);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void configureTelemetry(PluginCall call) {
+        Context ctx = getContext();
+        HudTelemetryHub hub = HudTelemetryHub.get(ctx);
+        hub.ensureInitialized();
+
+        String trafficMode = call.getString("trafficMode", "off");
+        Boolean standaloneArt = call.getBoolean("standaloneArt", true);
+        boolean adasEnabled = Boolean.TRUE.equals(call.getBoolean("adasEnabled"));
+        String rtspUrl = call.getString("adasRtspUrl", "");
+        String adasRule = call.getString("adasRule", "law_max");
+        Double distScale = call.getDouble("adasDistanceScale", 1.0);
+        Double laneCenter = call.getDouble("adasLaneCenterX", 0.5);
+        Double laneWidth = call.getDouble("adasLaneWidthScale", 1.0);
+        boolean voiceAlert = !Boolean.FALSE.equals(call.getBoolean("adasVoiceAlert", true));
+        boolean emitPreview = Boolean.TRUE.equals(call.getBoolean("emitPreview", false));
+
+        hub.setStandaloneArtEnabled(standaloneArt == null || standaloneArt);
+        TrafficShareManager.get(ctx).setSourceMode(trafficMode);
+        AdasA500sManager adas = AdasA500sManager.get(ctx);
+        adas.setEmitPreview(emitPreview);
+        adas.configure(
+                adasEnabled,
+                rtspUrl,
+                adasRule,
+                distScale != null ? distScale : 1.0,
+                laneCenter != null ? laneCenter : 0.5,
+                laneWidth != null ? laneWidth : 1.0,
+                voiceAlert
+        );
+
+        call.resolve(hub.buildStatusObject(true));
+    }
+
+    @PluginMethod
+    public void getTelemetryStatus(PluginCall call) {
+        HudTelemetryHub hub = HudTelemetryHub.get(getContext());
+        hub.ensureInitialized();
+        call.resolve(hub.buildStatusObject(true));
+    }
+
+    @PluginMethod
+    public void requestTrafficAccess(PluginCall call) {
+        String source = call.getString("source", "waze");
+        boolean ok = TrafficShareManager.get(getContext()).requestAccess(getActivity(), source);
+        JSObject ret = new JSObject();
+        ret.put("opened", ok);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void pairA500s(PluginCall call) {
+        AdasA500sManager.get(getContext()).pairA500sAsync((ok, message) -> {
+            JSObject ret = new JSObject();
+            ret.put("ok", ok);
+            ret.put("message", message);
             call.resolve(ret);
         });
     }

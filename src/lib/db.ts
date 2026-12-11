@@ -224,6 +224,15 @@ export const DEFAULT_SETTINGS: AppSettings = {
   capRy: 14,
   capRw: 70,
   capBandPos: 50,
+  trafficMode: 'off',
+  trafficStandaloneArt: true,
+  adasEnabled: false,
+  adasRtspUrl: 'rtsp://192.168.0.1:554/livestream/12',
+  adasRule: 'law_max',
+  adasDistanceScale: 100,
+  adasLaneCenterX: 50,
+  adasLaneWidthScale: 100,
+  adasVoiceAlert: true,
 };
 
 export const prefsStore = {

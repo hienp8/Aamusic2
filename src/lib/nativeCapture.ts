@@ -36,6 +36,42 @@ export interface CaptureFrameEvent {
   message?: string;
 }
 
+export interface TelemetryConfigInput {
+  trafficMode: 'off' | 'auto' | 'waze' | 'wyn';
+  standaloneArt: boolean;
+  adasEnabled: boolean;
+  adasRtspUrl: string;
+  adasRule: 'law_max' | 'law_speed' | 'ttc_2s';
+  adasDistanceScale: number;
+  adasLaneCenterX: number;
+  adasLaneWidthScale: number;
+  adasVoiceAlert: boolean;
+  emitPreview?: boolean;
+}
+
+export interface TelemetryStatusEvent {
+  trafficMode?: string;
+  trafficConnected?: boolean;
+  trafficAccessNeeded?: boolean;
+  trafficSource?: string;
+  trafficStatus?: string;
+  speedKmh?: number;
+  speedLimitKmh?: number;
+  overspeed?: boolean;
+  alertLabel?: string;
+  alertDistanceM?: number;
+  adasEnabled?: boolean;
+  adasStreaming?: boolean;
+  adasDetectorReady?: boolean;
+  adasDistanceM?: number;
+  adasMinimumM?: number;
+  adasLevel?: number;
+  adasStatus?: string;
+  adasRtspUrl?: string;
+  adasPreviewDataUrl?: string;
+  standaloneArt?: boolean;
+}
+
 export interface ScreenCapturePluginInterface {
   getInstalledApps(): Promise<{ apps: InstalledAppInfo[] }>;
   checkRoot(): Promise<{ granted: boolean; detail: string }>;
@@ -68,9 +104,17 @@ export interface ScreenCapturePluginInterface {
   captureOnce(opts: CaptureConfigInput): Promise<CaptureFrameEvent>;
   updateConfig(opts: CaptureConfigInput): Promise<CaptureFrameEvent>;
   stopCapture(): Promise<{ stopped: boolean }>;
+  configureTelemetry(opts: TelemetryConfigInput): Promise<TelemetryStatusEvent>;
+  getTelemetryStatus(): Promise<TelemetryStatusEvent>;
+  requestTrafficAccess(opts: { source: 'waze' | 'wyn' }): Promise<{ opened: boolean }>;
+  pairA500s(): Promise<{ ok: boolean; message: string }>;
   addListener(
     eventName: 'captureFrame',
     listenerFunc: (event: CaptureFrameEvent) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'telemetryStatus',
+    listenerFunc: (event: TelemetryStatusEvent) => void
   ): Promise<PluginListenerHandle>;
 }
 

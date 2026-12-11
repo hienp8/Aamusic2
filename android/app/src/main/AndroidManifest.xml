@@ -92,15 +92,34 @@
     </application>
 
     <queries>
+        <package android:name="com.waze" />
+        <package android:name="com.wynauto.wyn" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="com.wazemod.api.action.BIND" />
+        </intent>
+        <intent>
+            <action android:name="com.wazemod.api.action.REQUEST_ACCESS" />
+        </intent>
+        <intent>
+            <action android:name="com.wynauto.wyn.sharealerts.BIND" />
+        </intent>
+        <intent>
+            <action android:name="com.wynauto.wyn.sharealerts.REQUEST_ACCESS" />
         </intent>
     </queries>
 
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />

@@ -112,6 +112,9 @@ export interface TagEditEntry {
 
 export type DownloadQuality = '320' | '128' | 'best';
 
+export type TrafficSourceMode = 'off' | 'auto' | 'waze' | 'wyn';
+export type AdasRuleMode = 'law_max' | 'law_speed' | 'ttc_2s';
+
 export interface AppSettings {
   lockLyrics: boolean;
   notifPinyin: boolean;
@@ -134,4 +137,13 @@ export interface AppSettings {
   capRy: number;
   capRw: number;
   capBandPos: number;
+  trafficMode: TrafficSourceMode;
+  trafficStandaloneArt: boolean;
+  adasEnabled: boolean;
+  adasRtspUrl: string;
+  adasRule: AdasRuleMode;
+  adasDistanceScale: number;
+  adasLaneCenterX: number;
+  adasLaneWidthScale: number;
+  adasVoiceAlert: boolean;
 }

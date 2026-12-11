@@ -18,7 +18,12 @@ import { extractDominantTint, probeAudioDuration, readAudioTags, writeId3ToMp3Bl
 import { Lrc, guessFromPath, hasHan, missingTagsOf, sanitizeAudioFileBase, splitViCnTag, toTitleCaseWords } from '../lib/lrc';
 import { AndroidAuto, type AndroidAutoActionEvent } from '../lib/nativeAuto';
 import { LocalMusic, base64ToBytes, bytesToBase64, isNativeAndroid, type NativeScannedSong } from '../lib/nativeMusic';
-import { ScreenCapture, type CaptureConfigInput, type InstalledAppInfo } from '../lib/nativeCapture';
+import {
+  ScreenCapture,
+  type CaptureConfigInput,
+  type InstalledAppInfo,
+  type TelemetryStatusEvent,
+} from '../lib/nativeCapture';
 import { Net } from '../lib/net';
 import { ensurePinyinInLyrics, isPinyinLine, zhToPinyinLine } from '../lib/pinyinLyrics';
 import {
@@ -195,6 +200,10 @@ interface MusicContextValue {
   startProjectionCapture: () => Promise<void>;
   triggerMockCapture: (customImageUrl?: string) => void;
   stopCapture: () => void;
+  telemetryStatus: TelemetryStatusEvent;
+  requestTrafficAccess: (source: 'waze' | 'wyn') => Promise<void>;
+  pairA500s: () => Promise<{ ok: boolean; message: string }>;
+  refreshTelemetryStatus: () => Promise<void>;
 }
 
 const MusicContext = createContext<MusicContextValue | null>(null);
@@ -437,6 +446,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [capRunning, setCapRunning] = useState(false);
   const [capPixelInfo, setCapPixelInfo] = useState('');
   const [installedApps, setInstalledApps] = useState<InstalledAppInfo[]>([]);
+  const [telemetryStatus, setTelemetryStatus] = useState<TelemetryStatusEvent>({});
   const [capDiag, setCapDiag] = useState(
     isNativeAndroid()
       ? 'Chụp hình HUD: tự động bật khi kết nối Android Auto'
@@ -2803,7 +2813,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     []
   );
 
-  // Listen for native Android capture frames
+  // Listen for native Android capture frames & telemetry updates
   useEffect(() => {
     if (!isNativeAndroid()) return;
     const subPromise = ScreenCapture.addListener('captureFrame', (ev) => {
@@ -2819,10 +2829,72 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         );
       }
     });
+    const telPromise = ScreenCapture.addListener('telemetryStatus', (st) => {
+      setTelemetryStatus(st || {});
+    });
     return () => {
       void subPromise.then((h) => h.remove());
+      void telPromise.then((h) => h.remove());
     };
   }, []);
+
+  const refreshTelemetryStatus = useCallback(async () => {
+    if (!isNativeAndroid()) return;
+    try {
+      const st = await ScreenCapture.getTelemetryStatus();
+      setTelemetryStatus(st || {});
+    } catch {
+    }
+  }, []);
+
+  const requestTrafficAccess = useCallback(async (source: 'waze' | 'wyn') => {
+    if (!isNativeAndroid()) return;
+    try {
+      await ScreenCapture.requestTrafficAccess({ source });
+    } catch {
+    }
+  }, []);
+
+  const pairA500s = useCallback(async () => {
+    if (!isNativeAndroid()) {
+      return { ok: false, message: 'Tính năng kết nối 70mai A500S chỉ chạy trên Android.' };
+    }
+    try {
+      return await ScreenCapture.pairA500s();
+    } catch {
+      return { ok: false, message: 'Không gọi được mô-đun kết nối 70mai A500S.' };
+    }
+  }, []);
+
+  // Push Waze/Wyn share + 70mai A500S ADAS configuration to native bridge
+  useEffect(() => {
+    if (!isNativeAndroid()) return;
+    void ScreenCapture.configureTelemetry({
+      trafficMode: settings.trafficMode ?? 'off',
+      standaloneArt: settings.trafficStandaloneArt !== false,
+      adasEnabled: Boolean(settings.adasEnabled),
+      adasRtspUrl: settings.adasRtspUrl || 'rtsp://192.168.0.1:554/livestream/12',
+      adasRule: settings.adasRule ?? 'law_max',
+      adasDistanceScale: (settings.adasDistanceScale ?? 100) / 100,
+      adasLaneCenterX: (settings.adasLaneCenterX ?? 50) / 100,
+      adasLaneWidthScale: (settings.adasLaneWidthScale ?? 100) / 100,
+      adasVoiceAlert: settings.adasVoiceAlert !== false,
+      emitPreview: screen === 3 && Boolean(settings.adasEnabled),
+    })
+      .then((st) => setTelemetryStatus(st || {}))
+      .catch(() => {});
+  }, [
+    screen,
+    settings.trafficMode,
+    settings.trafficStandaloneArt,
+    settings.adasEnabled,
+    settings.adasRtspUrl,
+    settings.adasRule,
+    settings.adasDistanceScale,
+    settings.adasLaneCenterX,
+    settings.adasLaneWidthScale,
+    settings.adasVoiceAlert,
+  ]);
 
   const loadInstalledApps = useCallback(async (): Promise<InstalledAppInfo[]> => {
     const defaults: InstalledAppInfo[] = [
@@ -3848,6 +3920,10 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     startProjectionCapture,
     triggerMockCapture,
     stopCapture,
+    telemetryStatus,
+    requestTrafficAccess,
+    pairA500s,
+    refreshTelemetryStatus,
   };
 
   return <MusicContext.Provider value={value}>{children}</MusicContext.Provider>;
