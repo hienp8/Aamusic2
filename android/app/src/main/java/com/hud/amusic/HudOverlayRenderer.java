@@ -66,30 +66,72 @@ public final class HudOverlayRenderer {
     }
 
     /**
-     * Renders standalone dark HUD card (512..640px) from Waze/Wyn + 70mai A500S telemetry
-     * without requiring any external app screen capture.
+     * Renders 1:1 square & 2:1 band HUD artwork by compositing Waze/Wyn/A500S telemetry
+     * cleanly onto the playing track's original album cover artwork (Cách 1).
      */
     public static byte[][] renderStandaloneCardJpegs(Context ctx, int sizePx) {
         int sqSize = Math.max(512, Math.min(800, sizePx));
         int bandW = sqSize;
         int bandH = sqSize / 2;
 
-        TrafficShareManager trMgr = TrafficShareManager.get(ctx);
-        TrafficShareManager.TrafficSnapshot tr = trMgr.getSnapshotCopy();
-        Bitmap alertIcon = trMgr.getAlertIconBitmapCopy();
-        AdasA500sManager.AdasSnapshot ad = AdasA500sManager.get(ctx).getSnapshotCopy();
+        Bitmap origCover = AutoBridge.get().getOriginalCoverBitmapCopy();
+        try {
+            Bitmap sqBmp = buildCoverCanvas(origCover, sqSize, sqSize);
+            drawBottomScrim(sqBmp, 0.34f);
+            drawOverlayOnBitmap(ctx, sqBmp);
+            byte[] sqBytes = toJpeg(sqBmp, 93);
+            sqBmp.recycle();
 
-        Bitmap sqBmp = Bitmap.createBitmap(sqSize, sqSize, Bitmap.Config.ARGB_8888);
-        drawStandaloneSquare(new Canvas(sqBmp), sqSize, sqSize, tr, alertIcon, ad);
-        byte[] sqBytes = toJpeg(sqBmp, 93);
-        sqBmp.recycle();
+            Bitmap bandBmp = buildCoverCanvas(origCover, bandW, bandH);
+            drawBottomScrim(bandBmp, 0.45f);
+            drawOverlayOnBitmap(ctx, bandBmp);
+            byte[] bandBytes = toJpeg(bandBmp, 91);
+            bandBmp.recycle();
 
-        Bitmap bandBmp = Bitmap.createBitmap(bandW, bandH, Bitmap.Config.ARGB_8888);
-        drawStandaloneBand(new Canvas(bandBmp), bandW, bandH, tr, alertIcon, ad);
-        byte[] bandBytes = toJpeg(bandBmp, 91);
-        bandBmp.recycle();
+            return new byte[][]{sqBytes, bandBytes};
+        } finally {
+            if (origCover != null && !origCover.isRecycled()) {
+                origCover.recycle();
+            }
+        }
+    }
 
-        return new byte[][]{sqBytes, bandBytes};
+    private static Bitmap buildCoverCanvas(Bitmap orig, int outW, int outH) {
+        Bitmap dst = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(dst);
+        if (orig != null && !orig.isRecycled() && orig.getWidth() > 0 && orig.getHeight() > 0) {
+            float srcW = orig.getWidth();
+            float srcH = orig.getHeight();
+            float scale = Math.max(outW / srcW, outH / srcH);
+            float drawW = srcW * scale;
+            float drawH = srcH * scale;
+            float left = (outW - drawW) / 2f;
+            float top = (outH - drawH) / 2f;
+            RectF dstRect = new RectF(left, top, left + drawW, top + drawH);
+            Paint p = new Paint(Paint.FILTER_BITMAP_FLAG);
+            c.drawBitmap(orig, null, dstRect, p);
+        } else {
+            Paint bg = new Paint();
+            bg.setShader(new android.graphics.LinearGradient(
+                    0f, 0f, outW, outH,
+                    Color.rgb(22, 27, 42), Color.rgb(10, 12, 18),
+                    android.graphics.Shader.TileMode.CLAMP));
+            c.drawRect(0f, 0f, outW, outH, bg);
+        }
+        return dst;
+    }
+
+    private static void drawBottomScrim(Bitmap bmp, float heightFrac) {
+        Canvas c = new Canvas(bmp);
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        float topY = h * (1f - Math.max(0.15f, Math.min(0.65f, heightFrac)));
+        Paint p = new Paint();
+        p.setShader(new android.graphics.LinearGradient(
+                0f, topY, 0f, h,
+                Color.TRANSPARENT, Color.argb(175, 8, 10, 16),
+                android.graphics.Shader.TileMode.CLAMP));
+        c.drawRect(0f, topY, w, h, p);
     }
 
     private static void drawTrafficPill(
@@ -182,109 +224,6 @@ public final class HudOverlayRenderer {
 
         // Mini ruler gauge at bottom of pill
         drawRulerBar(c, rect.left + pad, rect.bottom - rect.height() * 0.16f, rect.width() - pad * 2f, 5f, ad, col);
-    }
-
-    private static void drawStandaloneSquare(
-            Canvas c,
-            int w,
-            int h,
-            TrafficShareManager.TrafficSnapshot tr,
-            Bitmap alertIcon,
-            AdasA500sManager.AdasSnapshot ad
-    ) {
-        c.drawColor(Color.rgb(12, 16, 24));
-
-        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        // Header source label
-        p.setColor(Color.rgb(142, 152, 170));
-        p.setTextSize(w * 0.036f);
-        String header = (tr.connected && !tr.sourceLabel.isEmpty()) ? tr.sourceLabel.toUpperCase(Locale.US) : "AMUSIC HUD";
-        if (ad.enabled) header += "  •  70MAI A500S";
-        c.drawText(header, w * 0.06f, h * 0.08f, p);
-
-        // Current speed big left
-        int speed = tr.speedKmh >= 0 ? tr.speedKmh : (ad.speedKmh >= 0 ? ad.speedKmh : 0);
-        p.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
-        p.setTextSize(w * 0.25f);
-        p.setColor(tr.overspeed ? Color.rgb(255, 69, 58) : Color.WHITE);
-        c.drawText(String.valueOf(speed), w * 0.06f, h * 0.34f, p);
-
-        p.setTypeface(Typeface.DEFAULT);
-        p.setTextSize(w * 0.048f);
-        p.setColor(Color.rgb(150, 160, 178));
-        c.drawText("km/h", w * 0.07f, h * 0.41f, p);
-
-        // Speed limit circle top-right
-        if (tr.speedLimitKmh > 0) {
-            drawSpeedLimitCircle(c, w * 0.78f, h * 0.26f, w * 0.135f, tr.speedLimitKmh);
-        }
-
-        // Middle alert row (camera / road sign)
-        float midTop = h * 0.46f;
-        if (tr.alertType > 0 || (tr.alertLabel != null && !tr.alertLabel.isEmpty())) {
-            RectF card = new RectF(w * 0.05f, midTop, w * 0.95f, midTop + h * 0.16f);
-            Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
-            bg.setColor(Color.rgb(23, 29, 42));
-            c.drawRoundRect(card, 20f, 20f, bg);
-            float tx = card.left + 20f;
-            if (alertIcon != null && !alertIcon.isRecycled()) {
-                float sz = card.height() * 0.72f;
-                c.drawBitmap(alertIcon, null, new RectF(tx, card.centerY() - sz / 2f, tx + sz, card.centerY() + sz / 2f), null);
-                tx += sz + 18f;
-            }
-            p.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
-            p.setColor(Color.rgb(255, 204, 0));
-            p.setTextSize(w * 0.055f);
-            String dStr = tr.alertDistanceM >= 0 ? (tr.alertDistanceM + " m  •  ") : "";
-            c.drawText(trimToWidth(dStr + tr.alertLabel, card.right - tx - 14f, p), tx, card.centerY() + w * 0.02f, p);
-        }
-
-        // Bottom ADAS card
-        if (ad.enabled) {
-            RectF adRect = new RectF(w * 0.05f, h * 0.65f, w * 0.95f, h * 0.95f);
-            drawAdasPill(c, adRect, ad);
-        }
-    }
-
-    private static void drawStandaloneBand(
-            Canvas c,
-            int w,
-            int h,
-            TrafficShareManager.TrafficSnapshot tr,
-            Bitmap alertIcon,
-            AdasA500sManager.AdasSnapshot ad
-    ) {
-        c.drawColor(Color.rgb(12, 16, 24));
-        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-
-        int speed = tr.speedKmh >= 0 ? tr.speedKmh : (ad.speedKmh >= 0 ? ad.speedKmh : 0);
-        p.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
-        p.setTextSize(h * 0.44f);
-        p.setColor(tr.overspeed ? Color.rgb(255, 69, 58) : Color.WHITE);
-        c.drawText(String.valueOf(speed), w * 0.04f, h * 0.56f, p);
-
-        p.setTypeface(Typeface.DEFAULT);
-        p.setTextSize(h * 0.11f);
-        p.setColor(Color.rgb(155, 165, 182));
-        c.drawText("km/h", w * 0.045f, h * 0.76f, p);
-
-        if (tr.speedLimitKmh > 0) {
-            drawSpeedLimitCircle(c, w * 0.36f, h * 0.46f, h * 0.25f, tr.speedLimitKmh);
-        } else if (alertIcon != null && !alertIcon.isRecycled()) {
-            float sz = h * 0.48f;
-            c.drawBitmap(alertIcon, null, new RectF(w * 0.28f, h * 0.22f, w * 0.28f + sz, h * 0.22f + sz), null);
-        }
-
-        if (ad.enabled) {
-            RectF adRect = new RectF(w * 0.50f, h * 0.14f, w * 0.96f, h * 0.86f);
-            drawAdasPill(c, adRect, ad);
-        } else if (tr.alertLabel != null && !tr.alertLabel.isEmpty()) {
-            p.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
-            p.setColor(Color.rgb(255, 204, 0));
-            p.setTextSize(h * 0.15f);
-            String dStr = tr.alertDistanceM >= 0 ? (tr.alertDistanceM + "m ") : "";
-            c.drawText(trimToWidth(dStr + tr.alertLabel, w * 0.46f, p), w * 0.50f, h * 0.56f, p);
-        }
     }
 
     private static void drawSpeedLimitCircle(Canvas c, float cx, float cy, float rad, int limit) {

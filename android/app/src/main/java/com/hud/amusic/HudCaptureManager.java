@@ -2858,9 +2858,6 @@ public final class HudCaptureManager {
             bandCrop.recycle();
         }
 
-        HudOverlayRenderer.drawOverlayOnBitmap(appContext, squareScaled);
-        HudOverlayRenderer.drawOverlayOnBitmap(appContext, bandScaled);
-
         byte[] sqBytes = bitmapToJpegBytes(squareScaled, 95);
         byte[] bandBytes = bitmapToJpegBytes(bandScaled, 93);
         AutoBridge.get().setWynArtJpeg(sqBytes, bandBytes);

@@ -433,14 +433,46 @@ export const SettingsScreen: React.FC = () => {
             Hiện app trên xe: Android Auto &gt; chạm 10 lần vào Phiên bản &gt; menu tuỳ chọn &gt; Cài đặt dành cho nhà phát triển &gt; bật &quot;Nguồn không xác định&quot;.
           </p>
 
+          <div className="rounded-xl bg-white/[0.03] border border-white/[0.08] p-3 flex flex-col gap-2">
+            <p className="text-xs font-semibold text-white">
+              Chế độ ảnh bìa Android Auto (chọn 1 trong 2)
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Pill
+                text="Tắt"
+                selected={(settings.aaHudMode ?? 'off') === 'off'}
+                onClick={() => updateSettings({ aaHudMode: 'off' })}
+              />
+              <Pill
+                text="Cách 1: Dữ liệu chia sẻ + Ảnh bìa gốc"
+                selected={settings.aaHudMode === 'share_overlay'}
+                onClick={() => updateSettings({ aaHudMode: 'share_overlay' })}
+              />
+              <Pill
+                text="Cách 2: Chụp app tốc độ (Thay ảnh bìa)"
+                selected={settings.aaHudMode === 'screen_capture'}
+                onClick={() => updateSettings({ aaHudMode: 'screen_capture' })}
+              />
+            </div>
+            <p className="text-[11px] text-[#8B93A1] leading-relaxed">
+              {settings.aaHudMode === 'share_overlay'
+                ? 'Cách 1: Giữ nguyên ảnh bìa gốc của bài hát đang phát và ghép thêm tốc độ / giới hạn / biển báo từ Waze Mod, Wyn Mod (hoặc AI 70mai A500S). Không chụp app tốc độ.'
+                : settings.aaHudMode === 'screen_capture'
+                  ? 'Cách 2: Chụp màn hình app tốc độ (Datmap, Vietmap...) để thay thế hoàn toàn ảnh bìa trên Android Auto. Không ghép thêm dữ liệu Waze/Wyn lên ảnh chụp.'
+                  : 'Đang tắt: Android Auto chỉ hiển thị ảnh bìa gốc bình thường của bài hát.'}
+            </p>
+          </div>
+
+          {settings.aaHudMode === 'screen_capture' && (
           <SubAccordion
-            title="Chụp app tốc độ lên ảnh bìa Android Auto"
+            title="Cách 2: Chụp app tốc độ thay ảnh bìa"
             icon={<MonitorSmartphone size={16} />}
+            defaultOpen={true}
             badge={capRunning ? 'Đang chạy' : settings.capPkg ? settings.capLabel || 'Đã chọn app' : undefined}
             badgeTone={capRunning ? 'green' : 'neutral'}
           >
             <p className="text-xs text-[#8B93A1] leading-relaxed">
-              Chụp màn hình app tốc độ / dẫn đường (Datmap, Wyn, Vietmap...) rồi cắt thành 2 kiểu: ảnh vuông 1:1 (hiển thị Full) và dải chữ nhật ngang 2:1 (khi thông báo thu nhỏ).
+              Chụp màn hình app tốc độ / dẫn đường (Datmap, Wyn, Vietmap...) để thay thế ảnh bìa gốc trên Android Auto — cắt thành 2 kiểu: vuông 1:1 (Full) và dải 2:1 (thu nhỏ).
             </p>
             <CheckRow
               text="Tự mở app tốc độ (chạy ẩn), liên tục chụp thay ảnh bìa khi kết nối Android Auto — và tự thoát app + dừng nhạc khi ngắt kết nối"
@@ -761,28 +793,32 @@ export const SettingsScreen: React.FC = () => {
               </div>
             </div>
           </SubAccordion>
+          )}
 
+          {settings.aaHudMode === 'share_overlay' && (
+          <>
           <SubAccordion
-            title="Chia sẻ dữ liệu giao thông (Waze Mod / Wyn Mod)"
+            title="Cách 1: Dữ liệu Waze Mod / Wyn Mod lên ảnh bìa gốc"
             icon={<ShieldCheck size={16} />}
+            defaultOpen={true}
             badge={
               telemetryStatus.trafficConnected
                 ? telemetryStatus.trafficSource === 'wyn'
                   ? 'Wyn Mod OK'
                   : 'Waze Mod OK'
-                : (settings.trafficMode ?? 'off') !== 'off'
-                  ? settings.trafficMode
+                : (settings.trafficMode ?? 'auto') !== 'off'
+                  ? settings.trafficMode ?? 'auto'
                   : undefined
             }
             badgeTone={telemetryStatus.trafficConnected ? 'green' : 'amber'}
           >
             <p className="text-xs text-[#8B93A1] leading-relaxed">
-              Đọc trực tiếp tốc độ, giới hạn tốc độ &amp; biển báo từ Waze Mod / Wyn Mod (chuẩn Morphee) để vẽ ảnh bìa thuần dữ liệu hoặc ghép đè thêm lên ảnh chụp Datmap trên Android Auto.
+              Đọc trực tiếp tốc độ, giới hạn tốc độ &amp; biển báo từ Waze Mod / Wyn Mod (chuẩn Morphee) để gắn gọn lên ảnh bìa gốc của bài hát đang phát trên Android Auto.
             </p>
             <div className="flex flex-wrap items-center gap-2">
               {(
                 [
-                  ['off', 'Tắt'],
+                  ['off', 'Không dùng'],
                   ['auto', 'Tự động (Waze/Wyn)'],
                   ['waze', 'Waze Mod'],
                   ['wyn', 'Wyn Mod'],
@@ -796,11 +832,6 @@ export const SettingsScreen: React.FC = () => {
                 />
               ))}
             </div>
-            <CheckRow
-              text="Tự vẽ ảnh bìa HUD thuần dữ liệu khi không bật chụp màn hình app tốc độ (giữ nguyên khi ghép đè nếu đang chụp Datmap)"
-              checked={settings.trafficStandaloneArt !== false}
-              onChange={(v) => updateSettings({ trafficStandaloneArt: v })}
-            />
             <div className="flex flex-wrap items-center gap-2">
               <SoftBtn onClick={() => void requestTrafficAccess('waze')}>
                 <KeyRound size={14} className="text-[#FF7A18]" />
@@ -945,6 +976,8 @@ export const SettingsScreen: React.FC = () => {
               />
             )}
           </SubAccordion>
+          </>
+          )}
         </CSection>
 
         <CSection title="Giới thiệu ứng dụng (About)" icon={<Info size={18} />}>

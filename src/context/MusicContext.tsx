@@ -2737,11 +2737,27 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   // Settings & Wyn HUD preview generator
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
-    if (patch.capAlways === true || patch.capEnabled === true || patch.capPkg !== undefined) {
+    if (
+      patch.capAlways === true ||
+      patch.capEnabled === true ||
+      patch.capPkg !== undefined ||
+      patch.aaHudMode === 'screen_capture'
+    ) {
       disconnectStoppedRef.current = false;
     }
     setSettings((prev) => {
-      const next = { ...prev, ...patch };
+      const next: AppSettings = { ...prev, ...patch };
+      if (patch.aaHudMode === 'share_overlay') {
+        if (next.trafficMode === 'off' && !next.adasEnabled) {
+          next.trafficMode = 'auto';
+        }
+        next.trafficStandaloneArt = true;
+      } else if (patch.aaHudMode === 'screen_capture') {
+        next.capEnabled = true;
+        next.trafficStandaloneArt = false;
+      } else if (patch.aaHudMode === 'off') {
+        next.capAlways = false;
+      }
       prefsStore.saveSettings(next);
       return next;
     });
@@ -2868,25 +2884,29 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, []);
 
-  // Push Waze/Wyn share + 70mai A500S ADAS configuration to native bridge
+  // Push Waze/Wyn share + 70mai A500S ADAS configuration to native bridge (active only in Cách 1: share_overlay)
   useEffect(() => {
     if (!isNativeAndroid()) return;
+    const shareActive = settings.aaHudMode === 'share_overlay';
+    const effectiveTrafficMode = shareActive ? (settings.trafficMode ?? 'auto') : 'off';
+    const effectiveAdasEnabled = shareActive && Boolean(settings.adasEnabled);
     void ScreenCapture.configureTelemetry({
-      trafficMode: settings.trafficMode ?? 'off',
-      standaloneArt: settings.trafficStandaloneArt !== false,
-      adasEnabled: Boolean(settings.adasEnabled),
+      trafficMode: effectiveTrafficMode,
+      standaloneArt: shareActive,
+      adasEnabled: effectiveAdasEnabled,
       adasRtspUrl: settings.adasRtspUrl || 'rtsp://192.168.0.1:554/livestream/12',
       adasRule: settings.adasRule ?? 'law_max',
       adasDistanceScale: (settings.adasDistanceScale ?? 100) / 100,
       adasLaneCenterX: (settings.adasLaneCenterX ?? 50) / 100,
       adasLaneWidthScale: (settings.adasLaneWidthScale ?? 100) / 100,
       adasVoiceAlert: settings.adasVoiceAlert !== false,
-      emitPreview: screen === 3 && Boolean(settings.adasEnabled),
+      emitPreview: screen === 3 && effectiveAdasEnabled,
     })
       .then((st) => setTelemetryStatus(st || {}))
       .catch(() => {});
   }, [
     screen,
+    settings.aaHudMode,
     settings.trafficMode,
     settings.trafficStandaloneArt,
     settings.adasEnabled,
@@ -3104,8 +3124,8 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       lyricOffsetMs,
       notifPinyin: settings.notifPinyin,
       notifExtra: settings.notifExtra,
-      capEnabled: settings.capEnabled,
-      capAlways: settings.capAlways,
+      capEnabled: settings.aaHudMode === 'screen_capture' && settings.capEnabled,
+      capAlways: settings.aaHudMode === 'screen_capture' && settings.capAlways,
       capPrivate: settings.capPrivate,
       capPkg: settings.capPkg,
       capBand: settings.capBand,
@@ -3129,6 +3149,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     shuffle,
     repeatMode,
     aaConnected,
+    settings.aaHudMode,
     settings.lockLyrics,
     settings.notifPinyin,
     settings.notifExtra,
@@ -3360,12 +3381,16 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
   }, []);
 
-  // ONLY auto-launch speed app & capture silently when connected to Android Auto (no confirmation prompt)
+  // ONLY auto-launch speed app & capture silently when Cách 2 (screen_capture) is selected and connected to Android Auto
   useEffect(() => {
     if (!isNativeAndroid()) return;
-    const shouldRun = !disconnectStoppedRef.current && Boolean(settings.capAlways || (settings.capEnabled && aaConnected));
+    const screenCaptureMode = settings.aaHudMode === 'screen_capture';
+    const effectiveCapEnabled = screenCaptureMode && settings.capEnabled;
+    const effectiveCapAlways = screenCaptureMode && settings.capAlways;
+    const shouldRun =
+      !disconnectStoppedRef.current && Boolean(effectiveCapAlways || (effectiveCapEnabled && aaConnected));
     if (shouldRun) {
-      const key = `${settings.capPkg || 'screen'}|${settings.capAlways ? 1 : 0}|${settings.capPrivate ? 1 : 0}|${aaConnected ? 1 : 0}`;
+      const key = `${settings.capPkg || 'screen'}|${effectiveCapAlways ? 1 : 0}|${settings.capPrivate ? 1 : 0}|${aaConnected ? 1 : 0}`;
       if (autoCapKeyRef.current !== key) {
         autoCapKeyRef.current = key;
         void startNativeCapture(aaConnected, false);
@@ -3377,8 +3402,23 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (!capRunning) return;
     void ScreenCapture.stopCapture().catch(() => {});
     setCapRunning(false);
-    setCapDiag(!settings.capEnabled && !settings.capAlways ? 'Chụp hình HUD: đã tắt' : 'Chụp hình HUD: chờ kết nối Android Auto');
-  }, [settings.capEnabled, settings.capAlways, settings.capPrivate, settings.capPkg, aaConnected, capRunning, startNativeCapture]);
+    setCapDiag(
+      !screenCaptureMode
+        ? 'Chụp hình HUD: đang tắt (đang dùng chế độ khác)'
+        : !effectiveCapEnabled && !effectiveCapAlways
+          ? 'Chụp hình HUD: đã tắt'
+          : 'Chụp hình HUD: chờ kết nối Android Auto'
+    );
+  }, [
+    settings.aaHudMode,
+    settings.capEnabled,
+    settings.capAlways,
+    settings.capPrivate,
+    settings.capPkg,
+    aaConnected,
+    capRunning,
+    startNativeCapture,
+  ]);
 
   const triggerMockCapture = useCallback(
     (customImageUrl?: string) => {

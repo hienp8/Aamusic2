@@ -112,10 +112,12 @@ export interface TagEditEntry {
 
 export type DownloadQuality = '320' | '128' | 'best';
 
+export type AaHudMode = 'off' | 'share_overlay' | 'screen_capture';
 export type TrafficSourceMode = 'off' | 'auto' | 'waze' | 'wyn';
 export type AdasRuleMode = 'law_max' | 'law_speed' | 'ttc_2s';
 
 export interface AppSettings {
+  aaHudMode: AaHudMode;
   lockLyrics: boolean;
   notifPinyin: boolean;
   notifExtra: 'shuffle' | 'repeat';

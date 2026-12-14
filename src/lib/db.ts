@@ -203,6 +203,7 @@ export interface PlaybackSaveState {
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
+  aaHudMode: 'off',
   lockLyrics: true,
   notifPinyin: true,
   notifExtra: 'shuffle',
@@ -246,7 +247,20 @@ export const prefsStore = {
   getOffsets: (): Record<string, number> => lsGet('lyric_offsets', {}),
   saveOffsets: (o: Record<string, number>) => lsSet('lyric_offsets', o),
 
-  getSettings: (): AppSettings => ({ ...DEFAULT_SETTINGS, ...lsGet<Partial<AppSettings>>('settings', {}) }),
+  getSettings: (): AppSettings => {
+    const raw = lsGet<Partial<AppSettings>>('settings', {});
+    const merged: AppSettings = { ...DEFAULT_SETTINGS, ...raw };
+    if (!raw.aaHudMode) {
+      if (merged.capEnabled && (merged.capPkg || merged.capAlways)) {
+        merged.aaHudMode = 'screen_capture';
+      } else if ((merged.trafficMode && merged.trafficMode !== 'off') || merged.adasEnabled) {
+        merged.aaHudMode = 'share_overlay';
+      } else {
+        merged.aaHudMode = 'off';
+      }
+    }
+    return merged;
+  },
   saveSettings: (s: AppSettings) => lsSet('settings', s),
 
   getEq: (): EqSettingsData => ({

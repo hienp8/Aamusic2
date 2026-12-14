@@ -333,9 +333,10 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
             return START_NOT_STICKY;
         }
 
-        // Satisfy Android O+ startForegroundService() contract synchronously
+        // Satisfy Android O+ startForegroundService() contract synchronously even during brief track transitions
         AutoBridge.StateSnapshot st = AutoBridge.get().getPlaybackCopy();
-        if (!foregroundActive && st.isPlaying) {
+        boolean hasTrack = st.songId != null && !st.songId.isEmpty();
+        if (!foregroundActive && (st.isPlaying || hasTrack || fallbackActive || AutoBridge.get().isAaConnected())) {
             try {
                 String title = st.title != null && !st.title.isEmpty() ? st.title : "Amusic";
                 String sub = st.artist != null && !st.artist.isEmpty() ? st.artist : "Đang phát nhạc";
@@ -2032,7 +2033,7 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
 
             AutoBridge.StateSnapshot st = AutoBridge.get().getPlaybackCopy();
             boolean hasWyn = AutoBridge.get().hasWynArt();
-            boolean useWyn = hasWyn && (st.capAlways || st.capEnabled || AutoBridge.get().isAaConnected() || AutoBridge.get().isCaptureActive());
+            boolean useWyn = hasWyn && (st.capAlways || AutoBridge.get().isAaConnected() || AutoBridge.get().isCaptureActive());
             long wynSeq = useWyn ? AutoBridge.get().getWynArtSeq() : 0L;
 
             String title = st.title != null && !st.title.isEmpty() ? st.title : "Amusic";
@@ -2082,6 +2083,11 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
             Bitmap sqArt = null;
             Bitmap bandArt = null;
             boolean needNotifNow = notifChanged || (st.isPlaying && !foregroundActive);
+            if (!coverKey.equals(AutoBridge.get().getOriginalCoverKey())
+                    && ((st.coverUri != null && !st.coverUri.isEmpty()) || (st.artworkUrl != null && !st.artworkUrl.isEmpty()))) {
+                resolveTrackCoverBitmap(st);
+                HudTelemetryHub.get(getApplicationContext()).requestRefresh();
+            }
             if (useWyn && wynSeq > 0L) {
                 if (needNotifNow) {
                     bandArt = AutoBridge.get().decodeWynBand();
@@ -2244,44 +2250,35 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
                 } catch (Throwable ignored) {
                 }
 
-                if (st.isPlaying) {
-                    if (nextNotification != null) {
-                        if (!foregroundActive) {
+                boolean hasLoadedTrack = (st.songId != null && !st.songId.isEmpty())
+                        || (title != null && !title.isEmpty() && !"Amusic".equals(title));
+                boolean keepAlive = st.isPlaying || hasLoadedTrack || useWyn || fallbackActive;
+                if (keepAlive) {
+                    Notification notifToPost = nextNotification != null ? nextNotification : cachedNotif;
+                    if (notifToPost != null) {
+                        if (!foregroundActive && (st.isPlaying || AutoBridge.get().isAaConnected())) {
                             try {
-                                startForegroundMedia(nextNotification);
+                                startForegroundMedia(notifToPost);
                                 foregroundActive = true;
                             } catch (Throwable ignored) {
                                 try {
                                     NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-                                    if (nm != null) nm.notify(NOTIF_ID, nextNotification);
+                                    if (nm != null) nm.notify(NOTIF_ID, notifToPost);
                                 } catch (Throwable ignored2) {
                                 }
                             }
-                        } else {
+                        } else if (nextNotification != null || !foregroundActive) {
                             try {
                                 NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
                                 if (nm != null) {
-                                    nm.notify(NOTIF_ID, nextNotification);
-                                } else {
-                                    startForegroundMedia(nextNotification);
+                                    nm.notify(NOTIF_ID, notifToPost);
+                                } else if (foregroundActive) {
+                                    startForegroundMedia(notifToPost);
                                 }
                             } catch (Throwable ignored) {
-                                try {
-                                    startForegroundMedia(nextNotification);
-                                } catch (Throwable ignored2) {
-                                }
                             }
                         }
                     }
-                } else if ((st.songId != null && !st.songId.isEmpty()) || useWyn) {
-                    if (nextNotification != null) {
-                        try {
-                            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-                            if (nm != null) nm.notify(NOTIF_ID, nextNotification);
-                        } catch (Throwable ignored) {
-                        }
-                    }
-                    stopForegroundSafe(false);
                 } else {
                     stopForegroundSafe(true);
                 }
@@ -2411,6 +2408,7 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
             cachedCoverKey = key;
             cachedCoverBitmap = loaded;
         }
+        AutoBridge.get().setOriginalCoverBitmap(key, loaded);
         return loaded;
     }
 

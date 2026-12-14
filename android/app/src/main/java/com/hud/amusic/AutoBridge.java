@@ -132,6 +132,8 @@ public final class AutoBridge {
     private byte[] wynBandJpeg = null;
     private volatile long wynArtSeq = 0L;
     private volatile boolean captureActive = false;
+    private String originalCoverKey = "";
+    private Bitmap originalCoverBitmap = null;
 
     private AutoBridge() {
     }
@@ -1103,5 +1105,42 @@ public final class AutoBridge {
             b = wynBandJpeg;
         }
         return decodeSampledBitmap(b, 512);
+    }
+
+    public void setOriginalCoverBitmap(String key, Bitmap bmp) {
+        if (bmp == null || bmp.isRecycled()) return;
+        String safeKey = key != null ? key : "";
+        Bitmap copy;
+        try {
+            copy = bmp.copy(Bitmap.Config.ARGB_8888, false);
+        } catch (Throwable t) {
+            return;
+        }
+        if (copy == null) return;
+        synchronized (artLock) {
+            if (originalCoverBitmap != null && !originalCoverBitmap.isRecycled()) {
+                originalCoverBitmap.recycle();
+            }
+            originalCoverBitmap = copy;
+            originalCoverKey = safeKey;
+        }
+    }
+
+    public Bitmap getOriginalCoverBitmapCopy() {
+        synchronized (artLock) {
+            if (originalCoverBitmap != null && !originalCoverBitmap.isRecycled()) {
+                try {
+                    return originalCoverBitmap.copy(Bitmap.Config.ARGB_8888, false);
+                } catch (Throwable ignored) {
+                }
+            }
+            return null;
+        }
+    }
+
+    public String getOriginalCoverKey() {
+        synchronized (artLock) {
+            return originalCoverKey;
+        }
     }
 }

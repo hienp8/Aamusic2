@@ -57,7 +57,18 @@ public final class HudTelemetryHub {
     }
 
     public void setStandaloneArtEnabled(boolean enabled) {
+        boolean prev = this.standaloneArtEnabled;
         this.standaloneArtEnabled = enabled;
+        if (!enabled && prev && !HudCaptureManager.get(appContext).isCapturing()) {
+            AutoBridge.get().clearWynArt();
+        } else if (enabled) {
+            requestRefresh();
+        }
+    }
+
+    public void requestRefresh() {
+        lastRenderMs = 0L;
+        onTelemetryUpdate();
     }
 
     public boolean isStandaloneArtEnabled() {
@@ -116,11 +127,15 @@ public final class HudTelemetryHub {
                     if (AutoBridge.get().isAppInForeground()) {
                         HudCaptureManager.get(appContext).dispatchExternalPreviewFrame(
                                 "standalone-hud",
-                                "Đang hiển thị HUD trực tiếp (Waze/Wyn/A500S)",
+                                "Đang ghép Waze/Wyn/A500S lên ảnh bìa bài hát",
                                 pair[0],
                                 pair[1]
                         );
                     }
+                } else if (standaloneArtEnabled && !capturingScreen
+                        && !HudOverlayRenderer.hasLiveTelemetry(appContext)
+                        && AutoBridge.get().hasWynArt()) {
+                    AutoBridge.get().clearWynArt();
                 }
 
                 TelemetryEventListener l = this.uiListener;
