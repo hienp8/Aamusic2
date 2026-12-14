@@ -8,6 +8,9 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
     steps:
       - uses: actions/checkout@v4
 
@@ -60,7 +63,31 @@ jobs:
           mkdir -p out
           cp android/app/build/outputs/apk/release/app-release.apk "out/Amusic.apk"
 
+      - name: Upload APK to GitHub Release (khong tinh dung luong Artifact)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="latest"
+          NOTES="Ban build APK moi nhat tu commit ${{ github.sha }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" out/Amusic.apk --clobber
+            gh release edit "$TAG" --title "Amusic Latest APK" --notes "$NOTES"
+          else
+            gh release create "$TAG" out/Amusic.apk --title "Amusic Latest APK" --notes "$NOTES"
+          fi
+
+      - name: Prune old workflow artifacts
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api "repos/${{ github.repository }}/actions/artifacts?per_page=100" --jq '.artifacts[].id' | while read -r id; do
+            gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$id" || true
+          done
+
       - uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: Amusic
           path: out/Amusic.apk
+          retention-days: 1
