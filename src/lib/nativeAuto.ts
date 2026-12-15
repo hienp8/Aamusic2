@@ -85,6 +85,9 @@ export interface AndroidAutoPluginInterface {
     lyricOffsetMs?: number;
     notifPinyin?: boolean;
     notifExtra: string;
+    aaHudMode?: string;
+    trafficMode?: string;
+    adasEnabled?: boolean;
     capEnabled: boolean;
     capAlways: boolean;
     capPrivate?: boolean;

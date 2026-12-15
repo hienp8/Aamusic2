@@ -54,6 +54,9 @@ public final class AutoBridge {
         public int lyricOffsetMs = 0;
         public boolean notifPinyin = true;
         public String notifExtra = "shuffle";
+        public String aaHudMode = "off";
+        public String trafficMode = "off";
+        public boolean adasEnabled = false;
         public boolean capEnabled = true;
         public boolean capAlways = false;
         public boolean capPrivate = true;
@@ -466,6 +469,9 @@ public final class AutoBridge {
                 next.lockLyrics = state.lockLyrics;
                 next.notifPinyin = state.notifPinyin;
                 next.notifExtra = state.notifExtra;
+                next.aaHudMode = state.aaHudMode;
+                next.trafficMode = state.trafficMode;
+                next.adasEnabled = state.adasEnabled;
                 next.capEnabled = state.capEnabled;
                 next.capAlways = state.capAlways;
                 next.capPrivate = state.capPrivate;
@@ -531,6 +537,9 @@ public final class AutoBridge {
                 + "|" + s.lyricOffsetMs
                 + "|" + (s.notifPinyin ? 1 : 0)
                 + "|" + (s.notifExtra == null ? "shuffle" : s.notifExtra)
+                + "|" + (s.aaHudMode == null ? "off" : s.aaHudMode)
+                + "|" + (s.trafficMode == null ? "off" : s.trafficMode)
+                + "|" + (s.adasEnabled ? 1 : 0)
                 + "|" + (s.capEnabled ? 1 : 0)
                 + "|" + (s.capAlways ? 1 : 0)
                 + "|" + (s.capPrivate ? 1 : 0)
@@ -592,6 +601,9 @@ public final class AutoBridge {
         s.lyricOffsetMs = state.lyricOffsetMs;
         s.notifPinyin = state.notifPinyin;
         s.notifExtra = state.notifExtra;
+        s.aaHudMode = state.aaHudMode;
+        s.trafficMode = state.trafficMode;
+        s.adasEnabled = state.adasEnabled;
         s.capEnabled = state.capEnabled;
         s.capAlways = state.capAlways;
         s.capPrivate = state.capPrivate;
@@ -773,6 +785,9 @@ public final class AutoBridge {
             o.put("lyricOffsetMs", s.lyricOffsetMs);
             o.put("notifPinyin", s.notifPinyin);
             o.put("notifExtra", s.notifExtra);
+            o.put("aaHudMode", s.aaHudMode != null ? s.aaHudMode : "off");
+            o.put("trafficMode", s.trafficMode != null ? s.trafficMode : "off");
+            o.put("adasEnabled", s.adasEnabled);
             o.put("capEnabled", s.capEnabled);
             o.put("capAlways", s.capAlways);
             o.put("capPrivate", s.capPrivate);
@@ -835,6 +850,9 @@ public final class AutoBridge {
                         state.lyricOffsetMs = o.optInt("lyricOffsetMs", 0);
                         state.notifPinyin = o.optBoolean("notifPinyin", true);
                         state.notifExtra = o.optString("notifExtra", "shuffle");
+                        state.aaHudMode = o.optString("aaHudMode", "off");
+                        state.trafficMode = o.optString("trafficMode", "off");
+                        state.adasEnabled = o.optBoolean("adasEnabled", false);
                         state.capEnabled = o.optBoolean("capEnabled", true);
                         state.capAlways = o.optBoolean("capAlways", false);
                         state.capPrivate = o.optBoolean("capPrivate", true);

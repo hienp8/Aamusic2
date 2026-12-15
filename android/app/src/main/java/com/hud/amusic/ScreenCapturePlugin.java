@@ -296,7 +296,11 @@ public class ScreenCapturePlugin extends Plugin {
         boolean emitPreview = Boolean.TRUE.equals(call.getBoolean("emitPreview", false));
 
         hub.setStandaloneArtEnabled(standaloneArt == null || standaloneArt);
-        TrafficShareManager.get(ctx).setSourceMode(trafficMode);
+        TrafficShareManager tsm = TrafficShareManager.get(ctx);
+        tsm.setSourceMode(trafficMode);
+        if (Boolean.TRUE.equals(standaloneArt) && !"off".equalsIgnoreCase(trafficMode) && AutoBridge.get().isAaConnected()) {
+            tsm.ensureAppsLaunchedForAuto(trafficMode);
+        }
         AdasA500sManager adas = AdasA500sManager.get(ctx);
         adas.setEmitPreview(emitPreview);
         adas.configure(

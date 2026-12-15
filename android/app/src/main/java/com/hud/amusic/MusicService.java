@@ -323,7 +323,7 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
         if (ACTION_STOP_SERVICE.equals(act)) {
             DimActivity.finishIfRunning();
             LocalMusicPlugin.stopAllNativePlayback();
-            HudCaptureManager.get(getApplicationContext()).stopAndKillTargetApp();
+            stopAutoHudAndTrafficApps(AutoBridge.get().getPlaybackCopy(), null);
             cancelPendingVerify();
             releaseFallbackPlayer();
             abandonAudioFocus();
@@ -384,8 +384,8 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
     public void onTaskRemoved(Intent rootIntent) {
         if (!AutoBridge.get().isAaConnected()) {
             DimActivity.finishIfRunning();
-            HudCaptureManager.get(getApplicationContext()).stopAndKillTargetApp();
             AutoBridge.StateSnapshot st = AutoBridge.get().getPlaybackCopy();
+            stopAutoHudAndTrafficApps(st, null);
             if (!st.isPlaying && !fallbackActive) {
                 stopForegroundSafe(true);
                 stopSelf();
@@ -400,7 +400,7 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
         cancelPendingVerify();
         if (!AutoBridge.get().isAaConnected()) {
             DimActivity.finishIfRunning();
-            HudCaptureManager.get(getApplicationContext()).stopAndKillTargetApp();
+            stopAutoHudAndTrafficApps(AutoBridge.get().getPlaybackCopy(), null);
         }
         if (mainHandler != null) {
             mainHandler.removeCallbacks(fallbackTicker);
@@ -1840,9 +1840,31 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
         if ((!AutoBridge.get().isAaConnected() || !isLiveCarConnected()) && !st.capAlways) {
             return;
         }
-        if ((st.capEnabled || st.capAlways) && st.capPkg != null && !st.capPkg.trim().isEmpty()) {
+        String hudMode = st.aaHudMode != null ? st.aaHudMode : "off";
+        boolean wantCapture = "screen_capture".equals(hudMode)
+                || ("off".equals(hudMode) && st.capEnabled && st.capPkg != null && !st.capPkg.trim().isEmpty());
+        if (wantCapture && (st.capEnabled || st.capAlways) && st.capPkg != null && !st.capPkg.trim().isEmpty()) {
             HudCaptureManager.get(getApplicationContext()).startFromServiceAuto();
+        } else if ("share_overlay".equals(hudMode)) {
+            HudTelemetryHub hub = HudTelemetryHub.get(getApplicationContext());
+            hub.ensureInitialized();
+            hub.setStandaloneArtEnabled(true);
+            String tMode = (st.trafficMode != null && !st.trafficMode.isEmpty()) ? st.trafficMode : "auto";
+            if (!"off".equals(tMode)) {
+                TrafficShareManager tsm = TrafficShareManager.get(getApplicationContext());
+                tsm.setSourceMode(tMode);
+                tsm.ensureAppsLaunchedForAuto(tMode);
+            }
+            if (st.adasEnabled) {
+                AdasA500sManager.get(getApplicationContext()).resumeSavedIfEnabled();
+            }
         }
+    }
+
+    private void stopAutoHudAndTrafficApps(AutoBridge.StateSnapshot snap, Runnable onComplete) {
+        TrafficShareManager.get(getApplicationContext()).stopAndKillLaunchedApps(snap != null ? snap.trafficMode : "off");
+        AdasA500sManager.get(getApplicationContext()).stopForDisconnect();
+        HudCaptureManager.get(getApplicationContext()).stopAndKillTargetApp(onComplete);
     }
 
     @Override
@@ -1878,14 +1900,16 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
             return;
         }
 
-        // Immediately release Dim overlay and stop HUD capture so speed app can NEVER reopen after unplugging
+        // Immediately release Dim overlay and stop HUD capture/traffic apps so nothing stays open after unplugging
         DimActivity.finishIfRunning();
         if (mainHandler != null) {
             mainHandler.removeCallbacks(carWatchdogRunnable);
         }
         AutoBridge.StateSnapshot curSnap = AutoBridge.get().getPlaybackCopy();
-        if (!curSnap.capAlways && (wasAaConnected || HudCaptureManager.get(getApplicationContext()).isCapturing())) {
-            HudCaptureManager.get(getApplicationContext()).stopAndKillTargetApp();
+        if (!curSnap.capAlways && (wasAaConnected
+                || HudCaptureManager.get(getApplicationContext()).isCapturing()
+                || TrafficShareManager.get(getApplicationContext()).hasLaunchedOrActiveProvider())) {
+            stopAutoHudAndTrafficApps(curSnap, null);
         }
         refreshSessionAndNotification();
         // Only run the full stop-music-and-exit sequence if we were genuinely connected to Android Auto
@@ -1941,7 +1965,7 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
             MainActivity.finishIfRunning();
             stopForegroundSafe(true);
 
-            HudCaptureManager.get(getApplicationContext()).stopAndKillTargetApp(() -> {
+            stopAutoHudAndTrafficApps(AutoBridge.get().getPlaybackCopy(), () -> {
                 if (AutoBridge.get().isAaConnected() || isLiveCarConnected()) {
                     return;
                 }

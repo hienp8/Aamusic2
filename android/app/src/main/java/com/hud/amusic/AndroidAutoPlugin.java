@@ -117,6 +117,10 @@ public class AndroidAutoPlugin extends Plugin implements AutoBridge.Listener {
         snap.notifPinyin = nPin == null || nPin;
         snap.updatedAtMs = System.currentTimeMillis();
         snap.notifExtra = call.getString("notifExtra", "shuffle");
+        snap.aaHudMode = call.getString("aaHudMode", "off");
+        snap.trafficMode = call.getString("trafficMode", "off");
+        Boolean adasEn = call.getBoolean("adasEnabled");
+        snap.adasEnabled = adasEn != null && adasEn;
         Boolean capEn = call.getBoolean("capEnabled");
         snap.capEnabled = capEn == null || capEn;
         Boolean capAlw = call.getBoolean("capAlways");

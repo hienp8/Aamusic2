@@ -16,7 +16,11 @@ import android.util.Base64;
 import com.wazemod.api.IWazeModData;
 import com.wazemod.api.IWazeModListener;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -84,6 +88,8 @@ public final class TrafficShareManager {
     private final TrafficSnapshot current = new TrafficSnapshot();
     private Bitmap cachedAlertBitmap = null;
     private String cachedAlertB64 = "";
+    private final Set<String> autoLaunchedPkgs = Collections.synchronizedSet(new HashSet<>());
+    private volatile String lastAutoSourceKey = "";
 
     private final SourceEndpoint wazeEp = new SourceEndpoint("waze", "Waze Mod", PKG_WAZE, ACT_WAZE_BIND);
     private final SourceEndpoint wynEp = new SourceEndpoint("wyn", "Wyn Mod", PKG_WYN, ACT_WYN_BIND);
@@ -210,6 +216,180 @@ public final class TrafficShareManager {
             }
             return cachedAlertBitmap != null && !cachedAlertBitmap.isRecycled() ? cachedAlertBitmap : null;
         }
+    }
+
+    public boolean hasLaunchedOrActiveProvider() {
+        return !autoLaunchedPkgs.isEmpty()
+                || wazeEp.bound
+                || wynEp.bound
+                || (!"off".equals(preferredSource) && !preferredSource.isEmpty());
+    }
+
+    public void ensureAppsLaunchedForAuto(String mode) {
+        final String norm = mode == null ? "off" : mode.trim().toLowerCase(java.util.Locale.ROOT);
+        if ("off".equals(norm)) return;
+        executor.execute(() -> {
+            List<String> targets = resolveAutoLaunchPackages(norm);
+            boolean launchedAny = false;
+            for (String pkg : targets) {
+                SourceEndpoint ep = PKG_WYN.equals(pkg) ? wynEp : wazeEp;
+                boolean alreadyLive = ep.service != null && !ep.accessDenied && isTrafficProcessRunning(pkg);
+                autoLaunchedPkgs.add(pkg);
+                if (!alreadyLive) {
+                    if (launchTrafficAppQuiet(pkg)) {
+                        launchedAny = true;
+                    }
+                }
+            }
+            ensureBindingsForMode(norm);
+            pollActiveSnapshots(norm);
+            if (launchedAny) {
+                executor.schedule(() -> {
+                    if (!"off".equals(preferredSource)) {
+                        ensureBindingsForMode(preferredSource);
+                        pollActiveSnapshots(preferredSource);
+                    }
+                }, 900L, TimeUnit.MILLISECONDS);
+                executor.schedule(() -> {
+                    if (!"off".equals(preferredSource)) {
+                        ensureBindingsForMode(preferredSource);
+                        pollActiveSnapshots(preferredSource);
+                    }
+                }, 2300L, TimeUnit.MILLISECONDS);
+            }
+        });
+    }
+
+    public void stopAndKillLaunchedApps(String configuredMode) {
+        final String norm = configuredMode == null ? "off" : configuredMode.trim().toLowerCase(java.util.Locale.ROOT);
+        executor.execute(() -> {
+            Set<String> targets = new HashSet<>(autoLaunchedPkgs);
+            autoLaunchedPkgs.clear();
+            if ("waze".equals(norm)) {
+                targets.add(PKG_WAZE);
+            } else if ("wyn".equals(norm)) {
+                targets.add(PKG_WYN);
+            } else if ("auto".equals(norm)) {
+                if ("waze".equals(current.source) || wazeEp.bound) targets.add(PKG_WAZE);
+                if ("wyn".equals(current.source) || wynEp.bound) targets.add(PKG_WYN);
+            }
+            setSourceMode("off");
+            if (targets.isEmpty()) return;
+
+            StringBuilder killCmd = new StringBuilder();
+            for (String p : targets) {
+                if (p != null && !p.isEmpty()) {
+                    killCmd.append("am force-stop ").append(p)
+                            .append("; cmd deviceidle whitelist -").append(p).append(" 2>/dev/null; ");
+                }
+            }
+            HudCaptureManager.runRootCmd(killCmd.toString(), 3000);
+            try {
+                Thread.sleep(650L);
+            } catch (InterruptedException ignored) {
+            }
+            if (!AutoBridge.get().isAaConnected()) {
+                for (String p : targets) {
+                    if (p != null && !p.isEmpty() && isTrafficProcessRunning(p)) {
+                        HudCaptureManager.runRootCmd("am force-stop " + p, 2500);
+                    }
+                }
+            }
+        });
+    }
+
+    private List<String> resolveAutoLaunchPackages(String mode) {
+        List<String> out = new ArrayList<>();
+        if ("waze".equals(mode)) {
+            if (isLaunchablePkg(PKG_WAZE)) out.add(PKG_WAZE);
+            return out;
+        }
+        if ("wyn".equals(mode)) {
+            if (isLaunchablePkg(PKG_WYN)) out.add(PKG_WYN);
+            return out;
+        }
+        // Auto mode: prefer currently connected / previously active / granted provider
+        boolean wazeInst = isLaunchablePkg(PKG_WAZE);
+        boolean wynInst = isLaunchablePkg(PKG_WYN);
+        if (wynEp.service != null && !wynEp.accessDenied && wynInst) {
+            out.add(PKG_WYN);
+        } else if (wazeEp.service != null && !wazeEp.accessDenied && wazeInst) {
+            out.add(PKG_WAZE);
+        } else if ("wyn".equals(lastAutoSourceKey) && wynInst && !wynEp.accessDenied) {
+            out.add(PKG_WYN);
+        } else if ("waze".equals(lastAutoSourceKey) && wazeInst && !wazeEp.accessDenied) {
+            out.add(PKG_WAZE);
+        } else if (wazeInst && !wazeEp.accessDenied) {
+            out.add(PKG_WAZE);
+        } else if (wynInst && !wynEp.accessDenied) {
+            out.add(PKG_WYN);
+        } else if (wazeInst) {
+            out.add(PKG_WAZE);
+        } else if (wynInst) {
+            out.add(PKG_WYN);
+        }
+        return out;
+    }
+
+    private boolean isLaunchablePkg(String pkg) {
+        try {
+            return appContext.getPackageManager().getLaunchIntentForPackage(pkg) != null;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private String resolveLauncherComp(String pkg) {
+        try {
+            Intent i = appContext.getPackageManager().getLaunchIntentForPackage(pkg);
+            if (i != null && i.getComponent() != null) {
+                return i.getComponent().flattenToShortString();
+            }
+        } catch (Throwable ignored) {
+        }
+        return "";
+    }
+
+    private static boolean isTrafficProcessRunning(String pkg) {
+        HudCaptureManager.RootRes res = HudCaptureManager.runRootCmd("pidof " + pkg, 1500);
+        return res.ok && res.out != null && !res.out.trim().isEmpty();
+    }
+
+    private boolean launchTrafficAppQuiet(String pkg) {
+        if (pkg == null || pkg.isEmpty()) return false;
+        String whitelistCmd = "cmd deviceidle whitelist +" + pkg
+                + "; appops set " + pkg + " RUN_IN_BACKGROUND allow 2>/dev/null"
+                + "; appops set " + pkg + " RUN_ANY_IN_BACKGROUND allow 2>/dev/null";
+        HudCaptureManager.runRootCmd(whitelistCmd, 2500);
+
+        String comp = resolveLauncherComp(pkg);
+        if (!comp.isEmpty()) {
+            String[] cmds = new String[]{
+                    "am start --user 0 -W -f 0x10200000 -n " + comp,
+                    "am start -W -f 0x10200000 -n " + comp,
+                    "cmd activity start-activity --user 0 -f 0x10200000 -n " + comp
+            };
+            for (String cmd : cmds) {
+                HudCaptureManager.RootRes res = HudCaptureManager.runRootCmd(cmd, 4500);
+                if (res.ok && !res.out.contains("Error") && !res.err.contains("Exception")) {
+                    return true;
+                }
+            }
+        }
+        HudCaptureManager.RootRes mk = HudCaptureManager.runRootCmd(
+                "monkey -p " + pkg + " -c android.intent.category.LAUNCHER 1", 4000);
+        if (mk.ok) return true;
+
+        try {
+            Intent launch = appContext.getPackageManager().getLaunchIntentForPackage(pkg);
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+                appContext.startActivity(launch);
+                return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return AmusicCaptureAccessibilityService.launchPackage(pkg);
     }
 
     public void shutdown() {
@@ -350,6 +530,7 @@ public final class TrafficShareManager {
                 return;
             }
             current.source = ep.key;
+            lastAutoSourceKey = ep.key;
             current.sourceLabel = ep.label;
             current.speedKmh = speed;
             current.speedLimitKmh = limit;

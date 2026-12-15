@@ -189,6 +189,7 @@ public final class AdasA500sManager {
         this.laneCenterX = (float) Math.max(0.30, Math.min(0.70, nextLaneCenter > 0 ? nextLaneCenter : 0.50));
         this.laneWidthScale = (float) Math.max(0.60, Math.min(1.50, nextLaneWidth > 0 ? nextLaneWidth : 1.0));
         this.voiceAlert = nextVoiceAlert;
+        persistConfig(nextEnabled);
 
         if (nextEnabled != this.enabled || (nextEnabled && urlChanged)) {
             this.enabled = nextEnabled;
@@ -197,6 +198,44 @@ public final class AdasA500sManager {
             } else {
                 stopInternal();
             }
+        }
+    }
+
+    public void stopForDisconnect() {
+        if (this.enabled) {
+            this.enabled = false;
+            stopInternal();
+        }
+    }
+
+    public void resumeSavedIfEnabled() {
+        try {
+            SharedPreferences sp = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            if (!sp.getBoolean("cfg_enabled", false)) return;
+            String url = sp.getString("cfg_rtsp", DEFAULT_RTSP_CANDIDATES[0]);
+            String rule = sp.getString("cfg_rule", "law_max");
+            float scale = sp.getFloat("cfg_scale", 1.0f);
+            float center = sp.getFloat("cfg_center", 0.50f);
+            float width = sp.getFloat("cfg_width", 1.0f);
+            boolean voice = sp.getBoolean("cfg_voice", true);
+            configure(true, url, rule, scale, center, width, voice);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void persistConfig(boolean nextEnabled) {
+        try {
+            SharedPreferences sp = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            sp.edit()
+                    .putBoolean("cfg_enabled", nextEnabled)
+                    .putString("cfg_rtsp", customRtspUrl)
+                    .putString("cfg_rule", ruleMode)
+                    .putFloat("cfg_scale", distanceScale)
+                    .putFloat("cfg_center", laneCenterX)
+                    .putFloat("cfg_width", laneWidthScale)
+                    .putBoolean("cfg_voice", voiceAlert)
+                    .apply();
+        } catch (Throwable ignored) {
         }
     }
 
