@@ -286,6 +286,7 @@ public class ScreenCapturePlugin extends Plugin {
 
         String trafficMode = call.getString("trafficMode", "off");
         Boolean standaloneArt = call.getBoolean("standaloneArt", true);
+        boolean aaFullLimitCover = Boolean.TRUE.equals(call.getBoolean("aaFullLimitCover"));
         boolean adasEnabled = Boolean.TRUE.equals(call.getBoolean("adasEnabled"));
         String rtspUrl = call.getString("adasRtspUrl", "");
         String adasRule = call.getString("adasRule", "law_max");
@@ -296,11 +297,13 @@ public class ScreenCapturePlugin extends Plugin {
         boolean emitPreview = Boolean.TRUE.equals(call.getBoolean("emitPreview", false));
 
         hub.setStandaloneArtEnabled(standaloneArt == null || standaloneArt);
+        AutoBridge.get().setFullLimitCover(aaFullLimitCover, false);
         TrafficShareManager tsm = TrafficShareManager.get(ctx);
         tsm.setSourceMode(trafficMode);
         if (Boolean.TRUE.equals(standaloneArt) && !"off".equalsIgnoreCase(trafficMode) && AutoBridge.get().isAaConnected()) {
             tsm.ensureAppsLaunchedForAuto(trafficMode);
         }
+        hub.requestRefresh();
         AdasA500sManager adas = AdasA500sManager.get(ctx);
         adas.setEmitPreview(emitPreview);
         adas.configure(

@@ -81,6 +81,7 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
     public static final String ACTION_SHUFFLE = "com.hud.amusic.ACTION_SHUFFLE";
     public static final String ACTION_REPEAT = "com.hud.amusic.ACTION_REPEAT";
     public static final String ACTION_EXTRA = "com.hud.amusic.ACTION_EXTRA";
+    public static final String ACTION_SPEED_FULL = "com.hud.amusic.ACTION_SPEED_FULL";
     public static final String ACTION_STOP_SERVICE = "com.hud.amusic.ACTION_STOP";
 
     private static final String ROOT_ID = "root";
@@ -1291,6 +1292,14 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
             }
             return;
         }
+        if ("speedFullCover".equals(action)) {
+            AutoBridge.get().setFullLimitCover(null, true);
+            HudTelemetryHub.get(getApplicationContext()).requestRefresh();
+            if (AutoBridge.get().isJsReady()) {
+                AutoBridge.get().dispatchActionFromAuto("speedFullCover", mediaId, -1, "");
+            }
+            return;
+        }
 
         String contextId = explicitContextId != null ? explicitContextId : "";
         if ("playMediaId".equals(action) && mediaId != null && !mediaId.isEmpty()) {
@@ -1831,6 +1840,8 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
             } else if (ACTION_EXTRA.equals(action)) {
                 AutoBridge.StateSnapshot st = AutoBridge.get().getPlaybackCopy();
                 dispatchTransport("repeat".equals(st.notifExtra) ? "repeat" : "shuffle", "", -1);
+            } else if (ACTION_SPEED_FULL.equals(action)) {
+                dispatchTransport("speedFullCover", "", -1);
             }
         }
     }
@@ -2232,6 +2243,13 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
             } else {
                 pb.addCustomAction(shuffleAction);
                 pb.addCustomAction(repeatAction);
+            }
+            if ("share_overlay".equals(st.aaHudMode)) {
+                pb.addCustomAction(new PlaybackStateCompat.CustomAction.Builder(
+                        ACTION_SPEED_FULL,
+                        st.aaFullLimitCover ? "Thu nhỏ biển tốc độ" : "Phóng to tốc độ tối đa",
+                        st.aaFullLimitCover ? R.drawable.ic_n_speed_on : R.drawable.ic_n_speed_off
+                ).build());
             }
 
             final PlaybackStateCompat builtState = pb.build();

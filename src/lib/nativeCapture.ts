@@ -39,6 +39,7 @@ export interface CaptureFrameEvent {
 export interface TelemetryConfigInput {
   trafficMode: 'off' | 'auto' | 'waze' | 'wyn';
   standaloneArt: boolean;
+  aaFullLimitCover?: boolean;
   adasEnabled: boolean;
   adasRtspUrl: string;
   adasRule: 'law_max' | 'law_speed' | 'ttc_2s';

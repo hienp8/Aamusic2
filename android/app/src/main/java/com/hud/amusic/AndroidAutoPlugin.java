@@ -119,6 +119,8 @@ public class AndroidAutoPlugin extends Plugin implements AutoBridge.Listener {
         snap.notifExtra = call.getString("notifExtra", "shuffle");
         snap.aaHudMode = call.getString("aaHudMode", "off");
         snap.trafficMode = call.getString("trafficMode", "off");
+        Boolean fullLim = call.getBoolean("aaFullLimitCover");
+        snap.aaFullLimitCover = fullLim != null && fullLim;
         Boolean adasEn = call.getBoolean("adasEnabled");
         snap.adasEnabled = adasEn != null && adasEn;
         Boolean capEn = call.getBoolean("capEnabled");
@@ -254,6 +256,7 @@ public class AndroidAutoPlugin extends Plugin implements AutoBridge.Listener {
         ev.put("isFav", isFav);
         ev.put("shuffle", shuffle);
         ev.put("repeatMode", repeatMode != null ? repeatMode : "off");
+        ev.put("aaFullLimitCover", AutoBridge.get().getPlaybackCopy().aaFullLimitCover);
         if ("playMediaId".equals(action) && mediaId != null && !mediaId.isEmpty()) {
             String cleanId = mediaId.startsWith("song:") ? mediaId.substring(5) : mediaId;
             AutoBridge.TrackEntry hit = AutoBridge.get().findTrackById(cleanId);

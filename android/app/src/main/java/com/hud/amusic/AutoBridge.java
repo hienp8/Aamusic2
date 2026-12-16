@@ -56,6 +56,7 @@ public final class AutoBridge {
         public String notifExtra = "shuffle";
         public String aaHudMode = "off";
         public String trafficMode = "off";
+        public boolean aaFullLimitCover = false;
         public boolean adasEnabled = false;
         public boolean capEnabled = true;
         public boolean capAlways = false;
@@ -114,6 +115,8 @@ public final class AutoBridge {
     private boolean shuffleOverrideVal = false;
     private long repeatOverrideUntilMs = 0L;
     private String repeatOverrideVal = "off";
+    private long fullLimitOverrideUntilMs = 0L;
+    private boolean fullLimitOverrideVal = false;
     private long autoToggleEpoch = 0L;
 
     private String lastPersistedSig = "";
@@ -437,6 +440,32 @@ public final class AutoBridge {
         return snap;
     }
 
+    public StateSnapshot setFullLimitCover(Boolean explicitVal, boolean fromAuto) {
+        long now = System.currentTimeMillis();
+        StateSnapshot snap;
+        synchronized (stateLock) {
+            boolean nextVal = explicitVal != null ? explicitVal : !state.aaFullLimitCover;
+            state.aaFullLimitCover = nextVal;
+            if (fromAuto) {
+                fullLimitOverrideVal = nextVal;
+                fullLimitOverrideUntilMs = now + 3000L;
+                autoToggleEpoch++;
+            }
+            snap = copyStateLocked();
+        }
+        if (appContext != null) {
+            lastPersistedSig = "";
+            persistState(appContext, snap);
+        }
+        for (Listener l : listeners) {
+            try {
+                l.onPlaybackSnapshotUpdated();
+            } catch (Exception ignored) {
+            }
+        }
+        return snap;
+    }
+
     public long getAutoToggleEpoch() {
         synchronized (stateLock) {
             return autoToggleEpoch;
@@ -471,6 +500,7 @@ public final class AutoBridge {
                 next.notifExtra = state.notifExtra;
                 next.aaHudMode = state.aaHudMode;
                 next.trafficMode = state.trafficMode;
+                next.aaFullLimitCover = state.aaFullLimitCover;
                 next.adasEnabled = state.adasEnabled;
                 next.capEnabled = state.capEnabled;
                 next.capAlways = state.capAlways;
@@ -506,6 +536,13 @@ public final class AutoBridge {
                         next.repeatMode = repeatOverrideVal;
                     }
                 }
+                if (now < fullLimitOverrideUntilMs) {
+                    if (next.aaFullLimitCover == fullLimitOverrideVal) {
+                        fullLimitOverrideUntilMs = 0L;
+                    } else {
+                        next.aaFullLimitCover = fullLimitOverrideVal;
+                    }
+                }
             }
             state = next;
             String sig = buildPersistSig(next);
@@ -539,6 +576,7 @@ public final class AutoBridge {
                 + "|" + (s.notifExtra == null ? "shuffle" : s.notifExtra)
                 + "|" + (s.aaHudMode == null ? "off" : s.aaHudMode)
                 + "|" + (s.trafficMode == null ? "off" : s.trafficMode)
+                + "|" + (s.aaFullLimitCover ? 1 : 0)
                 + "|" + (s.adasEnabled ? 1 : 0)
                 + "|" + (s.capEnabled ? 1 : 0)
                 + "|" + (s.capAlways ? 1 : 0)
@@ -603,6 +641,7 @@ public final class AutoBridge {
         s.notifExtra = state.notifExtra;
         s.aaHudMode = state.aaHudMode;
         s.trafficMode = state.trafficMode;
+        s.aaFullLimitCover = state.aaFullLimitCover;
         s.adasEnabled = state.adasEnabled;
         s.capEnabled = state.capEnabled;
         s.capAlways = state.capAlways;
@@ -787,6 +826,7 @@ public final class AutoBridge {
             o.put("notifExtra", s.notifExtra);
             o.put("aaHudMode", s.aaHudMode != null ? s.aaHudMode : "off");
             o.put("trafficMode", s.trafficMode != null ? s.trafficMode : "off");
+            o.put("aaFullLimitCover", s.aaFullLimitCover);
             o.put("adasEnabled", s.adasEnabled);
             o.put("capEnabled", s.capEnabled);
             o.put("capAlways", s.capAlways);
@@ -852,6 +892,7 @@ public final class AutoBridge {
                         state.notifExtra = o.optString("notifExtra", "shuffle");
                         state.aaHudMode = o.optString("aaHudMode", "off");
                         state.trafficMode = o.optString("trafficMode", "off");
+                        state.aaFullLimitCover = o.optBoolean("aaFullLimitCover", false);
                         state.adasEnabled = o.optBoolean("adasEnabled", false);
                         state.capEnabled = o.optBoolean("capEnabled", true);
                         state.capAlways = o.optBoolean("capAlways", false);

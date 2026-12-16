@@ -141,6 +141,7 @@ export interface AppSettings {
   capBandPos: number;
   trafficMode: TrafficSourceMode;
   trafficStandaloneArt: boolean;
+  aaFullLimitCover: boolean;
   adasEnabled: boolean;
   adasRtspUrl: string;
   adasRule: AdasRuleMode;

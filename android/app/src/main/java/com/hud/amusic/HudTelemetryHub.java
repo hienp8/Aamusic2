@@ -122,7 +122,7 @@ public final class HudTelemetryHub {
 
                 if (shouldRenderArt && now - lastRenderMs >= 380L) {
                     lastRenderMs = now;
-                    byte[][] pair = HudOverlayRenderer.renderStandaloneCardJpegs(appContext, 640);
+                    byte[][] pair = HudOverlayRenderer.renderStandaloneCardJpegs(appContext, 640, st.aaFullLimitCover);
                     AutoBridge.get().setWynArtJpeg(pair[0], pair[1]);
                     if (AutoBridge.get().isAppInForeground()) {
                         HudCaptureManager.get(appContext).dispatchExternalPreviewFrame(

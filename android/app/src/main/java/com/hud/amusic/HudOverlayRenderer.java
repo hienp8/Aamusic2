@@ -4,20 +4,22 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.DashPathEffect;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
 
 import java.io.ByteArrayOutputStream;
-import java.util.Locale;
 
 /**
- * Renders live Morphee Waze/Wyn traffic alerts and 70mai A500S ADAS distance gauges
- * onto the playing track's original album cover artwork (Cách 1), using an adaptive
- * center-safe layout so telemetry never clips on 1:1 full cards, rounded corners,
- * or half-height Android Auto notification splits.
+ * Renders Google-Maps-style Morphee speed-limit & current-speed circles + compact warning
+ * icon & short distance ("40m") neatly in the top-right corner of the track's album art
+ * (Cách 1), positioned inside the AA-safe intersection so it stays completely unobstructed
+ * in fullscreen, Coolwalk split-screen, and 1/2-height notification shrinks — plus an optional
+ * full-cover Speed Limit mode for bottom-bar minimization.
  */
 public final class HudOverlayRenderer {
 
@@ -34,12 +36,7 @@ public final class HudOverlayRenderer {
         return trLive || adLive;
     }
 
-    /**
-     * Draws responsive, non-overlapping traffic and ADAS HUD cards inside an AA-safe region
-     * (stays inside the middle 25%..75% horizontal band of 1:1 artwork so half-height
-     * notification crops never cut off speed, limit, alert, or ADAS data).
-     */
-    public static void drawOverlayOnBitmap(Context ctx, Bitmap bmp) {
+    public static void drawOverlayOnBitmap(Context ctx, Bitmap bmp, boolean fullLimitCover) {
         if (bmp == null || bmp.isRecycled()) return;
         long now = System.currentTimeMillis();
         TrafficShareManager trMgr = TrafficShareManager.get(ctx);
@@ -51,54 +48,84 @@ public final class HudOverlayRenderer {
         boolean showAdas = ad.enabled && (ad.streaming || ad.distanceM > 0);
         if (!showTraffic && !showAdas) return;
 
+        if (fullLimitCover) {
+            drawFullSpeedLimitCover(bmp, tr, ad);
+            return;
+        }
+
         int w = bmp.getWidth();
         int h = bmp.getHeight();
         boolean compactBand = h < w * 0.7f;
 
-        // Safe zone guarantees visibility inside rounded corners AND middle 50% crop (when notifications shrink AA card)
-        float safeLeft = w * (compactBand ? 0.055f : 0.06f);
-        float safeRight = w * (compactBand ? 0.945f : 0.94f);
-        float safeTop = h * (compactBand ? 0.11f : 0.30f);
-        float safeBottom = h * (compactBand ? 0.89f : 0.70f);
-        RectF safeBox = new RectF(safeLeft, safeTop, safeRight, safeBottom);
+        // Safe top-right cluster coordinates:
+        // On 1:1 (640x640): y = 28%..47% sits inside AA 25%..75% half-height crop AND above split-screen song title.
+        // On 2:1 (640x320): y = 7%..44% sits cleanly in top-right without colliding with title/controls.
+        float limitRad = compactBand ? h * 0.162f : w * 0.082f;
+        float limitCx = w * 0.835f;
+        float limitCy = compactBand ? h * 0.235f : h * 0.365f;
 
-        boolean hasAlert = showTraffic && (tr.alertType > 0 || (tr.alertLabel != null && !tr.alertLabel.isEmpty()));
+        float spdRad = limitRad * 0.56f;
+        float spdCx = limitCx - limitRad * 0.78f;
+        float spdCy = limitCy + limitRad * 0.68f;
+
         Canvas c = new Canvas(bmp);
-        drawSoftCenterScrim(c, w, safeBox);
+        int speedVal = tr.speedKmh >= 0 ? tr.speedKmh : ad.speedKmh;
+        boolean hasLimit = tr.speedLimitKmh > 0;
+        boolean hasAlert = showTraffic && (tr.alertType > 0 || (tr.alertLabel != null && !tr.alertLabel.isEmpty()) || tr.alertDistanceM >= 0);
 
-        float gap = Math.max(8f, w * 0.016f);
+        float clusterLeft = limitCx - limitRad;
+        if (speedVal >= 0 || showTraffic) {
+            clusterLeft = Math.min(clusterLeft, spdCx - spdRad);
+        }
+
+        // Draw compact alert icon + short distance ("40m") directly left of speed circles
         if (hasAlert) {
-            float row1H = (safeBox.height() - gap) * 0.58f;
-            RectF row1 = new RectF(safeBox.left, safeBox.top, safeBox.right, safeBox.top + row1H);
-            RectF row2 = new RectF(safeBox.left, row1.bottom + gap, safeBox.right, safeBox.bottom);
-            drawPrimaryTelemetryRow(c, row1, gap, showTraffic, showAdas, tr, ad);
-            drawAlertBannerCard(c, row2, tr, trMgr.getAlertIconBitmapCopy());
+            float badgeW = limitRad * 1.38f;
+            float badgeTop = limitCy - limitRad * 0.94f;
+            float badgeBot = spdCy + spdRad * 0.92f;
+            float badgeRight = clusterLeft - Math.max(8f, limitRad * 0.18f);
+            RectF alertRect = new RectF(badgeRight - badgeW, badgeTop, badgeRight, badgeBot);
+            drawCompactAlertBadge(c, alertRect, tr, trMgr.getAlertIconBitmapCopy());
+            clusterLeft = alertRect.left;
+        }
+
+        // Optional compact 70mai A500S distance badge neatly to the left of the cluster
+        if (showAdas) {
+            float adW = limitRad * 1.32f;
+            float adTop = limitCy - limitRad * 0.94f;
+            float adBot = spdCy + spdRad * 0.92f;
+            float adRight = clusterLeft - Math.max(8f, limitRad * 0.16f);
+            RectF adRect = new RectF(adRight - adW, adTop, adRight, adBot);
+            drawCompactAdasBadge(c, adRect, ad);
+        }
+
+        // Draw speed limit circle (red border) & bottom-left current speed circle (dashed blue border)
+        if (hasLimit) {
+            drawSpeedLimitCircle(c, limitCx, limitCy, limitRad, tr.speedLimitKmh);
+            drawCurrentSpeedCircle(c, spdCx, spdCy, spdRad, speedVal, tr.overspeed);
         } else {
-            float singleH = Math.min(safeBox.height() * 0.66f, compactBand ? h * 0.68f : h * 0.24f);
-            float cy = safeBox.centerY();
-            RectF row = new RectF(safeBox.left, cy - singleH / 2f, safeBox.right, cy + singleH / 2f);
-            drawPrimaryTelemetryRow(c, row, gap, showTraffic, showAdas, tr, ad);
+            drawCurrentSpeedCircle(c, limitCx - limitRad * 0.15f, limitCy + limitRad * 0.08f, limitRad * 0.78f, speedVal, tr.overspeed);
         }
     }
 
     /**
-     * Renders 1:1 square & 2:1 band HUD artwork by compositing Waze/Wyn/A500S telemetry
-     * cleanly onto the playing track's original album cover artwork (Cách 1).
+     * Renders 1:1 square & 2:1 band HUD artwork by compositing Google-Maps-style circles onto
+     * the playing track's original album cover (or full-cover speed limit sign when minimized).
      */
-    public static byte[][] renderStandaloneCardJpegs(Context ctx, int sizePx) {
+    public static byte[][] renderStandaloneCardJpegs(Context ctx, int sizePx, boolean fullLimitCover) {
         int sqSize = Math.max(512, Math.min(800, sizePx));
         int bandW = sqSize;
         int bandH = sqSize / 2;
 
-        Bitmap origCover = AutoBridge.get().getOriginalCoverBitmapCopy();
+        Bitmap origCover = fullLimitCover ? null : AutoBridge.get().getOriginalCoverBitmapCopy();
         try {
-            Bitmap sqBmp = buildCoverCanvas(origCover, sqSize, sqSize);
-            drawOverlayOnBitmap(ctx, sqBmp);
+            Bitmap sqBmp = buildCoverCanvas(origCover, sqSize, sqSize, fullLimitCover);
+            drawOverlayOnBitmap(ctx, sqBmp, fullLimitCover);
             byte[] sqBytes = toJpeg(sqBmp, 93);
             sqBmp.recycle();
 
-            Bitmap bandBmp = buildCoverCanvas(origCover, bandW, bandH);
-            drawOverlayOnBitmap(ctx, bandBmp);
+            Bitmap bandBmp = buildCoverCanvas(origCover, bandW, bandH, fullLimitCover);
+            drawOverlayOnBitmap(ctx, bandBmp, fullLimitCover);
             byte[] bandBytes = toJpeg(bandBmp, 91);
             bandBmp.recycle();
 
@@ -110,10 +137,10 @@ public final class HudOverlayRenderer {
         }
     }
 
-    private static Bitmap buildCoverCanvas(Bitmap orig, int outW, int outH) {
+    private static Bitmap buildCoverCanvas(Bitmap orig, int outW, int outH, boolean fullLimitCover) {
         Bitmap dst = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(dst);
-        if (orig != null && !orig.isRecycled() && orig.getWidth() > 0 && orig.getHeight() > 0) {
+        if (!fullLimitCover && orig != null && !orig.isRecycled() && orig.getWidth() > 0 && orig.getHeight() > 0) {
             float srcW = orig.getWidth();
             float srcH = orig.getHeight();
             float scale = Math.max(outW / srcW, outH / srcH);
@@ -128,187 +155,179 @@ public final class HudOverlayRenderer {
             Paint bg = new Paint();
             bg.setShader(new LinearGradient(
                     0f, 0f, outW, outH,
-                    Color.rgb(22, 27, 42), Color.rgb(10, 12, 18),
+                    Color.rgb(20, 25, 38), Color.rgb(10, 12, 18),
                     Shader.TileMode.CLAMP));
             c.drawRect(0f, 0f, outW, outH, bg);
         }
         return dst;
     }
 
-    private static void drawSoftCenterScrim(Canvas c, int w, RectF safeBox) {
-        float topY = Math.max(0f, safeBox.top - 24f);
-        float botY = safeBox.bottom + 24f;
-        Paint p = new Paint();
-        p.setShader(new LinearGradient(
-                0f, topY, 0f, botY,
-                new int[]{Color.TRANSPARENT, Color.argb(120, 6, 8, 14), Color.argb(120, 6, 8, 14), Color.TRANSPARENT},
-                new float[]{0f, 0.22f, 0.78f, 1f},
-                Shader.TileMode.CLAMP));
-        c.drawRect(0f, topY, w, botY, p);
-    }
-
-    private static void drawPrimaryTelemetryRow(
-            Canvas c,
-            RectF row,
-            float gap,
-            boolean showTraffic,
-            boolean showAdas,
+    private static void drawFullSpeedLimitCover(
+            Bitmap bmp,
             TrafficShareManager.TrafficSnapshot tr,
             AdasA500sManager.AdasSnapshot ad
     ) {
-        if (showTraffic && showAdas) {
-            float leftW = (row.width() - gap) * 0.56f;
-            RectF trRect = new RectF(row.left, row.top, row.left + leftW, row.bottom);
-            RectF adRect = new RectF(trRect.right + gap, row.top, row.right, row.bottom);
-            drawSpeedAndLimitCard(c, trRect, tr);
-            drawAdasPill(c, adRect, ad);
-        } else if (showTraffic) {
-            drawSpeedAndLimitCard(c, row, tr);
-        } else if (showAdas) {
-            float adW = Math.min(row.width(), row.width() * 0.78f);
-            float cx = row.centerX();
-            drawAdasPill(c, new RectF(cx - adW / 2f, row.top, cx + adW / 2f, row.bottom), ad);
-        }
-    }
+        Canvas c = new Canvas(bmp);
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        int bgColor = tr.overspeed ? Color.rgb(72, 10, 14) : Color.rgb(12, 16, 24);
+        c.drawColor(bgColor);
 
-    private static void drawSpeedAndLimitCard(
-            Canvas c,
-            RectF rect,
-            TrafficShareManager.TrafficSnapshot tr
-    ) {
-        drawCardShell(c, rect, tr.overspeed ? Color.rgb(255, 69, 58) : Color.argb(150, 255, 255, 255),
-                tr.overspeed ? 3.2f : 2.2f, tr.overspeed ? Color.argb(228, 52, 12, 16) : Color.argb(218, 12, 16, 24));
-
-        float pad = Math.max(10f, rect.height() * 0.13f);
-        float x = rect.left + pad;
-        float rightLim = rect.right - pad;
-        float cy = rect.centerY();
-
+        float rad = Math.min(w, h) * 0.45f;
+        float cx = w * 0.5f;
+        float cy = h * 0.5f;
         if (tr.speedLimitKmh > 0) {
-            float rad = Math.min(rect.height() * 0.37f, rect.width() * 0.16f);
-            drawSpeedLimitCircle(c, x + rad, cy, rad, tr.speedLimitKmh);
-            x += rad * 2f + pad;
-        }
-
-        float availW = Math.max(24f, rightLim - x);
-        String speedNum = tr.speedKmh >= 0 ? String.valueOf(tr.speedKmh) : "--";
-
-        Paint numPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        numPaint.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
-        numPaint.setColor(tr.overspeed ? Color.rgb(255, 92, 82) : Color.WHITE);
-
-        Paint unitPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        unitPaint.setColor(Color.rgb(185, 196, 212));
-
-        // Reserve subtext space only when card is wide enough
-        String sideInfo = "";
-        if (tr.currentStreet != null && !tr.currentStreet.trim().isEmpty()) {
-            sideInfo = tr.currentStreet.trim();
-        } else if (tr.sourceLabel != null && !tr.sourceLabel.isEmpty()) {
-            sideInfo = tr.sourceLabel;
-        }
-
-        boolean showSideColumn = availW > rect.height() * 1.65f && !sideInfo.isEmpty();
-        float speedBlockMaxW = showSideColumn ? availW * 0.56f : availW;
-
-        float numSize = fitTextSize(numPaint, speedNum, speedBlockMaxW * 0.66f, rect.height() * 0.56f, rect.height() * 0.28f);
-        numPaint.setTextSize(numSize);
-        float unitSize = Math.max(11f, numSize * 0.38f);
-        unitPaint.setTextSize(unitSize);
-
-        float numW = numPaint.measureText(speedNum);
-        float unitW = unitPaint.measureText("km/h");
-        if (numW + 6f + unitW > speedBlockMaxW) {
-            float scale = speedBlockMaxW / (numW + 6f + unitW);
-            numPaint.setTextSize(Math.max(14f, numSize * scale));
-            unitPaint.setTextSize(Math.max(10f, unitSize * scale));
-            numW = numPaint.measureText(speedNum);
-        }
-
-        Paint.FontMetrics fm = numPaint.getFontMetrics();
-        float baseY = cy - (fm.ascent + fm.descent) / 2f;
-        c.drawText(speedNum, x, baseY, numPaint);
-        c.drawText("km/h", x + numW + 5f, baseY, unitPaint);
-
-        if (showSideColumn) {
-            float sx = x + speedBlockMaxW + pad * 0.7f;
-            float sMaxW = Math.max(16f, rightLim - sx);
-            Paint sub = new Paint(Paint.ANTI_ALIAS_FLAG);
-            sub.setColor(Color.rgb(198, 208, 224));
-            float subSz = fitTextSize(sub, sideInfo, sMaxW, rect.height() * 0.23f, rect.height() * 0.16f);
-            sub.setTextSize(subSz);
-            Paint.FontMetrics sfm = sub.getFontMetrics();
-            float sBaseY = cy - (sfm.ascent + sfm.descent) / 2f;
-            c.drawText(trimToWidth(sideInfo, sMaxW, sub), sx, sBaseY, sub);
+            drawSpeedLimitCircle(c, cx, cy, rad, tr.speedLimitKmh);
+        } else {
+            int speedVal = tr.speedKmh >= 0 ? tr.speedKmh : ad.speedKmh;
+            drawCurrentSpeedCircle(c, cx, cy, rad, speedVal, tr.overspeed);
         }
     }
 
-    private static void drawAlertBannerCard(
+    private static void drawSpeedLimitCircle(Canvas c, float cx, float cy, float rad, int limit) {
+        Paint shadow = new Paint(Paint.ANTI_ALIAS_FLAG);
+        shadow.setColor(Color.argb(95, 0, 0, 0));
+        c.drawCircle(cx, cy + rad * 0.05f, rad * 1.03f, shadow);
+
+        Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        fill.setColor(Color.WHITE);
+        c.drawCircle(cx, cy, rad, fill);
+
+        Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
+        ring.setStyle(Paint.Style.STROKE);
+        ring.setStrokeWidth(Math.max(5f, rad * 0.21f));
+        ring.setColor(Color.rgb(225, 30, 30));
+        c.drawCircle(cx, cy, rad * 0.875f, ring);
+
+        Paint num = new Paint(Paint.ANTI_ALIAS_FLAG);
+        num.setColor(Color.BLACK);
+        num.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+        num.setTextAlign(Paint.Align.CENTER);
+        num.setTextSize(limit >= 100 ? rad * 0.78f : rad * 0.96f);
+        Paint.FontMetrics fm = num.getFontMetrics();
+        float baseline = cy - (fm.ascent + fm.descent) / 2f;
+        c.drawText(String.valueOf(limit), cx, baseline, num);
+    }
+
+    private static void drawCurrentSpeedCircle(Canvas c, float cx, float cy, float rad, int speedKmh, boolean overspeed) {
+        Paint shadow = new Paint(Paint.ANTI_ALIAS_FLAG);
+        shadow.setColor(Color.argb(115, 0, 0, 0));
+        c.drawCircle(cx, cy + rad * 0.06f, rad * 1.06f, shadow);
+
+        Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        fill.setColor(overspeed ? Color.rgb(255, 232, 232) : Color.argb(248, 244, 247, 252));
+        c.drawCircle(cx, cy, rad, fill);
+
+        Paint border = new Paint(Paint.ANTI_ALIAS_FLAG);
+        border.setStyle(Paint.Style.STROKE);
+        border.setStrokeWidth(Math.max(2.5f, rad * 0.11f));
+        border.setColor(overspeed ? Color.rgb(225, 30, 30) : Color.rgb(42, 132, 224));
+        float dashLen = Math.max(4f, rad * 0.26f);
+        border.setPathEffect(new DashPathEffect(new float[]{dashLen, dashLen * 0.7f}, 0f));
+        c.drawCircle(cx, cy, rad * 0.88f, border);
+
+        String txt = speedKmh >= 0 ? String.valueOf(speedKmh) : "--";
+        Paint num = new Paint(Paint.ANTI_ALIAS_FLAG);
+        num.setColor(overspeed ? Color.rgb(215, 24, 24) : Color.rgb(22, 26, 36));
+        num.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+        num.setTextAlign(Paint.Align.CENTER);
+        float maxW = rad * 1.48f;
+        float sz = fitTextSize(num, txt, maxW, txt.length() >= 3 ? rad * 0.80f : rad * 0.96f, rad * 0.50f);
+        num.setTextSize(sz);
+        Paint.FontMetrics fm = num.getFontMetrics();
+        float baseline = cy - (fm.ascent + fm.descent) / 2f;
+        c.drawText(txt, cx, baseline, num);
+    }
+
+    private static void drawCompactAlertBadge(
             Canvas c,
             RectF rect,
             TrafficShareManager.TrafficSnapshot tr,
             Bitmap alertIcon
     ) {
-        drawCardShell(c, rect, Color.argb(175, 255, 204, 0), 2.2f, Color.argb(226, 16, 20, 30));
+        drawBadgeShell(c, rect, Color.argb(200, 255, 204, 0), 2.2f, Color.argb(220, 14, 18, 28));
 
-        float pad = Math.max(10f, rect.height() * 0.16f);
-        float x = rect.left + pad;
-        float cy = rect.centerY();
+        float pad = Math.max(5f, rect.width() * 0.10f);
+        float iconAreaH = rect.height() * 0.54f;
+        float iconSz = Math.min(rect.width() - pad * 2f, iconAreaH);
+        float ix = rect.centerX() - iconSz / 2f;
+        float iy = rect.top + Math.max(4f, (rect.height() * 0.58f - iconSz) / 2f);
 
         if (alertIcon != null && !alertIcon.isRecycled()) {
-            float sz = rect.height() * 0.72f;
-            c.drawBitmap(alertIcon, null, new RectF(x, cy - sz / 2f, x + sz, cy + sz / 2f), null);
-            x += sz + pad;
+            c.drawBitmap(alertIcon, null, new RectF(ix, iy, ix + iconSz, iy + iconSz), null);
+        } else {
+            drawFallbackWarningTriangle(c, rect.centerX(), iy + iconSz / 2f, iconSz * 0.44f);
         }
 
-        String distPrefix = (tr.alertDistanceM >= 0 && tr.alertDistanceM <= 1500) ? (tr.alertDistanceM + " m  •  ") : "";
-        String label = tr.alertLabel != null ? tr.alertLabel.trim() : "";
-        String msg = (distPrefix + label).trim();
-        if (msg.isEmpty()) msg = "Cảnh báo phía trước";
-
-        float maxW = Math.max(24f, rect.right - pad - x);
-        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        p.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
-        p.setColor(Color.rgb(255, 214, 51));
-        float sz = fitTextSize(p, msg, maxW, rect.height() * 0.42f, rect.height() * 0.22f);
-        p.setTextSize(sz);
-        Paint.FontMetrics fm = p.getFontMetrics();
-        float baseY = cy - (fm.ascent + fm.descent) / 2f;
-        c.drawText(trimToWidth(msg, maxW, p), x, baseY, p);
+        String distStr = (tr.alertDistanceM >= 0 && tr.alertDistanceM <= 5000)
+                ? (tr.alertDistanceM + "m")
+                : (tr.alertValue > 0 ? String.valueOf(tr.alertValue) : "!");
+        Paint txt = new Paint(Paint.ANTI_ALIAS_FLAG);
+        txt.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+        txt.setTextAlign(Paint.Align.CENTER);
+        txt.setColor(Color.WHITE);
+        float maxW = Math.max(16f, rect.width() - pad * 1.4f);
+        float sz = fitTextSize(txt, distStr, maxW, rect.height() * 0.25f, rect.height() * 0.16f);
+        txt.setTextSize(sz);
+        c.drawText(distStr, rect.centerX(), rect.bottom - rect.height() * 0.13f, txt);
     }
 
-    private static void drawAdasPill(Canvas c, RectF rect, AdasA500sManager.AdasSnapshot ad) {
+    private static void drawFallbackWarningTriangle(Canvas c, float cx, float cy, float r) {
+        Path tri = new Path();
+        tri.moveTo(cx, cy - r);
+        tri.lineTo(cx + r * 0.95f, cy + r * 0.8f);
+        tri.lineTo(cx - r * 0.95f, cy + r * 0.8f);
+        tri.close();
+
+        Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        fill.setColor(Color.rgb(255, 204, 0));
+        c.drawPath(tri, fill);
+
+        Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+        stroke.setStyle(Paint.Style.STROKE);
+        stroke.setStrokeWidth(Math.max(2.2f, r * 0.16f));
+        stroke.setStrokeJoin(Paint.Join.ROUND);
+        stroke.setColor(Color.rgb(215, 32, 32));
+        c.drawPath(tri, stroke);
+
+        Paint bang = new Paint(Paint.ANTI_ALIAS_FLAG);
+        bang.setColor(Color.BLACK);
+        bang.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+        bang.setTextAlign(Paint.Align.CENTER);
+        bang.setTextSize(r * 1.05f);
+        c.drawText("!", cx, cy + r * 0.56f, bang);
+    }
+
+    private static void drawCompactAdasBadge(Canvas c, RectF rect, AdasA500sManager.AdasSnapshot ad) {
         int col = adasLevelColor(ad.level);
         int bgCol = ad.level == AdasA500sManager.LEVEL_TOO_CLOSE
                 ? Color.argb(235, 95, 14, 18)
-                : Color.argb(218, 12, 16, 24);
-        drawCardShell(c, rect, col, ad.level == AdasA500sManager.LEVEL_TOO_CLOSE ? 3.4f : 2.3f, bgCol);
+                : Color.argb(220, 14, 18, 28);
+        drawBadgeShell(c, rect, col, ad.level == AdasA500sManager.LEVEL_TOO_CLOSE ? 3.0f : 2.2f, bgCol);
 
-        float pad = Math.max(10f, rect.height() * 0.14f);
-        float maxW = Math.max(20f, rect.width() - pad * 2f);
+        float pad = Math.max(5f, rect.width() * 0.10f);
+        float maxW = Math.max(16f, rect.width() - pad * 1.4f);
 
         Paint mainTxt = new Paint(Paint.ANTI_ALIAS_FLAG);
         mainTxt.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
-        mainTxt.setColor(ad.distanceM > 0 ? col : Color.rgb(175, 185, 200));
+        mainTxt.setTextAlign(Paint.Align.CENTER);
+        mainTxt.setColor(ad.distanceM > 0 ? col : Color.rgb(180, 190, 205));
         String distStr = ad.distanceM > 0 ? (ad.distanceM + "m") : "--m";
-        float mainSz = fitTextSize(mainTxt, distStr, maxW, rect.height() * 0.42f, rect.height() * 0.24f);
-        mainTxt.setTextSize(mainSz);
-        c.drawText(distStr, rect.left + pad, rect.top + rect.height() * 0.46f, mainTxt);
+        mainTxt.setTextSize(fitTextSize(mainTxt, distStr, maxW, rect.height() * 0.30f, rect.height() * 0.17f));
+        c.drawText(distStr, rect.centerX(), rect.top + rect.height() * 0.44f, mainTxt);
 
         Paint subTxt = new Paint(Paint.ANTI_ALIAS_FLAG);
-        subTxt.setColor(Color.rgb(220, 226, 236));
-        String minStr = ad.minimumM > 0
-                ? ("Min " + ad.minimumM + "m" + (ad.level == AdasA500sManager.LEVEL_TOO_CLOSE ? " !" : ""))
-                : (ad.streaming ? "A500S OK" : "Chờ A500S");
-        float subSz = fitTextSize(subTxt, minStr, maxW, rect.height() * 0.23f, rect.height() * 0.15f);
-        subTxt.setTextSize(subSz);
-        c.drawText(trimToWidth(minStr, maxW, subTxt), rect.left + pad, rect.top + rect.height() * 0.74f, subTxt);
+        subTxt.setTextAlign(Paint.Align.CENTER);
+        subTxt.setColor(Color.rgb(215, 222, 232));
+        String minStr = ad.minimumM > 0 ? (">" + ad.minimumM + "m") : "A500S";
+        subTxt.setTextSize(fitTextSize(subTxt, minStr, maxW, rect.height() * 0.20f, rect.height() * 0.14f));
+        c.drawText(minStr, rect.centerX(), rect.top + rect.height() * 0.72f, subTxt);
 
-        drawRulerBar(c, rect.left + pad, rect.bottom - rect.height() * 0.15f, maxW, 5f, ad, col);
+        drawRulerBar(c, rect.left + pad, rect.bottom - rect.height() * 0.14f, rect.width() - pad * 2f, 4f, ad, col);
     }
 
-    private static void drawCardShell(Canvas c, RectF rect, int borderCol, float strokeW, int bgCol) {
-        float r = Math.min(20f, rect.height() * 0.24f);
+    private static void drawBadgeShell(Canvas c, RectF rect, int borderCol, float strokeW, int bgCol) {
+        float r = Math.min(18f, rect.width() * 0.24f);
         Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
         bg.setColor(bgCol);
         c.drawRoundRect(rect, r, r, bg);
@@ -320,42 +339,21 @@ public final class HudOverlayRenderer {
         c.drawRoundRect(rect, r, r, border);
     }
 
-    private static void drawSpeedLimitCircle(Canvas c, float cx, float cy, float rad, int limit) {
-        Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
-        fill.setColor(Color.WHITE);
-        c.drawCircle(cx, cy, rad, fill);
-
-        Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
-        ring.setStyle(Paint.Style.STROKE);
-        ring.setStrokeWidth(Math.max(4f, rad * 0.20f));
-        ring.setColor(Color.rgb(225, 32, 32));
-        c.drawCircle(cx, cy, rad * 0.88f, ring);
-
-        Paint num = new Paint(Paint.ANTI_ALIAS_FLAG);
-        num.setColor(Color.BLACK);
-        num.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
-        num.setTextAlign(Paint.Align.CENTER);
-        num.setTextSize(limit >= 100 ? rad * 0.78f : rad * 0.95f);
-        Paint.FontMetrics fm = num.getFontMetrics();
-        float baseline = cy - (fm.ascent + fm.descent) / 2f;
-        c.drawText(String.valueOf(limit), cx, baseline, num);
-    }
-
     private static void drawRulerBar(Canvas c, float x, float y, float width, float barH, AdasA500sManager.AdasSnapshot ad, int col) {
-        if (width <= 20f) return;
+        if (width <= 14f) return;
         Paint track = new Paint(Paint.ANTI_ALIAS_FLAG);
         track.setColor(Color.argb(90, 255, 255, 255));
         c.drawRoundRect(new RectF(x, y, x + width, y + barH), barH / 2f, barH / 2f, track);
 
-        int maxRef = ad.minimumM > 0 ? ad.minimumM * 2 : 120;
         if (ad.minimumM > 0) {
             Paint tick = new Paint(Paint.ANTI_ALIAS_FLAG);
             tick.setColor(Color.WHITE);
             float midX = x + width * 0.5f;
-            c.drawRect(midX - 1.5f, y - 3f, midX + 1.5f, y + barH + 3f, tick);
+            c.drawRect(midX - 1.5f, y - 2.5f, midX + 1.5f, y + barH + 2.5f, tick);
         }
+        int maxRef = ad.minimumM > 0 ? ad.minimumM * 2 : 120;
         if (ad.distanceM > 0) {
-            float frac = Math.max(0.04f, Math.min(1.0f, ad.distanceM / (float) maxRef));
+            float frac = Math.max(0.05f, Math.min(1.0f, ad.distanceM / (float) maxRef));
             Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
             fill.setColor(col);
             c.drawRoundRect(new RectF(x, y, x + width * frac, y + barH), barH / 2f, barH / 2f, fill);
@@ -386,13 +384,6 @@ public final class HudOverlayRenderer {
             sz -= 1.5f;
         }
         return minSp;
-    }
-
-    private static String trimToWidth(String s, float maxW, Paint p) {
-        if (s == null || s.isEmpty() || maxW <= 8f) return "";
-        int count = p.breakText(s, true, maxW, null);
-        if (count >= s.length()) return s;
-        return count > 1 ? (s.substring(0, count - 1) + "…") : "";
     }
 
     private static byte[] toJpeg(Bitmap bmp, int quality) {

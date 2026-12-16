@@ -227,6 +227,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   capBandPos: 50,
   trafficMode: 'off',
   trafficStandaloneArt: true,
+  aaFullLimitCover: false,
   adasEnabled: false,
   adasRtspUrl: 'rtsp://192.168.0.1:554/livestream/12',
   adasRule: 'law_max',

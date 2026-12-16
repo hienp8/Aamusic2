@@ -2893,6 +2893,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     void ScreenCapture.configureTelemetry({
       trafficMode: effectiveTrafficMode,
       standaloneArt: shareActive,
+      aaFullLimitCover: shareActive && Boolean(settings.aaFullLimitCover),
       adasEnabled: effectiveAdasEnabled,
       adasRtspUrl: settings.adasRtspUrl || 'rtsp://192.168.0.1:554/livestream/12',
       adasRule: settings.adasRule ?? 'law_max',
@@ -2909,6 +2910,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     settings.aaHudMode,
     settings.trafficMode,
     settings.trafficStandaloneArt,
+    settings.aaFullLimitCover,
     settings.adasEnabled,
     settings.adasRtspUrl,
     settings.adasRule,
@@ -3126,6 +3128,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       notifExtra: settings.notifExtra,
       aaHudMode: settings.aaHudMode ?? 'off',
       trafficMode: settings.trafficMode ?? 'off',
+      aaFullLimitCover: Boolean(settings.aaFullLimitCover),
       adasEnabled: Boolean(settings.adasEnabled),
       capEnabled: settings.aaHudMode === 'screen_capture' && settings.capEnabled,
       capAlways: settings.aaHudMode === 'screen_capture' && settings.capAlways,
@@ -3154,6 +3157,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     aaConnected,
     settings.aaHudMode,
     settings.trafficMode,
+    settings.aaFullLimitCover,
     settings.adasEnabled,
     settings.lockLyrics,
     settings.notifPinyin,
@@ -3283,6 +3287,12 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       } else {
         cycleRepeat();
       }
+    } else if (ev.action === 'speedFullCover') {
+      const nextVal =
+        typeof ev.aaFullLimitCover === 'boolean'
+          ? ev.aaFullLimitCover
+          : !settingsRef.current.aaFullLimitCover;
+      updateSettings({ aaFullLimitCover: nextVal });
     } else if (ev.action === 'disconnectExit') {
       disconnectStoppedRef.current = true;
       usingNativeFallbackRef.current = false;

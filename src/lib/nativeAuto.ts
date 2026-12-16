@@ -32,6 +32,7 @@ export interface AndroidAutoActionEvent {
     | 'fav'
     | 'shuffle'
     | 'repeat'
+    | 'speedFullCover'
     | 'playMediaId'
     | 'disconnectExit';
   mediaId?: string;
@@ -41,6 +42,7 @@ export interface AndroidAutoActionEvent {
   isFav?: boolean;
   shuffle?: boolean;
   repeatMode?: 'off' | 'all' | 'one' | string;
+  aaFullLimitCover?: boolean;
   track?: AndroidAutoOnlineTrackPayload;
   contextTracks?: AndroidAutoOnlineTrackPayload[];
 }
@@ -87,6 +89,7 @@ export interface AndroidAutoPluginInterface {
     notifExtra: string;
     aaHudMode?: string;
     trafficMode?: string;
+    aaFullLimitCover?: boolean;
     adasEnabled?: boolean;
     capEnabled: boolean;
     capAlways: boolean;

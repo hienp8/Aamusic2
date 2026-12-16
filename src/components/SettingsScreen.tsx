@@ -832,6 +832,11 @@ export const SettingsScreen: React.FC = () => {
                 />
               ))}
             </div>
+            <CheckRow
+              text="Phóng to biển tốc độ tối đa hết cỡ ảnh bìa (dùng khi thu gọn app nhạc xuống thanh dưới)"
+              checked={Boolean(settings.aaFullLimitCover)}
+              onChange={(v) => updateSettings({ aaFullLimitCover: v })}
+            />
             <div className="flex flex-wrap items-center gap-2">
               <SoftBtn onClick={() => void requestTrafficAccess('waze')}>
                 <KeyRound size={14} className="text-[#FF7A18]" />
