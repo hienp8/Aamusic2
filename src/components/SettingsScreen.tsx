@@ -833,7 +833,7 @@ export const SettingsScreen: React.FC = () => {
               ))}
             </div>
             <CheckRow
-              text="Phóng to biển tốc độ tối đa hết cỡ ảnh bìa (dùng khi thu gọn app nhạc xuống thanh dưới)"
+              text="Luôn phóng to biển tốc độ tối đa hết cỡ ảnh bìa (mặc định tự phóng to khi thu nhỏ app xuống thanh dưới Android Auto)"
               checked={Boolean(settings.aaFullLimitCover)}
               onChange={(v) => updateSettings({ aaFullLimitCover: v })}
             />

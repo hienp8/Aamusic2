@@ -1293,11 +1293,9 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
             return;
         }
         if ("speedFullCover".equals(action)) {
-            AutoBridge.get().setFullLimitCover(null, true);
-            HudTelemetryHub.get(getApplicationContext()).requestRefresh();
-            if (AutoBridge.get().isJsReady()) {
-                AutoBridge.get().dispatchActionFromAuto("speedFullCover", mediaId, -1, "");
-            }
+            AutoBridge.StateSnapshot curSnap = AutoBridge.get().getPlaybackCopy();
+            HudTelemetryHub.get(getApplicationContext()).toggleFullCoverFromAuto(curSnap.aaFullLimitCover);
+            refreshSessionAndNotification();
             return;
         }
 
@@ -1873,6 +1871,7 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
     }
 
     private void stopAutoHudAndTrafficApps(AutoBridge.StateSnapshot snap, Runnable onComplete) {
+        HudTelemetryHub.get(getApplicationContext()).resetSessionOverride();
         TrafficShareManager.get(getApplicationContext()).stopAndKillLaunchedApps(snap != null ? snap.trafficMode : "off");
         AdasA500sManager.get(getApplicationContext()).stopForDisconnect();
         HudCaptureManager.get(getApplicationContext()).stopAndKillTargetApp(onComplete);
@@ -2245,10 +2244,12 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
                 pb.addCustomAction(repeatAction);
             }
             if ("share_overlay".equals(st.aaHudMode)) {
+                boolean fullActive = HudTelemetryHub.get(getApplicationContext())
+                        .computeEffectiveFullLimit(st.aaFullLimitCover);
                 pb.addCustomAction(new PlaybackStateCompat.CustomAction.Builder(
                         ACTION_SPEED_FULL,
-                        st.aaFullLimitCover ? "Thu nhỏ biển tốc độ" : "Phóng to tốc độ tối đa",
-                        st.aaFullLimitCover ? R.drawable.ic_n_speed_on : R.drawable.ic_n_speed_off
+                        fullActive ? "Thu nhỏ biển tốc độ" : "Phóng to tốc độ tối đa",
+                        fullActive ? R.drawable.ic_n_speed_on : R.drawable.ic_n_speed_off
                 ).build());
             }
 
