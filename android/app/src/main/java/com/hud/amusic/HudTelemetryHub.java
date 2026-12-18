@@ -4,22 +4,41 @@ import android.content.Context;
 
 import com.getcapacitor.JSObject;
 
+import java.util.Locale;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Coordinates standalone telemetry artwork rendering (Waze Mod / Wyn Mod + 70mai A500S ADAS)
- * whenever screen capture of an external speedometer app is not running, automatically watches
- * Android Auto Coolwalk fullscreen-map state (DashWinController_IsFullScreenMaps) on rooted
- * devices to enlarge the speed-limit sign when minimized to the bottom dock, and forwards live
- * status updates back to the Capacitor UI.
+ * whenever screen capture of an external speedometer app is not running, automatically detects
+ * in real time when Android Auto is showing full-screen Maps/Navigation (minimizing Amusic to the
+ * bottom dock) so the cover switches to an enlarged speed-limit sign, and forwards live status
+ * updates back to the Capacitor UI.
  */
 public final class HudTelemetryHub {
 
     private static final String GEARHEAD_DASH_PREF =
             "/data/data/com.google.android.projection.gearhead/shared_prefs/DashWinController_Pref_File.xml";
+    private static final String PROBE_CMD =
+            "dumpsys activity service com.google.android.projection.gearhead 2>/dev/null "
+            + "| grep -E 'Current state:|CarProjectionWindowImpl|--- Dashboard ---|--- CarWindows ---|--- Rail ---' | head -n 45; "
+            + "echo '===PREF==='; "
+            + "cat " + GEARHEAD_DASH_PREF + " 2>/dev/null; "
+            + "echo '===LOG==='; "
+            + "logcat -d -t 250 -s GH.DashWinController:* 2>/dev/null | tail -n 12";
+
+    private static final Pattern PAT_DASH_STATE = Pattern.compile(
+            "isShowing:\\s*(true|false).*?isFullScreenMaps:\\s*(true|false)",
+            Pattern.CASE_INSENSITIVE
+    );
+    private static final Pattern PAT_CAR_WINDOW = Pattern.compile(
+            "CarProjectionWindowImpl\\{name='([^']*)'[^}]*isHidden=(true|false)",
+            Pattern.CASE_INSENSITIVE
+    );
 
     public interface TelemetryEventListener {
         void onTelemetryStatus(JSObject payload);
@@ -62,7 +81,7 @@ public final class HudTelemetryHub {
         initialized = true;
         TrafficShareManager.get(appContext).addListener(snap -> onTelemetryUpdate());
         AdasA500sManager.get(appContext).addListener(snap -> onTelemetryUpdate());
-        dockWatcherFuture = pool.scheduleWithFixedDelay(this::tickDockWatcher, 1100L, 1100L, TimeUnit.MILLISECONDS);
+        dockWatcherFuture = pool.scheduleWithFixedDelay(this::tickDockWatcher, 900L, 950L, TimeUnit.MILLISECONDS);
     }
 
     public void setUiListener(TelemetryEventListener listener) {
@@ -83,6 +102,7 @@ public final class HudTelemetryHub {
         sessionOverrideFull = null;
         lastMapsFullState = null;
         autoMapsFull = false;
+        nextRootRetryMs = 0L;
     }
 
     public void toggleFullCoverFromAuto(boolean settingForceFull) {
@@ -148,37 +168,108 @@ public final class HudTelemetryHub {
                 }
                 return;
             }
-            if (probeGearheadFullScreenMaps(System.currentTimeMillis())) {
+            if (probeGearheadDockState(System.currentTimeMillis())) {
                 requestRefresh();
             }
         } catch (Throwable ignored) {
         }
     }
 
-    private boolean probeGearheadFullScreenMaps(long now) {
+    private boolean probeGearheadDockState(long now) {
         if (!AutoBridge.get().isAaConnected()) return false;
-        if (now < nextRootRetryMs || now - lastDockProbeMs < 950L) return false;
+        if (now < nextRootRetryMs || now - lastDockProbeMs < 850L) return false;
         lastDockProbeMs = now;
-        HudCaptureManager.RootRes r = HudCaptureManager.runRootCmd(
-                "cat " + GEARHEAD_DASH_PREF + " 2>/dev/null",
-                900L
-        );
-        if (!r.ok) {
-            nextRootRetryMs = now + 15000L;
+
+        HudCaptureManager.RootRes r = HudCaptureManager.runRootCmd(PROBE_CMD, 2200L);
+        if (!r.ok && (r.out == null || r.out.isEmpty())) {
+            nextRootRetryMs = now + 3500L;
             return false;
         }
-        if (r.out == null || !r.out.contains("DashWinController_IsFullScreenMaps")) {
-            return false;
-        }
-        boolean mapsFull = r.out.contains("value=\"true\"");
+        Boolean detected = parseGearheadDockMinimized(r.out);
+        if (detected == null) return false;
+
         Boolean prev = lastMapsFullState;
-        if (prev == null || prev.booleanValue() != mapsFull) {
-            lastMapsFullState = mapsFull;
-            autoMapsFull = mapsFull;
+        if (prev == null || prev.booleanValue() != detected.booleanValue()) {
+            lastMapsFullState = detected;
+            autoMapsFull = detected;
             sessionOverrideFull = null;
             return true;
         }
         return false;
+    }
+
+    private static Boolean parseGearheadDockMinimized(String raw) {
+        if (raw == null || raw.isEmpty()) return null;
+
+        int prefIdx = raw.indexOf("===PREF===");
+        int logIdx = raw.indexOf("===LOG===");
+        String dumpPart = prefIdx >= 0 ? raw.substring(0, prefIdx) : raw;
+        String prefPart = (prefIdx >= 0)
+                ? raw.substring(prefIdx + 10, logIdx > prefIdx ? logIdx : raw.length())
+                : "";
+        String logPart = (logIdx >= 0) ? raw.substring(logIdx + 9) : "";
+
+        // 1) Authoritative live in-memory Gearhead CarService state
+        Matcher mDash = PAT_DASH_STATE.matcher(dumpPart);
+        if (mDash.find()) {
+            boolean isShowing = "true".equalsIgnoreCase(mDash.group(1));
+            boolean isFullMaps = "true".equalsIgnoreCase(mDash.group(2));
+            if (isShowing) {
+                return isFullMaps;
+            }
+            // Dashboard is hidden (user launched an app fullscreen from Launcher or Bottom Bar):
+            // check CarProjectionWindowImpl windows to see if Media is visible or hidden behind Nav/Maps.
+            boolean mediaVisible = false;
+            boolean mediaHidden = false;
+            boolean navVisible = false;
+            Matcher mWin = PAT_CAR_WINDOW.matcher(dumpPart);
+            while (mWin.find()) {
+                String wName = (mWin.group(1) != null ? mWin.group(1) : "").toLowerCase(Locale.ROOT);
+                boolean hidden = "true".equalsIgnoreCase(mWin.group(2));
+                if (wName.contains("media") || wName.contains("amusic")) {
+                    if (!hidden) mediaVisible = true;
+                    else mediaHidden = true;
+                } else if (!hidden && (wName.contains("map") || wName.contains("nav") || wName.contains("primary")
+                        || wName.contains("waze") || wName.contains("datmap") || wName.contains("vietmap"))) {
+                    navVisible = true;
+                }
+            }
+            if (mediaVisible) return false;
+            if (navVisible || mediaHidden) return true;
+        }
+
+        // 2) Live GH.DashWinController logcat events (immediate even before SharedPreferences flushes)
+        Boolean logState = parseDashLogState(logPart);
+        if (logState != null) {
+            return logState;
+        }
+
+        // 3) Fallback to persisted DashWinController_Pref_File.xml
+        if (prefPart.contains("DashWinController_IsFullScreenMaps")) {
+            return prefPart.contains("value=\"true\"");
+        }
+        return null;
+    }
+
+    private static Boolean parseDashLogState(String logPart) {
+        if (logPart == null || logPart.trim().isEmpty()) return null;
+        String[] lines = logPart.split("\\r?\\n");
+        for (int i = lines.length - 1; i >= 0; i--) {
+            String l = lines[i];
+            if (l.contains("Full-screen maps: true")) return true;
+            if (l.contains("Full-screen maps: false")) return false;
+            if (l.contains("Closing dashboard with animation due to start of ")) {
+                String low = l.toLowerCase(Locale.ROOT);
+                if (low.contains("media") || low.contains("amusic") || low.contains("music")) {
+                    return false;
+                }
+                if (low.contains("map") || low.contains("waze") || low.contains("nav")
+                        || low.contains("datmap") || low.contains("vietmap")) {
+                    return true;
+                }
+            }
+        }
+        return null;
     }
 
     private void onTelemetryUpdate() {
@@ -188,7 +279,7 @@ public final class HudTelemetryHub {
                 boolean capturingScreen = HudCaptureManager.get(appContext).isCapturing();
                 AutoBridge.StateSnapshot st = AutoBridge.get().getPlaybackCopy();
                 if (standaloneArtEnabled && !capturingScreen && AutoBridge.get().isAaConnected()) {
-                    probeGearheadFullScreenMaps(now);
+                    probeGearheadDockState(now);
                 }
                 boolean effectiveFull = computeEffectiveFullLimit(st.aaFullLimitCover);
                 boolean modeFlipped = effectiveFull != lastRenderedFullMode;

@@ -57,16 +57,16 @@ public final class HudOverlayRenderer {
         int h = bmp.getHeight();
         boolean compactBand = h < w * 0.7f;
 
-        // Safe top-right cluster coordinates (enlarged for crisp glanceability):
-        // On 1:1 (640x640): y = 27.4%..49.4% sits inside AA 25%..75% half-height crop AND above split-screen song title.
-        // On 2:1 (640x320): y = 5.3%..49.1% sits cleanly in top-right without colliding with title/controls.
-        float limitRad = compactBand ? h * 0.195f : w * 0.098f;
-        float limitCx = w * 0.838f;
-        float limitCy = compactBand ? h * 0.248f : h * 0.372f;
+        // Safe top-right cluster coordinates (large & legible for split-screen & mini thumbnail):
+        // On 1:1 (640x640): y = 26%..55.6% sits inside AA 25%..75% half-height crop without clipping.
+        // On 2:1 (640x320): y = 4%..58.9% stays cleanly in top-right without colliding with title/controls.
+        float limitRad = compactBand ? h * 0.245f : w * 0.132f;
+        float limitCx = compactBand ? w * 0.835f : w * 0.820f;
+        float limitCy = compactBand ? h * 0.285f : h * 0.392f;
 
-        float spdRad = limitRad * 0.60f;
+        float spdRad = limitRad * 0.62f;
         float spdCx = limitCx - limitRad * 0.78f;
-        float spdCy = limitCy + limitRad * 0.65f;
+        float spdCy = limitCy + limitRad * 0.62f;
 
         Canvas c = new Canvas(bmp);
         int speedVal = tr.speedKmh >= 0 ? tr.speedKmh : ad.speedKmh;
@@ -78,15 +78,15 @@ public final class HudOverlayRenderer {
             clusterLeft = Math.min(clusterLeft, spdCx - spdRad);
         }
 
-        float minTopBound = compactBand ? h * 0.05f : h * 0.27f;
-        float maxBotBound = compactBand ? h * 0.495f : h * 0.495f;
+        float minTopBound = compactBand ? h * 0.04f : h * 0.26f;
+        float maxBotBound = compactBand ? h * 0.59f : h * 0.556f;
         float badgeTop = Math.max(minTopBound, limitCy - limitRad * 0.94f);
         float badgeBot = Math.min(maxBotBound, spdCy + spdRad * 0.94f);
 
         // Draw compact alert icon + short distance ("40m") directly left of speed circles
         if (hasAlert) {
-            float badgeW = limitRad * 1.36f;
-            float badgeRight = clusterLeft - Math.max(8f, limitRad * 0.16f);
+            float badgeW = limitRad * 1.24f;
+            float badgeRight = clusterLeft - Math.max(8f, limitRad * 0.14f);
             RectF alertRect = new RectF(badgeRight - badgeW, badgeTop, badgeRight, badgeBot);
             drawCompactAlertBadge(c, alertRect, tr, trMgr.getAlertIconBitmapCopy());
             clusterLeft = alertRect.left;
@@ -94,8 +94,8 @@ public final class HudOverlayRenderer {
 
         // Optional compact 70mai A500S distance badge neatly to the left of the cluster
         if (showAdas) {
-            float adW = limitRad * 1.28f;
-            float adRight = clusterLeft - Math.max(8f, limitRad * 0.14f);
+            float adW = limitRad * 1.18f;
+            float adRight = clusterLeft - Math.max(8f, limitRad * 0.12f);
             RectF adRect = new RectF(adRight - adW, badgeTop, adRight, badgeBot);
             drawCompactAdasBadge(c, adRect, ad);
         }
@@ -174,7 +174,7 @@ public final class HudOverlayRenderer {
         int bgColor = tr.overspeed ? Color.rgb(72, 10, 14) : Color.rgb(12, 16, 24);
         c.drawColor(bgColor);
 
-        float rad = Math.min(w, h) * 0.45f;
+        float rad = Math.min(w, h) * 0.47f;
         float cx = w * 0.5f;
         float cy = h * 0.5f;
         if (tr.speedLimitKmh > 0) {
