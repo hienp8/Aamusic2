@@ -157,6 +157,13 @@ public class AndroidAutoPlugin extends Plugin implements AutoBridge.Listener {
         if (!snap.capPkg.equals(prevTrim) || !snap.capPkg.equals(curActivePkg)) {
             capMgr.syncConfiguredPkgFromBridge(prevTrim, snap.capPkg);
         }
+        if ("share_overlay".equals(snap.aaHudMode)) {
+            HudTelemetryHub hub = HudTelemetryHub.get(getContext());
+            hub.ensureInitialized();
+            hub.setStandaloneArtEnabled(true);
+        } else if ("screen_capture".equals(snap.aaHudMode)) {
+            HudTelemetryHub.get(getContext()).setStandaloneArtEnabled(false);
+        }
         if (snap.isPlaying && !MusicService.isForegroundActive()) {
             ensureMusicServiceForeground();
         }

@@ -625,13 +625,148 @@ public final class TrafficShareManager {
             }
         }
         // Waze Mod / generic alert fallback
-        if (val > 0 && type == 22) return "Hết hạn chế " + val;
-        if (val > 0) return "Giới hạn/Biển " + val;
-        if (type == 2) return "Camera tốc độ";
-        if (type == 40) return "Camera đèn đỏ";
-        if (type == 23) return "Khu dân cư";
-        if (type == 24) return "Hết khu dân cư";
-        return "Cảnh báo #" + type;
+        switch (type) {
+            case 1:
+                return "Cảnh sát";
+            case 2:
+                return "Camera tốc độ";
+            case 3:
+            case 75:
+                return type == 3 ? "Camera đèn đỏ" : "Đèn giao thông";
+            case 4:
+                return "Nguy hiểm";
+            case 5:
+                return "Tai nạn";
+            case 6:
+                return "Ùn tắc";
+            case 7:
+                return "Đường đóng";
+            case 8:
+                return val > 0 ? ("Giới hạn " + val) : "Giới hạn tốc độ";
+            case 9:
+                return "Cấm vượt";
+            case 10:
+                return "Hết cấm vượt";
+            case 11:
+                return "Đường sắt";
+            case 12:
+                return "Trạm thu phí";
+            case 13:
+                return "Xe dừng khẩn cấp";
+            case 14:
+                return "Công trình";
+            case 15:
+                return "Ổ gà";
+            case 16:
+                return "Thời tiết xấu";
+            case 17:
+                return "Chắn làn";
+            case 18:
+                return "Ngã tư";
+            case 19:
+                return "Lối ra";
+            case 20:
+                return "Trạm dừng nghỉ";
+            case 22:
+                return val > 0 ? ("Hết hạn chế " + val) : "Hết hạn chế";
+            case 23:
+                return "Khu dân cư";
+            case 24:
+                return "Hết khu dân cư";
+            case 25:
+                return "Hết mọi lệnh cấm";
+            case 26:
+            case 72:
+            case 73:
+                return "Biển cấm ô tô";
+            case 27:
+            case 74:
+                return "Cấm mô tô / xe máy";
+            case 28:
+                return "Cấm rẽ trái";
+            case 29:
+                return "Cấm rẽ phải";
+            case 30:
+            case 31:
+                return "Cấm quay đầu";
+            case 32:
+            case 33:
+                return "Cấm rẽ trái / quay đầu";
+            case 34:
+            case 35:
+                return "Cấm rẽ phải / quay đầu";
+            case 36:
+                return "Biển dừng (STOP)";
+            case 37:
+            case 38:
+                return "Cảnh báo giao thông";
+            case 40:
+                return "Camera điện thoại";
+            case 41:
+                return "Camera giả";
+            case 42:
+                return "Camera dây an toàn";
+            case 43:
+                return "Camera khoảng cách";
+            case 44:
+                return "Camera làn buýt";
+            case 45:
+                return "Camera tiếng ồn";
+            case 46:
+                return "Camera biển Stop";
+            case 47:
+                return "Động vật";
+            case 48:
+            case 49:
+                return "Vật cản trên đường";
+            case 50:
+                return "Đường ngập";
+            case 51:
+                return "Sương mù";
+            case 52:
+            case 53:
+            case 54:
+                return "Thời tiết nguy hiểm";
+            case 55:
+                return "Đường trơn trượt";
+            case 56:
+                return "Gờ giảm tốc";
+            case 57:
+                return "Khu vực trường học";
+            case 58:
+                return "Nhập làn";
+            case 59:
+                return "Đường cong nguy hiểm";
+            case 60:
+                return "Ngã ba / Rẽ nhánh";
+            case 61:
+                return "Đèn tín hiệu hỏng";
+            case 62:
+                return "Người đi xe đạp";
+            case 63:
+                return "Xe ưu tiên";
+            case 64:
+                return "Cảnh báo an toàn";
+            case 65:
+            case 66:
+            case 67:
+            case 68:
+            case 69:
+            case 70:
+            case 71:
+                return "Biển báo cấm / chỉ dẫn";
+            case 76:
+            case 77:
+            case 78:
+                return "Thu hẹp làn";
+            case 79:
+                return "Cầu hẹp";
+            case 80:
+            case 81:
+                return "Lối đi bộ qua đường";
+            default:
+                return val > 0 ? ("Giới hạn/Biển " + val) : ("Cảnh báo #" + type);
+        }
     }
 
     private final class SourceEndpoint {

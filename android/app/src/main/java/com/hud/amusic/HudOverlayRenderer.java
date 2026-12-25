@@ -58,10 +58,10 @@ public final class HudOverlayRenderer {
         boolean compactBand = h < w * 0.7f;
 
         // Safe top-right cluster coordinates (large & legible for split-screen & mini thumbnail):
-        // On 1:1 (640x640): y = 26%..55.6% sits inside AA 25%..75% half-height crop without clipping.
+        // On 1:1 (640x640): x = 79.5% + 12.6% = 92.1% keeps right edge cleanly inside Coolwalk card corner.
         // On 2:1 (640x320): y = 4%..58.9% stays cleanly in top-right without colliding with title/controls.
-        float limitRad = compactBand ? h * 0.245f : w * 0.132f;
-        float limitCx = compactBand ? w * 0.835f : w * 0.820f;
+        float limitRad = compactBand ? h * 0.240f : w * 0.126f;
+        float limitCx = compactBand ? w * 0.812f : w * 0.795f;
         float limitCy = compactBand ? h * 0.285f : h * 0.392f;
 
         float spdRad = limitRad * 0.62f;
@@ -257,7 +257,7 @@ public final class HudOverlayRenderer {
         if (alertIcon != null && !alertIcon.isRecycled()) {
             c.drawBitmap(alertIcon, null, new RectF(ix, iy, ix + iconSz, iy + iconSz), null);
         } else {
-            drawFallbackWarningTriangle(c, rect.centerX(), iy + iconSz / 2f, iconSz * 0.44f);
+            drawTypedAlertIcon(c, new RectF(ix, iy, ix + iconSz, iy + iconSz), tr.alertType, tr.alertValue);
         }
 
         String distStr = (tr.alertDistanceM >= 0 && tr.alertDistanceM <= 5000)
@@ -271,6 +271,411 @@ public final class HudOverlayRenderer {
         float sz = fitTextSize(txt, distStr, maxW, rect.height() * 0.25f, rect.height() * 0.16f);
         txt.setTextSize(sz);
         c.drawText(distStr, rect.centerX(), rect.bottom - rect.height() * 0.13f, txt);
+    }
+
+    private static void drawTypedAlertIcon(Canvas c, RectF box, int type, int value) {
+        float cx = box.centerX();
+        float cy = box.centerY();
+        float s = Math.min(box.width(), box.height());
+
+        if (type == 3 || type == 75 || type == 61) {
+            drawTrafficLightIcon(c, cx, cy, s, type == 3, type == 61);
+            return;
+        }
+        if (type == 2 || (type >= 40 && type <= 46)) {
+            drawSpeedCameraIcon(c, cx, cy, s);
+            return;
+        }
+        if (type == 1) {
+            drawPoliceIcon(c, cx, cy, s);
+            return;
+        }
+        if (type == 5) {
+            drawAccidentIcon(c, cx, cy, s);
+            return;
+        }
+        if (type == 6) {
+            drawTrafficJamIcon(c, cx, cy, s);
+            return;
+        }
+        if (type == 7 || type == 17) {
+            drawNoEntryIcon(c, cx, cy, s);
+            return;
+        }
+        if (type == 8 && value > 0) {
+            drawSpeedLimitCircle(c, cx, cy, s * 0.46f, value);
+            return;
+        }
+        if (type == 9 || type == 10 || type == 22 || type == 25) {
+            drawProhibitionCircleIcon(c, cx, cy, s, type);
+            return;
+        }
+        if (type == 11) {
+            drawRailroadIcon(c, cx, cy, s);
+            return;
+        }
+        if (type == 12) {
+            drawTollBoothIcon(c, cx, cy, s);
+            return;
+        }
+        if (type == 14) {
+            drawConstructionIcon(c, cx, cy, s);
+            return;
+        }
+        if (type == 15 || type == 56) {
+            drawRoadSurfaceIcon(c, cx, cy, s, type == 56);
+            return;
+        }
+        if (type == 23 || type == 24) {
+            drawResidentialIcon(c, cx, cy, s, type == 24);
+            return;
+        }
+        if (type == 57) {
+            drawSchoolZoneIcon(c, cx, cy, s);
+            return;
+        }
+        if (type == 16 || (type >= 50 && type <= 55)) {
+            drawWeatherWarningIcon(c, cx, cy, s);
+            return;
+        }
+        if (type == 26 || type == 27 || type == 72 || type == 73 || type == 74) {
+            drawRedProhibitRingWithGlyph(c, cx, cy, s, type == 27 || type == 74 ? "M" : "C");
+            return;
+        }
+        if (type >= 28 && type <= 36) {
+            drawTurnOrStopProhibitIcon(c, cx, cy, s, type);
+            return;
+        }
+        if (type == 58 || type == 76 || type == 77 || type == 78 || type == 79) {
+            drawLaneOrBridgeWarningIcon(c, cx, cy, s);
+            return;
+        }
+        drawFallbackWarningTriangle(c, cx, cy, s * 0.44f);
+    }
+
+    private static void drawTrafficLightIcon(Canvas c, float cx, float cy, float s, boolean withCam, boolean broken) {
+        float hw = s * 0.25f;
+        float hh = s * 0.46f;
+        RectF body = new RectF(cx - hw, cy - hh, cx + hw, cy + hh);
+        Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
+        bg.setColor(Color.rgb(34, 38, 48));
+        c.drawRoundRect(body, s * 0.12f, s * 0.12f, bg);
+
+        Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
+        rim.setStyle(Paint.Style.STROKE);
+        rim.setStrokeWidth(Math.max(1.8f, s * 0.055f));
+        rim.setColor(broken ? Color.rgb(255, 204, 0) : Color.rgb(198, 205, 218));
+        c.drawRoundRect(body, s * 0.12f, s * 0.12f, rim);
+
+        float r = s * 0.105f;
+        Paint lamp = new Paint(Paint.ANTI_ALIAS_FLAG);
+        lamp.setColor(Color.rgb(255, 59, 48));
+        c.drawCircle(cx, cy - hh * 0.56f, r, lamp);
+        lamp.setColor(Color.rgb(255, 204, 0));
+        c.drawCircle(cx, cy, r, lamp);
+        lamp.setColor(broken ? Color.rgb(95, 100, 110) : Color.rgb(52, 199, 89));
+        c.drawCircle(cx, cy + hh * 0.56f, r, lamp);
+
+        if (withCam) {
+            float lx = cx + hw * 0.92f;
+            float ly = cy - hh * 0.60f;
+            Paint lensRim = new Paint(Paint.ANTI_ALIAS_FLAG);
+            lensRim.setColor(Color.rgb(20, 26, 36));
+            c.drawCircle(lx, ly, s * 0.16f, lensRim);
+            Paint lens = new Paint(Paint.ANTI_ALIAS_FLAG);
+            lens.setColor(Color.rgb(56, 172, 255));
+            c.drawCircle(lx, ly, s * 0.105f, lens);
+        }
+    }
+
+    private static void drawSpeedCameraIcon(Canvas c, float cx, float cy, float s) {
+        Paint circle = new Paint(Paint.ANTI_ALIAS_FLAG);
+        circle.setColor(Color.rgb(245, 248, 252));
+        c.drawCircle(cx, cy, s * 0.46f, circle);
+        Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
+        ring.setStyle(Paint.Style.STROKE);
+        ring.setStrokeWidth(Math.max(2.2f, s * 0.085f));
+        ring.setColor(Color.rgb(32, 132, 232));
+        c.drawCircle(cx, cy, s * 0.42f, ring);
+
+        Paint cam = new Paint(Paint.ANTI_ALIAS_FLAG);
+        cam.setColor(Color.rgb(28, 32, 42));
+        c.drawRoundRect(new RectF(cx - s * 0.25f, cy - s * 0.12f, cx + s * 0.15f, cy + s * 0.17f), s * 0.05f, s * 0.05f, cam);
+        // Camera hood / top
+        c.drawRoundRect(new RectF(cx - s * 0.18f, cy - s * 0.22f, cx + s * 0.08f, cy - s * 0.09f), s * 0.04f, s * 0.04f, cam);
+        // Lens barrel to right
+        Path hood = new Path();
+        hood.moveTo(cx + s * 0.12f, cy - s * 0.08f);
+        hood.lineTo(cx + s * 0.27f, cy - s * 0.15f);
+        hood.lineTo(cx + s * 0.27f, cy + s * 0.15f);
+        hood.lineTo(cx + s * 0.12f, cy + s * 0.09f);
+        hood.close();
+        c.drawPath(hood, cam);
+
+        Paint lens = new Paint(Paint.ANTI_ALIAS_FLAG);
+        lens.setColor(Color.rgb(56, 178, 255));
+        c.drawCircle(cx - s * 0.05f, cy + s * 0.025f, s * 0.095f, lens);
+        Paint flash = new Paint(Paint.ANTI_ALIAS_FLAG);
+        flash.setColor(Color.rgb(235, 45, 45));
+        c.drawCircle(cx - s * 0.17f, cy - s * 0.16f, s * 0.045f, flash);
+    }
+
+    private static void drawPoliceIcon(Canvas c, float cx, float cy, float s) {
+        Paint shield = new Paint(Paint.ANTI_ALIAS_FLAG);
+        shield.setColor(Color.rgb(26, 98, 214));
+        Path p = new Path();
+        p.moveTo(cx, cy - s * 0.44f);
+        p.lineTo(cx + s * 0.36f, cy - s * 0.28f);
+        p.lineTo(cx + s * 0.30f, cy + s * 0.16f);
+        p.lineTo(cx, cy + s * 0.45f);
+        p.lineTo(cx - s * 0.30f, cy + s * 0.16f);
+        p.lineTo(cx - s * 0.36f, cy - s * 0.28f);
+        p.close();
+        c.drawPath(p, shield);
+
+        Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
+        rim.setStyle(Paint.Style.STROKE);
+        rim.setStrokeWidth(Math.max(2f, s * 0.06f));
+        rim.setColor(Color.WHITE);
+        c.drawPath(p, rim);
+
+        // Red + Blue police beacon bars on top half
+        Paint light = new Paint(Paint.ANTI_ALIAS_FLAG);
+        light.setColor(Color.rgb(255, 59, 48));
+        c.drawRoundRect(new RectF(cx - s * 0.21f, cy - s * 0.16f, cx - s * 0.02f, cy + s * 0.02f), s * 0.04f, s * 0.04f, light);
+        light.setColor(Color.rgb(70, 195, 255));
+        c.drawRoundRect(new RectF(cx + s * 0.02f, cy - s * 0.16f, cx + s * 0.21f, cy + s * 0.02f), s * 0.04f, s * 0.04f, light);
+
+        Paint star = new Paint(Paint.ANTI_ALIAS_FLAG);
+        star.setColor(Color.rgb(255, 214, 10));
+        c.drawCircle(cx, cy + s * 0.17f, s * 0.09f, star);
+    }
+
+    private static void drawAccidentIcon(Canvas c, float cx, float cy, float s) {
+        drawFallbackWarningTriangle(c, cx, cy, s * 0.44f);
+        // Red crash starburst accent at top center
+        Paint burst = new Paint(Paint.ANTI_ALIAS_FLAG);
+        burst.setColor(Color.rgb(225, 32, 32));
+        c.drawCircle(cx, cy - s * 0.02f, s * 0.12f, burst);
+    }
+
+    private static void drawTrafficJamIcon(Canvas c, float cx, float cy, float s) {
+        Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
+        bg.setColor(Color.rgb(255, 240, 224));
+        c.drawCircle(cx, cy, s * 0.46f, bg);
+        Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
+        ring.setStyle(Paint.Style.STROKE);
+        ring.setStrokeWidth(Math.max(2.2f, s * 0.08f));
+        ring.setColor(Color.rgb(235, 54, 42));
+        c.drawCircle(cx, cy, s * 0.42f, ring);
+
+        Paint car = new Paint(Paint.ANTI_ALIAS_FLAG);
+        car.setColor(Color.rgb(42, 46, 56));
+        c.drawRoundRect(new RectF(cx - s * 0.24f, cy - s * 0.21f, cx + s * 0.08f, cy - s * 0.04f), s * 0.05f, s * 0.05f, car);
+        c.drawRoundRect(new RectF(cx - s * 0.08f, cy + s * 0.03f, cx + s * 0.24f, cy + s * 0.21f), s * 0.05f, s * 0.05f, car);
+
+        Paint brake = new Paint(Paint.ANTI_ALIAS_FLAG);
+        brake.setColor(Color.rgb(255, 45, 45));
+        c.drawCircle(cx - s * 0.17f, cy - s * 0.12f, s * 0.04f, brake);
+        c.drawCircle(cx + s * 0.17f, cy + s * 0.12f, s * 0.04f, brake);
+    }
+
+    private static void drawNoEntryIcon(Canvas c, float cx, float cy, float s) {
+        Paint red = new Paint(Paint.ANTI_ALIAS_FLAG);
+        red.setColor(Color.rgb(220, 32, 32));
+        c.drawCircle(cx, cy, s * 0.44f, red);
+        Paint bar = new Paint(Paint.ANTI_ALIAS_FLAG);
+        bar.setColor(Color.WHITE);
+        c.drawRoundRect(new RectF(cx - s * 0.28f, cy - s * 0.085f, cx + s * 0.28f, cy + s * 0.085f), s * 0.03f, s * 0.03f, bar);
+    }
+
+    private static void drawProhibitionCircleIcon(Canvas c, float cx, float cy, float s, int type) {
+        boolean isEnd = (type == 10 || type == 22 || type == 25);
+        Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
+        bg.setColor(Color.WHITE);
+        c.drawCircle(cx, cy, s * 0.44f, bg);
+        Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
+        ring.setStyle(Paint.Style.STROKE);
+        ring.setStrokeWidth(Math.max(2.2f, s * 0.095f));
+        ring.setColor(isEnd ? Color.rgb(90, 96, 108) : Color.rgb(225, 30, 30));
+        c.drawCircle(cx, cy, s * 0.39f, ring);
+
+        if (type == 9 || type == 10) {
+            Paint leftCar = new Paint(Paint.ANTI_ALIAS_FLAG);
+            leftCar.setColor(isEnd ? Color.rgb(100, 106, 118) : Color.rgb(225, 30, 30));
+            c.drawRoundRect(new RectF(cx - s * 0.24f, cy - s * 0.11f, cx - s * 0.03f, cy + s * 0.12f), s * 0.04f, s * 0.04f, leftCar);
+            Paint rightCar = new Paint(Paint.ANTI_ALIAS_FLAG);
+            rightCar.setColor(isEnd ? Color.rgb(100, 106, 118) : Color.rgb(34, 38, 46));
+            c.drawRoundRect(new RectF(cx + s * 0.03f, cy - s * 0.11f, cx + s * 0.24f, cy + s * 0.12f), s * 0.04f, s * 0.04f, rightCar);
+        }
+        if (isEnd) {
+            Paint slash = new Paint(Paint.ANTI_ALIAS_FLAG);
+            slash.setColor(Color.rgb(60, 65, 76));
+            slash.setStrokeWidth(Math.max(2.2f, s * 0.09f));
+            c.drawLine(cx - s * 0.26f, cy + s * 0.26f, cx + s * 0.26f, cy - s * 0.26f, slash);
+        }
+    }
+
+    private static void drawRailroadIcon(Canvas c, float cx, float cy, float s) {
+        drawEmptyWarningTriangle(c, cx, cy, s * 0.45f, Color.WHITE);
+        Paint x = new Paint(Paint.ANTI_ALIAS_FLAG);
+        x.setColor(Color.rgb(30, 34, 42));
+        x.setStrokeWidth(Math.max(2f, s * 0.07f));
+        c.drawLine(cx - s * 0.13f, cy - s * 0.04f, cx + s * 0.13f, cy + s * 0.22f, x);
+        c.drawLine(cx + s * 0.13f, cy - s * 0.04f, cx - s * 0.13f, cy + s * 0.22f, x);
+    }
+
+    private static void drawTollBoothIcon(Canvas c, float cx, float cy, float s) {
+        Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
+        bg.setColor(Color.rgb(30, 112, 224));
+        c.drawRoundRect(new RectF(cx - s * 0.40f, cy - s * 0.40f, cx + s * 0.40f, cy + s * 0.40f), s * 0.10f, s * 0.10f, bg);
+        Paint barrier = new Paint(Paint.ANTI_ALIAS_FLAG);
+        barrier.setColor(Color.WHITE);
+        c.drawRoundRect(new RectF(cx - s * 0.28f, cy + s * 0.02f, cx + s * 0.28f, cy + s * 0.14f), s * 0.03f, s * 0.03f, barrier);
+        Paint coin = new Paint(Paint.ANTI_ALIAS_FLAG);
+        coin.setColor(Color.rgb(255, 212, 26));
+        c.drawCircle(cx, cy - s * 0.14f, s * 0.11f, coin);
+    }
+
+    private static void drawConstructionIcon(Canvas c, float cx, float cy, float s) {
+        drawEmptyWarningTriangle(c, cx, cy, s * 0.45f, Color.rgb(255, 214, 10));
+        Paint cone = new Paint(Paint.ANTI_ALIAS_FLAG);
+        cone.setColor(Color.rgb(235, 92, 16));
+        Path p = new Path();
+        p.moveTo(cx, cy - s * 0.12f);
+        p.lineTo(cx + s * 0.14f, cy + s * 0.24f);
+        p.lineTo(cx - s * 0.14f, cy + s * 0.24f);
+        p.close();
+        c.drawPath(p, cone);
+    }
+
+    private static void drawRoadSurfaceIcon(Canvas c, float cx, float cy, float s, boolean bump) {
+        drawEmptyWarningTriangle(c, cx, cy, s * 0.45f, Color.WHITE);
+        Paint road = new Paint(Paint.ANTI_ALIAS_FLAG);
+        road.setColor(Color.rgb(24, 28, 36));
+        road.setStyle(Paint.Style.STROKE);
+        road.setStrokeWidth(Math.max(2f, s * 0.075f));
+        Path p = new Path();
+        p.moveTo(cx - s * 0.20f, cy + s * 0.18f);
+        p.lineTo(cx - s * 0.09f, cy + s * 0.18f);
+        p.quadTo(cx, bump ? cy - s * 0.02f : cy + s * 0.30f, cx + s * 0.09f, cy + s * 0.18f);
+        p.lineTo(cx + s * 0.20f, cy + s * 0.18f);
+        c.drawPath(p, road);
+    }
+
+    private static void drawResidentialIcon(Canvas c, float cx, float cy, float s, boolean isEnd) {
+        Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
+        bg.setColor(Color.rgb(26, 104, 208));
+        c.drawRoundRect(new RectF(cx - s * 0.40f, cy - s * 0.36f, cx + s * 0.40f, cy + s * 0.36f), s * 0.09f, s * 0.09f, bg);
+        Paint fg = new Paint(Paint.ANTI_ALIAS_FLAG);
+        fg.setColor(Color.WHITE);
+        Path house = new Path();
+        house.moveTo(cx - s * 0.08f, cy - s * 0.20f);
+        house.lineTo(cx + s * 0.22f, cy + s * 0.02f);
+        house.lineTo(cx + s * 0.16f, cy + s * 0.20f);
+        house.lineTo(cx - s * 0.22f, cy + s * 0.20f);
+        house.lineTo(cx - s * 0.22f, cy - s * 0.02f);
+        house.close();
+        c.drawPath(house, fg);
+        if (isEnd) {
+            Paint slash = new Paint(Paint.ANTI_ALIAS_FLAG);
+            slash.setColor(Color.rgb(235, 36, 36));
+            slash.setStrokeWidth(Math.max(2.2f, s * 0.095f));
+            c.drawLine(cx - s * 0.32f, cy + s * 0.28f, cx + s * 0.32f, cy - s * 0.28f, slash);
+        }
+    }
+
+    private static void drawSchoolZoneIcon(Canvas c, float cx, float cy, float s) {
+        drawEmptyWarningTriangle(c, cx, cy, s * 0.45f, Color.rgb(255, 208, 20));
+        Paint kids = new Paint(Paint.ANTI_ALIAS_FLAG);
+        kids.setColor(Color.rgb(20, 24, 32));
+        c.drawCircle(cx - s * 0.06f, cy - s * 0.02f, s * 0.06f, kids);
+        c.drawCircle(cx + s * 0.08f, cy + s * 0.03f, s * 0.05f, kids);
+        c.drawRoundRect(new RectF(cx - s * 0.10f, cy + s * 0.05f, cx - s * 0.01f, cy + s * 0.24f), s * 0.02f, s * 0.02f, kids);
+        c.drawRoundRect(new RectF(cx + s * 0.04f, cy + s * 0.09f, cx + s * 0.12f, cy + s * 0.24f), s * 0.02f, s * 0.02f, kids);
+    }
+
+    private static void drawWeatherWarningIcon(Canvas c, float cx, float cy, float s) {
+        drawEmptyWarningTriangle(c, cx, cy, s * 0.45f, Color.rgb(235, 246, 255));
+        Paint drop = new Paint(Paint.ANTI_ALIAS_FLAG);
+        drop.setColor(Color.rgb(30, 128, 232));
+        c.drawCircle(cx - s * 0.07f, cy + s * 0.14f, s * 0.06f, drop);
+        c.drawCircle(cx + s * 0.08f, cy + s * 0.08f, s * 0.06f, drop);
+    }
+
+    private static void drawRedProhibitRingWithGlyph(Canvas c, float cx, float cy, float s, String glyph) {
+        Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
+        bg.setColor(Color.WHITE);
+        c.drawCircle(cx, cy, s * 0.44f, bg);
+        Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
+        ring.setStyle(Paint.Style.STROKE);
+        ring.setStrokeWidth(Math.max(2.2f, s * 0.095f));
+        ring.setColor(Color.rgb(225, 30, 30));
+        c.drawCircle(cx, cy, s * 0.39f, ring);
+        Paint body = new Paint(Paint.ANTI_ALIAS_FLAG);
+        body.setColor(Color.rgb(30, 34, 42));
+        if ("M".equals(glyph)) {
+            c.drawCircle(cx, cy - s * 0.08f, s * 0.07f, body);
+            c.drawRoundRect(new RectF(cx - s * 0.06f, cy, cx + s * 0.06f, cy + s * 0.22f), s * 0.03f, s * 0.03f, body);
+        } else {
+            c.drawRoundRect(new RectF(cx - s * 0.19f, cy - s * 0.06f, cx + s * 0.19f, cy + s * 0.13f), s * 0.05f, s * 0.05f, body);
+        }
+    }
+
+    private static void drawTurnOrStopProhibitIcon(Canvas c, float cx, float cy, float s, int type) {
+        if (type == 36) {
+            Paint stop = new Paint(Paint.ANTI_ALIAS_FLAG);
+            stop.setColor(Color.rgb(220, 32, 32));
+            c.drawCircle(cx, cy, s * 0.44f, stop);
+            Paint txt = new Paint(Paint.ANTI_ALIAS_FLAG);
+            txt.setColor(Color.WHITE);
+            txt.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+            txt.setTextAlign(Paint.Align.CENTER);
+            txt.setTextSize(s * 0.24f);
+            Paint.FontMetrics fm = txt.getFontMetrics();
+            c.drawText("STOP", cx, cy - (fm.ascent + fm.descent) / 2f, txt);
+            return;
+        }
+        Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
+        bg.setColor(Color.WHITE);
+        c.drawCircle(cx, cy, s * 0.44f, bg);
+        Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
+        ring.setStyle(Paint.Style.STROKE);
+        ring.setStrokeWidth(Math.max(2.2f, s * 0.095f));
+        ring.setColor(Color.rgb(225, 30, 30));
+        c.drawCircle(cx, cy, s * 0.39f, ring);
+        Paint slash = new Paint(Paint.ANTI_ALIAS_FLAG);
+        slash.setColor(Color.rgb(225, 30, 30));
+        slash.setStrokeWidth(Math.max(2.2f, s * 0.085f));
+        c.drawLine(cx - s * 0.24f, cy - s * 0.24f, cx + s * 0.24f, cy + s * 0.24f, slash);
+    }
+
+    private static void drawLaneOrBridgeWarningIcon(Canvas c, float cx, float cy, float s) {
+        drawEmptyWarningTriangle(c, cx, cy, s * 0.45f, Color.WHITE);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setColor(Color.rgb(30, 34, 42));
+        p.setStrokeWidth(Math.max(2f, s * 0.07f));
+        c.drawLine(cx - s * 0.14f, cy + s * 0.22f, cx - s * 0.06f, cy - s * 0.04f, p);
+        c.drawLine(cx + s * 0.14f, cy + s * 0.22f, cx + s * 0.06f, cy - s * 0.04f, p);
+    }
+
+    private static void drawEmptyWarningTriangle(Canvas c, float cx, float cy, float r, int fillColor) {
+        Path tri = new Path();
+        tri.moveTo(cx, cy - r);
+        tri.lineTo(cx + r * 0.95f, cy + r * 0.8f);
+        tri.lineTo(cx - r * 0.95f, cy + r * 0.8f);
+        tri.close();
+
+        Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        fill.setColor(fillColor);
+        c.drawPath(tri, fill);
+
+        Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+        stroke.setStyle(Paint.Style.STROKE);
+        stroke.setStrokeWidth(Math.max(2.2f, r * 0.16f));
+        stroke.setStrokeJoin(Paint.Join.ROUND);
+        stroke.setColor(Color.rgb(215, 32, 32));
+        c.drawPath(tri, stroke);
     }
 
     private static void drawFallbackWarningTriangle(Canvas c, float cx, float cy, float r) {

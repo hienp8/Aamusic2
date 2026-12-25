@@ -37,6 +37,7 @@ import android.support.v4.media.MediaDescriptionCompat;
 import android.support.v4.media.MediaMetadataCompat;
 import android.support.v4.media.session.MediaSessionCompat;
 import android.support.v4.media.session.PlaybackStateCompat;
+import android.view.KeyEvent;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -128,6 +129,9 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
     private AudioManager audioManager;
     private AudioFocusRequest focusRequest;
     private volatile boolean holdingAudioFocus = false;
+    private BroadcastReceiver audioMuteReceiver;
+    private volatile boolean pausedByMute = false;
+    private volatile boolean lastSystemMusicMuted = false;
     private final AudioManager.OnAudioFocusChangeListener focusChangeListener = focusChange -> {
         if (focusChange == AudioManager.AUDIOFOCUS_LOSS
                 || focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
@@ -301,6 +305,7 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
         HudCaptureManager.get(getApplicationContext());
         AutoBridge.get().addListener(this);
         observeCarConnection();
+        registerMuteReceiver();
         if (AutoBridge.get().isAaConnected()) {
             wasAaConnected = true;
             triggerAutoHudOnConnect();
@@ -363,10 +368,13 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
 
         if (act != null) {
             if (ACTION_PLAY_PAUSE.equals(act)) {
+                pausedByMute = false;
                 dispatchTransport("togglePlay", "", -1);
             } else if (ACTION_NEXT.equals(act)) {
+                pausedByMute = false;
                 dispatchTransport("next", "", -1);
             } else if (ACTION_PREV.equals(act)) {
+                pausedByMute = false;
                 dispatchTransport("prev", "", -1);
             } else if (ACTION_FAV.equals(act)) {
                 dispatchTransport("fav", "", -1);
@@ -417,6 +425,7 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
             }
         }
         AutoBridge.get().removeListener(this);
+        unregisterMuteReceiver();
         if (carModeReceiver != null) {
             try {
                 unregisterReceiver(carModeReceiver);
@@ -501,6 +510,99 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
                 registerReceiver(carModeReceiver, filter);
             }
         } catch (Exception ignored) {
+        }
+    }
+
+    private boolean isFallbackActuallyPlaying() {
+        try {
+            return fallbackActive && fallbackPlayer != null && fallbackPlayer.isPlaying();
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private void registerMuteReceiver() {
+        try {
+            if (audioManager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                lastSystemMusicMuted = audioManager.isStreamMute(AudioManager.STREAM_MUSIC);
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            audioMuteReceiver = new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    if (intent == null) return;
+                    String act = intent.getAction();
+                    if ("android.media.STREAM_MUTE_CHANGED_ACTION".equals(act)) {
+                        int stream = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1);
+                        if (stream == AudioManager.STREAM_MUSIC) {
+                            boolean muted = intent.getBooleanExtra("android.media.EXTRA_STREAM_VOLUME_MUTED", false);
+                            handleSystemMuteStateChanged(muted);
+                        }
+                    } else if ("android.media.VOLUME_CHANGED_ACTION".equals(act)) {
+                        int stream = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1);
+                        if (stream != AudioManager.STREAM_MUSIC) return;
+                        int val = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_VALUE", -1);
+                        int prev = intent.getIntExtra("android.media.EXTRA_PREV_VOLUME_STREAM_VALUE", -1);
+                        boolean sysMuted = false;
+                        try {
+                            if (audioManager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                sysMuted = audioManager.isStreamMute(AudioManager.STREAM_MUSIC);
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                        if (sysMuted) {
+                            handleSystemMuteStateChanged(true);
+                        } else if (val == 0 && prev > 1) {
+                            handleSystemMuteStateChanged(true);
+                        } else if (val > 0 && (pausedByMute || lastSystemMusicMuted)) {
+                            handleSystemMuteStateChanged(false);
+                        }
+                    }
+                }
+            };
+            IntentFilter filter = new IntentFilter();
+            filter.addAction("android.media.STREAM_MUTE_CHANGED_ACTION");
+            filter.addAction("android.media.VOLUME_CHANGED_ACTION");
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(audioMuteReceiver, filter, Context.RECEIVER_EXPORTED);
+            } else {
+                registerReceiver(audioMuteReceiver, filter);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void unregisterMuteReceiver() {
+        if (audioMuteReceiver != null) {
+            try {
+                unregisterReceiver(audioMuteReceiver);
+            } catch (Exception ignored) {
+            }
+            audioMuteReceiver = null;
+        }
+    }
+
+    private void handleSystemMuteStateChanged(boolean muted) {
+        if (muted == lastSystemMusicMuted) {
+            return;
+        }
+        lastSystemMusicMuted = muted;
+        AutoBridge.StateSnapshot st = AutoBridge.get().getPlaybackCopy();
+        boolean currentlyPlaying = st.isPlaying || isFallbackActuallyPlaying();
+        if (muted) {
+            if (currentlyPlaying) {
+                pausedByMute = true;
+                dispatchTransport("pause", "", -1);
+            }
+        } else {
+            if (pausedByMute && !currentlyPlaying) {
+                pausedByMute = false;
+                dispatchTransport("play", "", -1);
+            } else {
+                pausedByMute = false;
+            }
         }
     }
 
@@ -1747,24 +1849,59 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
 
     private class SessionCallback extends MediaSessionCompat.Callback {
         @Override
+        public boolean onMediaButtonEvent(Intent mediaButtonIntent) {
+            if (mediaButtonIntent != null) {
+                try {
+                    KeyEvent ke = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                            ? mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent.class)
+                            : mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
+                    if (ke != null && ke.getAction() == KeyEvent.ACTION_DOWN && ke.getRepeatCount() == 0) {
+                        int kc = ke.getKeyCode();
+                        if (kc == KeyEvent.KEYCODE_VOLUME_MUTE || kc == KeyEvent.KEYCODE_MUTE) {
+                            pulseCarHeartbeat("session:mute");
+                            AutoBridge.StateSnapshot cur = AutoBridge.get().getPlaybackCopy();
+                            boolean playingNow = cur.isPlaying || isFallbackActuallyPlaying();
+                            if (playingNow) {
+                                pausedByMute = true;
+                                lastSystemMusicMuted = true;
+                                dispatchTransport("pause", "", -1);
+                            } else {
+                                pausedByMute = false;
+                                lastSystemMusicMuted = false;
+                                dispatchTransport("play", "", -1);
+                            }
+                            return true;
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            return super.onMediaButtonEvent(mediaButtonIntent);
+        }
+
+        @Override
         public void onPlay() {
+            pausedByMute = false;
             pulseCarHeartbeat("session:play");
             dispatchTransport("play", "", -1);
         }
 
         @Override
         public void onPause() {
+            pausedByMute = false;
             dispatchTransport("pause", "", -1);
         }
 
         @Override
         public void onSkipToNext() {
+            pausedByMute = false;
             pulseCarHeartbeat("session:next");
             dispatchTransport("next", "", -1);
         }
 
         @Override
         public void onSkipToPrevious() {
+            pausedByMute = false;
             pulseCarHeartbeat("session:prev");
             dispatchTransport("prev", "", -1);
         }
@@ -1777,11 +1914,13 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
 
         @Override
         public void onStop() {
+            pausedByMute = false;
             dispatchTransport("pause", "", -1);
         }
 
         @Override
         public void onPlayFromMediaId(String mediaId, Bundle extras) {
+            pausedByMute = false;
             pulseCarHeartbeat("session:mediaId");
             dispatchTransportWithContext("playMediaId", mediaId == null ? "" : mediaId, -1, "");
         }
@@ -1941,6 +2080,8 @@ public class MusicService extends MediaBrowserServiceCompat implements AutoBridg
                 return;
             }
             wasAaConnected = false;
+            pausedByMute = false;
+            lastSystemMusicMuted = false;
             DimActivity.finishIfRunning();
             dispatchTransport("pause", "", -1);
             LocalMusicPlugin.stopAllNativePlayback();
